@@ -371,6 +371,13 @@ bool GodotPhysXShape3D::set_data(const Variant &p_data) {
 					(float)min_h + 32768.0f * height_scale,
 					-(float)(depth - 1) * 0.5f));
 			geom_valid = true;
+			// PhysX has its own copy now. A sender that never asks for the heights again says so (Landscape3D: hundreds
+			// of tiles), and they are dropped here.
+			if (!bool(d.get("keep_heights", true))) {
+				Dictionary rest = d.duplicate();
+				rest.erase("heights");
+				data = rest;
+			}
 			print_verbose(vformat("PhysX: built %dx%d height field (range %.2f).", width, depth, (double)range));
 		} break;
 

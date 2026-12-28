@@ -159,6 +159,7 @@ class SnowCover3D : public Node3D, public WorldSnowProvider {
 	Vector<float> cell_sx; // degrees, Winstral's maximum upwind slope
 	Vector<float> cell_canopy; // canopy closure over the cell, 0..1 (WeatherMap3D's canopy)
 	Vector<float> cell_recess; // share of the cell's drawn face set back behind the cliff kit's pillars, 0..1 (WorldGround.recess_at)
+	Vector<float> cell_recess_y; // the height cell_recess was read at; NAN: to be read (again)
 	Vector<float> cell_canopy_load; // mm of snow water held in the canopy
 	Ref<Image> catch_image;
 	Ref<ImageTexture> catch_texture;
@@ -267,6 +268,11 @@ private:
 	double update_accum = 0.0;
 	double update_msec = 0.0;
 	uint64_t update_count = 0;
+	bool bare = false; // nothing of the pack, the crowns' load or the ice was left after the last update
+	bool asleep = false; // this update is one of bare ground in warm air
+	bool salt_unseen = false; // salt may have fallen while the cover slept
+	bool _is_bare() const;
+	bool _too_warm_for_snow() const;
 	uint64_t ground_edit_cells = 0; // cells whose pack a ground edit took (_on_ground_edited)
 	float last_step_hours = 0.0f;
 	float last_drift = 0.0f;
@@ -411,6 +417,10 @@ private:
 	// The textures' images, built off the main thread.
 	Ref<Image> upload_snow;
 	Ref<Image> upload_catch;
+	bool upload_lies = false; // Snow on the ground or in the crowns of that map; drawn_lies once it is published.
+	bool drawn_lies = false;
+	bool upload_any = false; // The same without a least amount: some texel of the maps is not bare (EmptyEffectMaps).
+	bool drawn_any = true;
 	void _publish_cells();
 	// Lake ice broken under bodies too heavy for it (docs/ideas/world-links.md, bodies → lake ice): world x, z and
 	// radius, cut from the published ice at once and from the cells at the next update's start.
@@ -437,6 +447,7 @@ private:
 	// Run-time ground edits (WorldGround.ground_edited; docs/ideas/landscape-runtime-edits.md, "Snow and water over
 	// edits"): the cells over the edit read their ground again; where it moved the pack went with the soil.
 	void _on_ground_edited(const Rect2 &p_area);
+	void _on_recess_changed(const AABB &p_box);
 	void _clear_cell_pack(int p_i);
 	// m: ground an edit dug lower by this has lost its pack; spoil this deep hides it (light reaches 1 to 4 mm into
 	// soil, Tester and Morris 1987).
@@ -484,6 +495,7 @@ public:
 	float get_canopy_capacity_at(Vector3 p_position) const;
 	static float canopy_capacity(float p_closure, float p_snow_density);
 	Ref<Texture2D> get_catch_texture() const { return catch_texture; }
+	PackedFloat32Array _get_cell_recess() const { return cell_recess; } // the cells row by row, for tests
 	void set_ground_collision_mask(uint32_t p_mask);
 	uint32_t get_ground_collision_mask() const { return ground_collision_mask; }
 	void set_sun_light(const NodePath &p_path);

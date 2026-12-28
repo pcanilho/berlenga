@@ -282,6 +282,13 @@ Stage 1 (now): `Landscape3D` (modules/terrain_deform), a Node3D that draws a hei
   error is under 0.7 x the limit (hysteresis), so it does not flip at a boundary. Distance to the box, not
   view direction: chunks behind the camera keep their level, so shadows and reflections see the same ground.
   Then neighbours are restricted to one level apart (finer wins).
+- **Quality.** Low and Medium take 4 and 2 times `lod_error`, the scale every other mesh's LOD threshold takes
+  (`rendering/mesh_lod/lod_change/quality_scale`). High and Ultra keep the node's own. Shipped engines do the same:
+  Unity's quality levels override the terrain's pixel error, and Unreal scales its landscape's LOD distribution
+  (`r.LandscapeLODDistributionScale`). On a 1 km test ground at 1280 x 720 Medium draws 22% fewer triangles in view
+  than High (67 dB apart) and Low 64% fewer (45 dB): `docs/bench/landscape_edits/quality_test.gd`.
+  The landscape bench's valley at 1920 x 1080 (`lod_error` 2) has 4.52 million ground triangles in view on High, 3.26 on
+  Medium and 1.75 on Low.
 - **Stitching.** Where a neighbour is one level coarser, the edge drops its odd vertices (one fan triangle
   per two edge quads), so edges are watertight with no skirts. Meshes per (chunk, level, edge mask) are made
   when first used and freed after a while unused, so only the few masks in use cost memory and a BLAS.

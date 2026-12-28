@@ -140,6 +140,7 @@ void RendererCompositorRD::begin_frame(double frame_step) {
 	mesh_storage->meshlets_process();
 	mesh_storage->process_cluster_builds(); // Clusters the workers finished, also on frames that draw no 3D.
 	mesh_storage->update_buffer_residency(frame); // Mesh buffer residency (step 5c), before any list is filled.
+	mesh_storage->update_mesh_levels(frame); // Heavy meshes' levels on Mobile, likewise.
 
 	Streamline::get_singleton()->emit_marker(STREAMLINE_MARKER_BEGIN_RENDER);
 }

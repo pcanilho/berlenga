@@ -33,6 +33,10 @@ extends Node3D
 #                     face at its own angle (a stand-in for the rock: bench only), seen from the side and in front
 #   --colonnade       a colonnade (trees.md 5az): five forest spruce on stilts in a row over one vanished log
 #   --beaver          beaver work (trees.md 5au): a gnawed birch, fresh and old stumps (one resprouting), a felled stem
+#   --thin-states     path traced through DLSS and Ray Reconstruction at --dlss=S (default 0.75), one sample a pixel, in one
+#                     launch: the leaves as thin casters or not, at a shadow ray share of 0.25 and 0.1, and a reference that
+#                     filters every ray, at 8 samples. Each: a still, 8 frames on end (flicker) and one after a pan, at
+#                     --out's path with the state's name added (docs/ideas/thin-shadow-casters.md, "Tree leaves")
 #   --decays          deadwood: each preset living, then decay classes 1-5, then a log (class 3)
 #   --stands ...      stands and placement instead: see stands.gd
 #   --wind ...        wind on rigged trees: see wind.gd
@@ -80,6 +84,8 @@ var sun_dir := Vector2(-35, 35) # Elevation, azimuth (degrees).
 var sun_energy := 1.4
 var day := -1
 var fails := 0
+var thin_states := false # --thin-states
+var dlss := 0.75 # --dlss=S, its scale.
 
 func _ready() -> void:
 	# Scanned bark detail (TreeGenerator.load_scan_set), from the art the landscape bench fetches (fetch_art.sh:
@@ -152,6 +158,10 @@ func _ready() -> void:
 			seed = int(a.substr(7))
 		elif a.begins_with("--view="):
 			view = a.substr(7)
+		elif a == "--thin-states":
+			thin_states = true
+		elif a.begins_with("--dlss="):
+			dlss = float(a.substr(7))
 		elif a == "--decays":
 			decays = true
 		elif a == "--beaver":
@@ -182,7 +192,10 @@ func _ready() -> void:
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	_build_scene()
-	_render_later()
+	if thin_states:
+		_render_thin_states()
+	else:
+		_render_later()
 
 func _gen(p: int, forest: bool, s: int) -> Dictionary:
 	var g := TreeGenerator.new()
@@ -901,6 +914,66 @@ func _render_later() -> void:
 	get_viewport().get_texture().get_image().save_png(out)
 	print("saved ", out)
 	get_tree().quit(1 if fails > 0 else 0)
+
+
+# --thin-states: [name, leaves are thin casters, share of the shadow rays that filter through them, samples].
+const THIN_SETTLE := 60 # Frames Ray Reconstruction gets before a still, and frames a pan takes.
+const THIN_STATES := [["warm_full", false, 0.25, 1], ["warm_thin", true, 0.1, 1],
+		["reference", false, 1.0, 8], ["full_25", false, 0.25, 1], ["thin_25", true, 0.25, 1], ["full_10", false, 0.1, 1], ["thin_10", true, 0.1, 1]]
+
+func _render_thin_states() -> void:
+	const SHARE := "rendering/pathtracing/thin_shadow_ray_share"
+	var env: Environment = get_viewport().world_3d.environment
+	get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+	get_viewport().scaling_3d_scale = dlss
+	var shaders := {} # Leaf shader -> its code.
+	for mi: MeshInstance3D in find_children("*", "MeshInstance3D", true, false):
+		_thin_shaders_of(mi.mesh, shaders)
+	print("THIN_STATES %d thin leaf shaders" % shaders.size())
+	if shaders.is_empty():
+		push_error("--thin-states: no leaf of these trees is a thin caster; nothing to compare")
+	var cam := get_viewport().get_camera_3d()
+	var home := cam.position
+	for state: Array in THIN_STATES:
+		for sh: Shader in shaders:
+			var code: String = shaders[sh] if state[1] else shaders[sh].replace("rt_thin_caster, ", "")
+			if sh.code != code:
+				sh.code = code
+		ProjectSettings.set_setting(SHARE, state[2])
+		env.pathtracing_samples_per_pixel = state[3]
+		for i in 600:
+			await RenderingServer.frame_post_draw
+			if i >= 3 and get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES) == 0:
+				break
+		for i in THIN_SETTLE:
+			await RenderingServer.frame_post_draw
+		if state[0].begins_with("warm"):
+			continue
+		var at := "%s_%s" % [out.get_basename(), state[0]]
+		for i in 8:
+			await RenderingServer.frame_post_draw
+			get_viewport().get_texture().get_image().save_png("%s_f%d.png" % [at, i])
+		# A pan to the same place: 1 cm a frame.
+		for i in THIN_SETTLE:
+			cam.position = home - cam.basis.x * 0.01 * (THIN_SETTLE - 1 - i)
+			await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png("%s_pan.png" % at)
+		cam.position = home
+		print("THIN_STATE %s thin %s share %.2f samples %d saved %s_*.png" % [state[0], state[1], state[2], state[3], at])
+	get_tree().quit()
+
+
+func _thin_shaders_of(p_mesh: Mesh, r_shaders: Dictionary) -> void:
+	if p_mesh == null:
+		return
+	for i in p_mesh.get_surface_count():
+		var mat := p_mesh.surface_get_material(i) as ShaderMaterial
+		if mat != null and mat.shader != null and mat.shader.code.contains("rt_thin_caster, "):
+			r_shaders[mat.shader] = mat.shader.code
+	if p_mesh is ArrayMesh:
+		for mm: MultiMesh in p_mesh.get_parts():
+			_thin_shaders_of(mm.mesh, r_shaders)
 
 
 # Winter pasture under the pollards: GrassField3D grazed short, its blades upright (leaning tiles

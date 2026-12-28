@@ -67,3 +67,16 @@ the settled valley (headless, main thread sampled for 8 s) the grass fields took
 Now a blade under a thousandth of its length stands, the current sets every blade it holds each step, and the map is
 encoded and sent only when it differs. The upload fell from 25% to 8% of the grass's time and the trample step from 56%
 to 36%. The wind reads for lodging (`_lodge_rows`) are now the larger part.
+
+## A full budget of leaves (24 Dec 2026)
+
+In a 7 m/s wind the meadow sheds 300 to 570 leaves a step into a budget of 12,000 that is already full. For each, the
+step went over every leaf to find the one to give up: the one that has lain longest, or with none lying the farthest
+from the camera. That was 8 to 14 ms of a 14 to 21 ms step on a cloud core, the largest single function of the frame.
+
+- The order is kept in two binary heaps (Williams, "Algorithm 232: Heapsort", 1964: a priority queue), made at a step's
+  first spawn over the budget and dropped at its end, because the leaves move between steps. A tie goes to the lowest
+  index, as before.
+- `WeatherMap3D` read two of the season's values by building its whole Dictionary every step; it reads the state now.
+
+Checked with both searches in one process: 880,000 leaves given up, 71,000 of them lying ones, the same leaf each time.

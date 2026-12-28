@@ -50,10 +50,17 @@ instance a blade for as long as the player moved.
   https://www.cs.princeton.edu/courses/archive/spr01/cs598b/papers/schaufler96.pdf). NVIDIA's guide (above): not every BLAS
   needs an update every frame, by its size and distance; spread the builds over frames.
 - **The camera is part of a tile's records**: they are made from the camera's position at their last view update, and keep it
-  until the direction to it can have turned by 0.1 rad seen from the tile's nearest point. Walking at 1.5 m/s that is every
-  1.3 s for a tile 20 m away. A blade there is about 0.4 of a pixel wide, so the widening is off by under 0.05 of a pixel. The
+  until the direction to it can have turned by 0.05 rad seen from the tile's nearest point. Walking at 1.5 m/s that is every
+  0.7 s for a tile 20 m away. A blade there is about 0.4 of a pixel wide, so the widening is off by under 0.03 of a pixel. The
   same camera gives the same records to the bit, so a change elsewhere in the material still hashes equal.
-- **Everything else** vertex() reads (the band the blades thin over, snow, trample) refreshes a patched tile at most every
+- **The band goes with that camera** (24 Dec): the blades thin over a ring round the field's centre, which follows the player.
+  Read as it is now, it moved by a centimetre a step and gave every far blade a new width, so every tile hashed differently
+  every 8 frames: walking, 1,638 to 1,836 patches (16 to 17 million triangles) were baked again per 60 frames. In a rest record
+  the band is centred on the camera the record was made from: 341 to 439 patches (6 to 8.6 million). Only where that camera is
+  the one the field follows (within 0.06 of its distance to the blade, a little over the 0.05 above).
+- **What it does to the picture**: against tiles redone from the camera at every step, 14 frames of a walk differ by a mean of
+  0.059 of 255 levels, before the change by 0.061, with no shift of tone (0.002) and the same change from frame to frame.
+- **Everything else** vertex() reads (snow, trample) refreshes a patched tile at most every
   8 frames, and no tile is refreshed again while another waits for the bake budget, so all get their turn.
 - **No compaction on the way**: a patch that replaces another isn't compacted, as every compaction moves a BLAS and every
   move writes the whole TLAS input again. Once the view stood still for 120 frames it is baked once more and compacted. While

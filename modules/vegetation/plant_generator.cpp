@@ -26,6 +26,7 @@
 #include "vegetation_fire.h"
 #include "vegetation_light.h"
 
+#include "core/crypto/crypto_core.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/marshalls.h"
@@ -44,6 +45,7 @@
 #include "scene/resources/surface_tool.h"
 #include "servers/rendering/rendering_server.h"
 
+#include "modules/terrain_deform/scan_texture_bc7.h"
 #include "modules/terrain_deform/world_cache.h"
 #include "modules/weather/weather_map_3d.h"
 #include "modules/world/world_contracts.h"
@@ -7096,6 +7098,98 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 	return t;
 }
 
+// The means of a baked leaf over the blade itself (p_inside, one byte a texel; empty: all of it), linear: its colour, and
+// the light it lets through as a share of that colour. The product's mean, as veins are both paler and darker behind.
+static void _mean_leaf_light(const Vector<uint8_t> &p_albedo, const Vector<uint8_t> &p_backlight, const LocalVector<uint8_t> &p_inside, Color &r_albedo, Color &r_backlight) {
+	float linear[256];
+	for (int i = 0; i < 256; i++) {
+		linear[i] = Color(i / 255.0f, 0, 0).srgb_to_linear().r;
+	}
+	const int texels = p_albedo.size() / 3;
+	const uint8_t *a = p_albedo.ptr();
+	const uint8_t *b = p_backlight.ptr();
+	double albedo[3] = {}, light[3] = {};
+	int64_t inside = 0;
+	for (int i = 0; i < texels; i++) {
+		if (!p_inside.is_empty() && !p_inside[i]) {
+			continue;
+		}
+		inside++;
+		for (int k = 0; k < 3; k++) {
+			albedo[k] += linear[a[i * 3 + k]];
+			light[k] += linear[a[i * 3 + k]] * (b[i * 3 + k] / 255.0f);
+		}
+	}
+	for (int k = 0; k < 3; k++) {
+		r_albedo[k] = inside > 0 ? float(albedo[k] / inside) : 0.0f;
+		r_backlight[k] = albedo[k] > 0.0 ? float(light[k] / albedo[k]) : 0.0f;
+	}
+}
+
+// The baked leaf and moss textures in the process, by content (docs/ideas/texture-memory.md, decision 8): not owned, so
+// the last material that draws one frees it.
+static Mutex plant_textures_mutex;
+static HashMap<String, ObjectID> plant_textures;
+
+static Ref<ImageTexture> _plant_texture_live(const String &p_key) { // under plant_textures_mutex
+	const ObjectID *id = plant_textures.getptr(p_key);
+	return id ? ObjectDB::get_ref<ImageTexture>(*id) : Ref<ImageTexture>();
+}
+
+// Species of several sets bake the same leaf, and every colour of a leaf the same veins (its normal map): one texture
+// serves them all. Block compressed as the scans are (scan_texture_bc7.h): the colour in BC7 or ASTC 4x4, the normals
+// in BC5 or EAC, whose z every renderer rebuilds, and the light let through, one tint in shades, in BC1 or ETC2.
+Ref<ImageTexture> PlantGenerator::_shared_plant_texture(const Ref<Image> &p_image, PlantTexture p_kind) {
+	const Vector<uint8_t> data = p_image->get_data();
+	uint8_t digest[16];
+	CryptoCore::md5(data.ptr(), data.size(), digest);
+	const String key = String::hex_encode_buffer(digest, 16) + "_" + itos(p_kind) + "_" + itos(p_image->get_width());
+	{
+		MutexLock lock(plant_textures_mutex);
+		const Ref<ImageTexture> live = _plant_texture_live(key);
+		if (live.is_valid()) {
+			return live;
+		}
+	}
+	Ref<ImageTexture> made;
+	switch (p_kind) {
+		case PLANT_TEXTURE_ALBEDO:
+			made = scan_texture_create_baked(p_image);
+			break;
+		case PLANT_TEXTURE_NORMAL:
+			made = scan_texture_create_normal(p_image);
+			break;
+		case PLANT_TEXTURE_BACKLIGHT:
+			made = scan_texture_create_tint(p_image);
+			break;
+	}
+	if (p_kind == PLANT_TEXTURE_ALBEDO) {
+		VegetationField3D::prime_texture_stats(made, p_image); // the field's far colour reads it from here, not the GPU
+	}
+	made->set_meta(SNAME("_plant_texture"), key);
+	MutexLock lock(plant_textures_mutex);
+	const Ref<ImageTexture> live = _plant_texture_live(key); // another worker's, baked meanwhile
+	if (live.is_valid()) {
+		return live;
+	}
+	plant_textures[key] = made->get_instance_id();
+	return made;
+}
+
+Ref<Texture2D> PlantGenerator::shared_texture_for_loaded(const Ref<Texture2D> &p_loaded) {
+	if (p_loaded.is_null() || !p_loaded->has_meta(SNAME("_plant_texture"))) {
+		return Ref<Texture2D>();
+	}
+	const String key = p_loaded->get_meta(SNAME("_plant_texture"));
+	MutexLock lock(plant_textures_mutex);
+	const Ref<ImageTexture> live = _plant_texture_live(key);
+	if (live.is_valid()) {
+		return live;
+	}
+	plant_textures[key] = p_loaded->get_instance_id();
+	return p_loaded;
+}
+
 PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture &p_spec, uint32_t p_seed) const {
 	const int res = texture_size;
 	RandomPCG r;
@@ -7343,6 +7437,8 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 	uint8_t *bw = bl.ptrw();
 	LocalVector<float> height;
 	height.resize(res * res);
+	LocalVector<uint8_t> inside;
+	inside.resize(res * res);
 	const uint32_t ns = p_seed * 31u + 5u;
 	for (int y = 0; y < res; y++) {
 		const float v = (y + 0.5f) / res;
@@ -7399,9 +7495,10 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 			bw[i * 3 + 1] = uint8_t(CLAMP(int(tb.g * 255.0f), 0, 255));
 			bw[i * 3 + 2] = uint8_t(CLAMP(int(tb.b * 255.0f), 0, 255));
 			height[i] = -0.9f * vn + 0.35f * (1.0f - MIN(bv * 3.0f, 1.0f)) + 0.15f * n2;
+			inside[i] = margin >= 0.0f;
 		}
 	}
-	// Normal map from the height (tangent space, Godot's +Y up convention).
+	// Normal map from the height (tangent space, Godot's +Y up convention: up in the image, where V falls).
 	const float strength = 2.2f;
 	for (int y = 0; y < res; y++) {
 		for (int x = 0; x < res; x++) {
@@ -7409,7 +7506,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 			const float hr = height[y * res + MIN(x + 1, res - 1)];
 			const float hd = height[MAX(y - 1, 0) * res + x];
 			const float hu = height[MIN(y + 1, res - 1) * res + x];
-			const Vector3 n = Vector3((hl - hr) * strength, (hd - hu) * strength, 1.0f).normalized();
+			const Vector3 n = Vector3((hl - hr) * strength, (hu - hd) * strength, 1.0f).normalized();
 			const int i = y * res + x;
 			nw[i * 3 + 0] = uint8_t(CLAMP(int((n.x * 0.5f + 0.5f) * 255.0f), 0, 255));
 			nw[i * 3 + 1] = uint8_t(CLAMP(int((n.y * 0.5f + 0.5f) * 255.0f), 0, 255));
@@ -7423,10 +7520,10 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 	ai->generate_mipmaps();
 	ni->generate_mipmaps(true);
 	bi->generate_mipmaps();
-	set.albedo = ImageTexture::create_from_image(ai);
-	VegetationField3D::prime_texture_stats(set.albedo, ai); // the field's far colour reads it from here, not the GPU
-	set.normal = ImageTexture::create_from_image(ni);
-	set.backlight = ImageTexture::create_from_image(bi);
+	set.albedo = _shared_plant_texture(ai, PLANT_TEXTURE_ALBEDO);
+	set.normal = _shared_plant_texture(ni, PLANT_TEXTURE_NORMAL);
+	set.backlight = _shared_plant_texture(bi, PLANT_TEXTURE_BACKLIGHT);
+	_mean_leaf_light(alb, bl, inside, set.mean_albedo, set.mean_backlight);
 	return set;
 }
 
@@ -7515,7 +7612,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_moss_texture(uint32_t p_seed) c
 			const float hr = hgt[y * res + (x + 1) % res];
 			const float hd = hgt[((y + res - 1) % res) * res + x];
 			const float hu = hgt[((y + 1) % res) * res + x];
-			const Vector3 n = Vector3((hl - hr) * strength, (hd - hu) * strength, 1.0f).normalized();
+			const Vector3 n = Vector3((hl - hr) * strength, (hu - hd) * strength, 1.0f).normalized();
 			const int i = y * res + x;
 			nw[i * 3 + 0] = uint8_t(CLAMP(int((n.x * 0.5f + 0.5f) * 255.0f), 0, 255));
 			nw[i * 3 + 1] = uint8_t(CLAMP(int((n.y * 0.5f + 0.5f) * 255.0f), 0, 255));
@@ -7529,10 +7626,10 @@ PlantGenerator::TextureSet PlantGenerator::_bake_moss_texture(uint32_t p_seed) c
 	ai->generate_mipmaps();
 	ni->generate_mipmaps(true);
 	bi->generate_mipmaps();
-	set.albedo = ImageTexture::create_from_image(ai);
-	VegetationField3D::prime_texture_stats(set.albedo, ai); // the field's far colour reads it from here, not the GPU
-	set.normal = ImageTexture::create_from_image(ni);
-	set.backlight = ImageTexture::create_from_image(bi);
+	set.albedo = _shared_plant_texture(ai, PLANT_TEXTURE_ALBEDO);
+	set.normal = _shared_plant_texture(ni, PLANT_TEXTURE_NORMAL);
+	set.backlight = _shared_plant_texture(bi, PLANT_TEXTURE_BACKLIGHT);
+	_mean_leaf_light(alb, bl, LocalVector<uint8_t>(), set.mean_albedo, set.mean_backlight);
 	return set;
 }
 
@@ -7564,6 +7661,48 @@ static Vector3 _level_pose(const Vector3 &p_vertex, const Vector2 &p_uv2, int p_
 	const Vector3 axis = p_pose < 3 ? Vector3(1, 0, 0) : Vector3(0, 0, 1);
 	const float angle = p_lean * MIN(float(p_uv2.x), 1.0f) * (p_pose % 2 ? 1.0f : -1.0f);
 	return foot + (p_vertex - foot).rotated(axis, angle);
+}
+
+// A triangle with two of its corners in one place, in every pose: it covers no pixel and no ray meets it, but it costs its
+// share of every pass. A blade's rows meet in two of them at each pointed end (_add_leaf()), which was a sixth of all the
+// plants' triangles and half of a Yorkshire fog's florets.
+static bool _empty_triangle(const Vector3 *p_verts, const Vector2 *p_uv2s, int p_a, int p_b, int p_c) {
+	const int at[3] = { p_a, p_b, p_c };
+	float edges[3];
+	float longest = 0.0f;
+	for (int k = 0; k < 3; k++) {
+		edges[k] = p_verts[at[k]].distance_to(p_verts[at[(k + 1) % 3]]);
+		longest = MAX(longest, edges[k]);
+	}
+	for (int k = 0; k < 3; k++) {
+		if (edges[k] <= longest * 1e-4f && (!p_uv2s || p_uv2s[at[k]] == p_uv2s[at[(k + 1) % 3]])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static PackedInt32Array _without_empty_triangles(const PackedVector3Array &p_verts, const PackedVector2Array &p_uv2s, const PackedInt32Array &p_indices) {
+	const Vector3 *vr = p_verts.ptr();
+	const Vector2 *lean = p_uv2s.size() == p_verts.size() ? p_uv2s.ptr() : nullptr;
+	const int *ix = p_indices.ptr();
+	PackedInt32Array out;
+	out.resize(p_indices.size());
+	int *w = out.ptrw();
+	int n = 0;
+	for (int i = 0; i + 2 < p_indices.size(); i += 3) {
+		if (!_empty_triangle(vr, lean, ix[i], ix[i + 1], ix[i + 2])) {
+			w[n] = ix[i];
+			w[n + 1] = ix[i + 1];
+			w[n + 2] = ix[i + 2];
+			n += 3;
+		}
+	}
+	if (n == 0) {
+		return p_indices; // A surface keeps a triangle.
+	}
+	out.resize(n);
+	return out;
 }
 
 // One leaf card or petal as one triangle (_card_lods(), _feature_lods()): its three vertices appended to r_added, or
@@ -7845,6 +7984,9 @@ struct PlantGenerator::CardBlades {
 		const Blade &blade = blades[p_card];
 		if (blade.first < 0) {
 			for (int t : (*tris)[p_card]) {
+				if (_empty_triangle(vr, lean, ix[t], ix[t + 1], ix[t + 2])) {
+					continue;
+				}
 				r_out.push_back(ix[t]);
 				r_out.push_back(ix[t + 1]);
 				r_out.push_back(ix[t + 2]);
@@ -7863,9 +8005,15 @@ struct PlantGenerator::CardBlades {
 			}
 			const int v[2] = { blade.first + from * 3, blade.first + to * 3 };
 			for (int t = 0; t < 12; t += 3) {
+				int corner[3];
 				for (int k = 0; k < 3; k++) {
 					const int g = GAP[t + (blade.flipped && k > 0 ? 3 - k : k)];
-					r_out.push_back(v[g / 3] + g % 3);
+					corner[k] = v[g / 3] + g % 3;
+				}
+				if (!_empty_triangle(vr, lean, corner[0], corner[1], corner[2])) {
+					r_out.push_back(corner[0]);
+					r_out.push_back(corner[1]);
+					r_out.push_back(corner[2]);
 				}
 			}
 			from = to;
@@ -7873,11 +8021,13 @@ struct PlantGenerator::CardBlades {
 	}
 };
 
-// The levels before every card is flat (_card_lods()): each blade keeps the rows it needs within the level's error, or is
-// flat where its own flattened triangles lie within it. The flat level waits for the worst card of the plant: a silver
-// grass drew its blades' 40 triangles each until 10 cm (90 m at 1080p), a raspberry its leaflets' 56 until 1.6 cm. No leaf
-// is dropped and no vertex added. Returns the last level's index count.
-int PlantGenerator::_card_row_lods(const CardBlades &p_blades, int p_indices, float p_until, const LocalVector<int> &p_flat, const LocalVector<int> &p_flat_start, const LocalVector<float> &p_flat_errors, CardSurface &r_cards) {
+// The levels before every card is one triangle, or flat where none is (_card_lods()): each card is drawn as its one
+// triangle where that lies within the level's error, else flat where that does, else as a blade with the rows it needs.
+// A whole level waits for the worst card of the plant: a silver grass drew its blades' 40 triangles each until 10 cm (90 m
+// at 1080p), a raspberry its leaflets' 56 until 1.6 cm, and dead leaves on the ground kept four each until 1.6 cm where
+// most needed one from a third of that. Choosing card by card is what Nanite does by cluster (Karis et al. 2021) and
+// NVIDIA's foliage simplifier by feature (HPG 2026). No leaf is dropped. Returns the last level's index count.
+int PlantGenerator::_card_row_lods(const CardBlades &p_blades, int p_indices, float p_until, const CardDrawings &p_flat, float p_flat_from, const CardDrawings &p_one, CardSurface &r_cards) {
 	// Up to the first level there is, or is to come: the shadow mesh reads the levels as ever fewer triangles.
 	float until = p_until;
 	for (const KeyValue<Variant, Variant> &E : r_cards.lods) {
@@ -7886,18 +8036,30 @@ int PlantGenerator::_card_row_lods(const CardBlades &p_blades, int p_indices, fl
 	int prev = p_indices;
 	Dictionary lods; // In the order of their errors: the shadow mesh reads them so.
 	LocalVector<int> out;
-	for (float error = 0.002f; error < until * 0.8f && error < 0.5f; error *= 1.5f) {
+	LocalVector<float> errors;
+	for (float error = 0.00025f; error < until * 0.8f && error < 0.5f; error *= 1.25f) {
+		errors.push_back(error);
+	}
+	if (p_flat_from > 0.0f && p_flat_from < until) {
+		errors.push_back(p_flat_from); // Where the last of them goes flat.
+		errors.sort();
+	}
+	for (const float error : errors) {
 		out.clear();
-		for (uint32_t c = 0; c < p_flat_errors.size(); c++) {
-			if (p_flat_errors[c] <= error) {
-				for (int k = p_flat_start[c]; k < p_flat_start[c + 1]; k++) {
-					out.push_back(p_flat[k]);
-				}
-			} else {
-				p_blades.draw(c, error, out);
+		for (uint32_t c = 0; c < p_flat.errors.size(); c++) {
+			if (!p_one.errors.is_empty() && p_one.errors[c] <= error) {
+				p_one.draw(c, out);
+				continue;
+			}
+			// Its rows, or flat, whichever is fewer: one that keeps its rows in the flat level needs ever fewer past it.
+			const uint32_t from = out.size();
+			p_blades.draw(c, error, out);
+			if ((error >= p_flat_from || p_flat.errors[c] <= error) && p_flat.start[c + 1] - p_flat.start[c] < int(out.size() - from)) {
+				out.resize(from);
+				p_flat.draw(c, out);
 			}
 		}
-		if (int(out.size()) <= prev * 3 / 4) {
+		if (int(out.size()) <= prev * 4 / 5) {
 			PackedInt32Array lod;
 			lod.resize(out.size());
 			memcpy(lod.ptrw(), out.ptr(), sizeof(int32_t) * out.size());
@@ -7917,6 +8079,7 @@ int PlantGenerator::_card_row_lods(const CardBlades &p_blades, int p_indices, fl
 bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) const {
 	const int nv = p_builder.verts.size();
 	const int ni = p_builder.indices.size();
+	int full = 0; // The indices the surface keeps: generate() leaves its empty triangles out.
 	LocalVector<int> parent;
 	parent.resize(nv);
 	for (int i = 0; i < nv; i++) {
@@ -7936,6 +8099,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 		const int c = find(ix[i + 2]);
 		parent[b] = a;
 		parent[find(c)] = a;
+		full += _empty_triangle(p_builder.verts.ptr(), p_builder.uv2s.ptr(), ix[i], ix[i + 1], ix[i + 2]) ? 0 : 3;
 	}
 	// Cards in the order of their first vertex: the root of each island is its smallest index.
 	HashMap<int, int> card_of_root;
@@ -8004,6 +8168,15 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 	LocalVector<int> flat; // Indices of the flattened cards, card by card.
 	LocalVector<int> flat_start; // Each card's first index in flat.
 	flat_start.resize(cards + 1);
+	auto keep_whole = [&](const LocalVector<int> &p_tris) {
+		for (int t : p_tris) {
+			if (!_empty_triangle(vr, p_builder.uv2s.ptr(), ix[t], ix[t + 1], ix[t + 2])) {
+				flat.push_back(ix[t]);
+				flat.push_back(ix[t + 1]);
+				flat.push_back(ix[t + 2]);
+			}
+		}
+	};
 	float flat_error = 0.0f;
 	LocalVector<float> flat_errors; // Each card's own.
 	flat_errors.resize(cards);
@@ -8013,11 +8186,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 		const LocalVector<int> &tris = card_tris[c];
 		const LocalVector<int> &vs = card_verts[c];
 		if (tris.size() <= 2 || vs.size() < 4) {
-			for (int t : tris) {
-				flat.push_back(ix[t]);
-				flat.push_back(ix[t + 1]);
-				flat.push_back(ix[t + 2]);
-			}
+			keep_whole(tris);
 			continue;
 		}
 		const int pv = card_pivot[c];
@@ -8053,11 +8222,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 			}
 		}
 		if (lv == pv || rv == pv || lv == tip || rv == tip) {
-			for (int t : tris) {
-				flat.push_back(ix[t]);
-				flat.push_back(ix[t + 1]);
-				flat.push_back(ix[t + 2]);
-			}
+			keep_whole(tris);
 			continue;
 		}
 		// The midrib vertex of the widest row (nearest the middle of the two widest points) stays: the blade's
@@ -8070,11 +8235,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 			}
 		}
 		if (mid == pv || mid == tip || tris.size() <= 4) {
-			for (int t : tris) {
-				flat.push_back(ix[t]);
-				flat.push_back(ix[t + 1]);
-				flat.push_back(ix[t + 2]);
-			}
+			keep_whole(tris);
 			continue;
 		}
 		int tri[12] = { pv, lv, mid, lv, tip, mid, pv, mid, rv, mid, tip, rv };
@@ -8143,12 +8304,13 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 			flat = out;
 		}
 	}
-	LocalVector<int> flat_cards; // Kept for the levels before it: flat goes on to the coarser cards below.
-	flat_cards = flat;
-	LocalVector<int> flat_cards_start;
-	flat_cards_start = flat_start;
-	int prev = ni;
-	if (int(flat.size()) <= ni * 4 / 5 && flat_error > 0.0f) {
+	CardDrawings flat_cards; // Kept for the levels before it: flat goes on to the coarser cards below.
+	flat_cards.indices = flat;
+	flat_cards.start = flat_start;
+	flat_cards.errors = row_errors;
+	CardDrawings one_cards; // Each card's one triangle, where a level draws them.
+	int prev = full;
+	if (int(flat.size()) <= full * 4 / 5 && flat_error > 0.0f) {
 		PackedInt32Array lod;
 		lod.resize(flat.size());
 		for (uint32_t k = 0; k < flat.size(); k++) {
@@ -8169,9 +8331,12 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 		LocalVector<int> one;
 		LocalVector<int> one_start;
 		one_start.resize(cards + 1);
+		LocalVector<float> one_errors; // Each card's own.
+		one_errors.resize(cards);
 		CardSurface::Added add;
 		for (int c = 0; c < cards; c++) {
 			one_start[c] = one.size();
+			one_errors[c] = 1e20f;
 			const LocalVector<int> &tris = card_tris[c];
 			float error = 0.0f;
 			if (tris.size() < 2 || !_card_triangle(p_builder, tris, card_verts[c], card_pivot[c], mean_len * 0.25f, -1.0f, add, error)) {
@@ -8185,6 +8350,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 			one.push_back(first + 1);
 			one.push_back(first + 2);
 			one_error = MAX(one_error, error);
+			one_errors[c] = error;
 		}
 		one_start[cards] = one.size();
 		one_error = MAX(one_error, flat_error * 1.01f); // Cards that keep their flattened triangles hold that error too.
@@ -8194,7 +8360,12 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 			for (uint32_t k = 0; k < one.size(); k++) {
 				lod.set(k, one[k]);
 			}
+			// The levels up to here choose card by card (_card_row_lods()), so none waits for every card to be flat.
+			r_cards.lods.clear();
 			r_cards.lods[one_error] = lod;
+			one_cards.indices = one;
+			one_cards.start = one_start;
+			one_cards.errors = one_errors;
 			prev = one.size();
 			flat = one;
 			flat_start = one_start;
@@ -8211,7 +8382,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 	}
 	const float kept_error = MAX(flat_error, one_error); // Of the cards the levels below keep.
 	const float first_drop = MAX(mean_len * 0.125f, kept_error * 2.0f); // The first of the levels below.
-	prev = MIN(prev, _card_row_lods(blades, ni, first_drop, flat_cards, flat_cards_start, row_errors, r_cards));
+	prev = MIN(prev, _card_row_lods(blades, full, first_drop, flat_cards, flat_error, one_cards, r_cards));
 	// Then levels at errors from an eighth of a card up: each keeps the (flattened) cards the shader still draws
 	// there (a half of them at an error of one card length, an eighth at four). They are not run through
 	// meshoptimizer: it collapses any blade narrower than the error, so at an error of a card length every narrow
@@ -8699,9 +8870,10 @@ String PlantGenerator::shader_common_code() {
 	code += VegetationFire::WIND_CODE;
 	code += R"(
 global uniform sampler2D weather_state_map;
+global uniform bool weather_wet_lies;
 
 float weather_wetness_at(vec3 p_world_pos) {
-	if (weather_map_rect.z <= 0.0) {
+	if (weather_map_rect.z <= 0.0 || !weather_wet_lies) {
 		return 0.0;
 	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
@@ -8746,7 +8918,7 @@ vec3 plant_wind(vec3 wp, float h) {
 	return code;
 }
 
-Ref<Shader> PlantGenerator::shaders[5];
+Ref<Shader> PlantGenerator::shaders[3];
 
 bool PlantGenerator::parallel_sets = true;
 
@@ -8765,11 +8937,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v57"; // v57: v56 and two branches' v55 together, one of them with triangles in cluster order (shared-cluster-indices.md; v52 on its own branch); v56: far crowns take the crown's shade of the sky and the light through its leaves, flattened shoots keep theirs (trees.md 9b); v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v73"; // v73: tree levels hold no more leaves, shoots' leaves and broken wood than a pixel shows (trees.md 9k); v72: shrubs, saplings and sticks say that the quality levels may thin them (v71 on its own branch); v70: normal maps follow the leaves (tangents along the UVs), herbs keep their shadow where they are shorter than its bias (grass-shadow-lod.md), v69 and ray planes and cards bake the shade between their leaves from finer maps, far trees glint as their leaves do (impostors-hlod.md; v69 on its own branch); v69: textured and plain leaves share a shader (plant-generator.md); v68: v67 and leaves that tell shadow rays the light they let through (thin-shadow-casters.md; v65 on its own branch); v67: small solid parts (spines, pods, petals) in fewer faces with distance (v65 on its own branch); v66: leaf levels that choose one triangle, flat or rows card by card, and no triangles without area (v65 on its own branch); v64: leaf and moss textures block compressed and shared by content (texture-memory.md, decision 8; v63 on its own branch); v63: gorse in shared parts, its buds shaded by its spines (trees.md 5u; v62 on its own branch); v62: wind phases from an integer hash (v61 on its own branch); v61: impostors keep the plant, not a flat copy of it, and their atlases are block compressed; v60: a cage corner moves with the plant, not with one leaf; v59: a path traced hit does not pose the plant again; v58: needle trees' wood levels leave thin side shoots to their sprays (tree-shadow-levels.md); v57: v56 and two branches' v55 together, one of them with triangles in cluster order (shared-cluster-indices.md; v52 on its own branch); v56: far crowns take the crown's shade of the sky and the light through its leaves, flattened shoots keep theirs (trees.md 9b); v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v54"; // v54: as sets v57; v53: as sets v56; v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v68"; // v68: as sets v73; v67: as sets v70 (v66 on its own branch); v66: as sets v69; v65: as sets v68 (v62 on its own branch); v64: as sets v67 (v62 on its own branch); v63: as sets v66 (v62 on its own branch); v61: as sets v64; v60: as sets v63 (v59 on its own branch); v59: as sets v62; v58: as sets v61; v57: as sets v60; v56: as sets v59; v55: as sets v58; v54: as sets v57; v53: as sets v56; v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8784,6 +8956,8 @@ String set_cache_name(const StringName &p_method, const Array &p_args) {
 	WorldCacheKey key(SET_STAGE);
 	const CharString m = String(p_method).utf8();
 	key.array(m.get_data(), m.length());
+	key.value(int32_t(scan_texture_get_format())); // A set holds impostor atlases and leaf textures in this format.
+	key.value(uint8_t(PlantGenerator::wants_ray_proxies())); // Its trees come with or without them.
 	// Objects as their stored properties (a resource argument, such as make_bamboo_edge's grove, by what it holds, not
 	// by its instance id, which differs between launches and never matched).
 	int len = 0;
@@ -8800,17 +8974,9 @@ String set_cache_name(const StringName &p_method, const Array &p_args) {
 }
 
 bool set_load(const String &p_name, Variant &r_result, const char *p_stage = SET_STAGE) {
-	Vector<uint8_t> bytes;
-	if (!WorldCache::load_any(p_stage, p_name, bytes) || bytes.is_empty()) {
-		return false;
-	}
 	const String path = set_temp_path(p_name);
-	{
-		Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
-		if (f.is_null()) {
-			return false;
-		}
-		f->store_buffer(bytes.ptr(), bytes.size());
+	if (!WorldCache::load_to_file(p_stage, p_name, path)) {
+		return false;
 	}
 	// Ignored by the resource cache, so every load is a fresh copy the caller may change.
 	const Ref<Resource> holder = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE_DEEP);
@@ -8834,6 +9000,10 @@ void set_prime_mesh_stats(const Variant &p_value) {
 			}
 		} break;
 		case Variant::OBJECT: {
+			if (const Biome *biome = Object::cast_to<Biome>(p_value.get_validated_object())) {
+				set_prime_mesh_stats(biome->get_listed_species()); // A stand of TreeGenerator's.
+				return;
+			}
 			const PlantSpecies *sp = Object::cast_to<PlantSpecies>(p_value.get_validated_object());
 			if (sp && !sp->get_meshes().is_empty()) {
 				VegetationField3D::prime_mesh_stats(sp->get_meshes()[0]);
@@ -8872,29 +9042,26 @@ void set_store(const String &p_name, const Variant &p_result, const char *p_stag
 		err = ResourceSaver::save(holder, path);
 	}
 	if (err == OK) {
-		const Vector<uint8_t> bytes = FileAccess::get_file_as_bytes(path);
-		if (!bytes.is_empty()) {
-			WorldCache::store(p_stage, p_name, bytes.ptr(), bytes.size());
-		}
+		WorldCache::store_file(p_stage, p_name, path);
 	}
 	DirAccess::remove_absolute(path);
 }
 
-// One shader object per shader code across the sets: a set loaded from the cache brings its own copies of the shared
-// plant shaders, which would each compile; its materials take the live ones instead. Meshes and textures are not
-// walked into (their arrays live on the rendering server), only what holds materials.
-void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_by_code, bool p_replace, HashSet<ObjectID> &r_seen) {
+// Every material and mesh that a set holds, once each: species, their meshes and what those carry (shadow meshes, ray
+// stand-ins, instanced parts, materials and meshes kept as metadata). Textures, shaders and images are not walked into.
+template <typename OnMaterial, typename OnMesh>
+void set_visit(const Variant &p_value, HashSet<ObjectID> &r_seen, const OnMaterial &p_on_material, const OnMesh &p_on_mesh) {
 	switch (p_value.get_type()) {
 		case Variant::ARRAY: {
 			const Array a = p_value;
 			for (int i = 0; i < a.size(); i++) {
-				set_share_shaders(a[i], r_by_code, p_replace, r_seen);
+				set_visit(a[i], r_seen, p_on_material, p_on_mesh);
 			}
 		} break;
 		case Variant::DICTIONARY: {
 			const Dictionary d = p_value;
 			for (const KeyValue<Variant, Variant> &kv : d) {
-				set_share_shaders(kv.value, r_by_code, p_replace, r_seen);
+				set_visit(kv.value, r_seen, p_on_material, p_on_mesh);
 			}
 		} break;
 		case Variant::OBJECT: {
@@ -8903,75 +9070,29 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 				return;
 			}
 			r_seen.insert(o->get_instance_id());
-			if (ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(o)) {
-				const Ref<Shader> sh = sm->get_shader();
-				Ref<Shader> tree_live = p_replace ? TreeGenerator::shared_shader_for_loaded(sh) : Ref<Shader>();
-				if (tree_live.is_null() && p_replace) {
-					tree_live = PlantGenerator::shared_parts_shader(sh); // The plant shader's instanced parts variant.
-				}
-				if (tree_live.is_valid()) {
-					// A tree shader (TreeGenerator's shared ones): the live one for its code, fire code and all.
-					if (tree_live != sh) {
-						sm->set_shader(tree_live);
-					}
-				} else if (sh.is_valid()) {
-					const String code = sh->get_code();
-					const Ref<Shader> *live = r_by_code.getptr(code);
-					if (!live) {
-						r_by_code.insert(code, sh);
-					} else if (p_replace && *live != sh) {
-						sm->set_shader(*live);
-					}
-				}
-				if (p_replace && sm->get_shader().is_valid()) {
-					// Process-wide textures (the trees' bark and moss) as the live ones, not this set's copy.
-					List<PropertyInfo> uniforms;
-					sm->get_shader()->get_shader_uniform_list(&uniforms);
-					for (const PropertyInfo &u : uniforms) {
-						const Ref<Texture2D> tex = sm->get_shader_parameter(u.name);
-						const Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(tex);
-						if (live.is_valid() && live != tex) {
-							sm->set_shader_parameter(u.name, live);
-						}
-					}
-				}
-				set_share_shaders(sm->get_next_pass(), r_by_code, p_replace, r_seen);
-				return;
-			}
 			if (Material *m = Object::cast_to<Material>(o)) {
-				if (BaseMaterial3D *bm = Object::cast_to<BaseMaterial3D>(o); bm && p_replace) {
-					for (int t = 0; t < BaseMaterial3D::TEXTURE_MAX; t++) {
-						const BaseMaterial3D::TextureParam param = BaseMaterial3D::TextureParam(t);
-						const Ref<Texture2D> tex = bm->get_texture(param);
-						const Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(tex);
-						if (live.is_valid() && live != tex) {
-							bm->set_texture(param, live);
-						}
-					}
-				}
-				set_share_shaders(m->get_next_pass(), r_by_code, p_replace, r_seen);
+				p_on_material(m);
+				set_visit(m->get_next_pass(), r_seen, p_on_material, p_on_mesh);
 				return;
 			}
 			if (Mesh *mesh = Object::cast_to<Mesh>(o)) {
 				for (int i = 0; i < mesh->get_surface_count(); i++) {
-					set_share_shaders(mesh->surface_get_material(i), r_by_code, p_replace, r_seen);
+					set_visit(mesh->surface_get_material(i), r_seen, p_on_material, p_on_mesh);
 				}
 				if (ArrayMesh *am = Object::cast_to<ArrayMesh>(o)) {
-					set_share_shaders(am->get_shadow_mesh(), r_by_code, p_replace, r_seen);
-					if (p_replace) {
-						PlantGenerator::set_card_lod_distances(am); // A loaded mesh carries them; its renderer side does not.
-					}
+					set_visit(am->get_shadow_mesh(), r_seen, p_on_material, p_on_mesh);
+					p_on_mesh(am);
 					// The far mesh's ray planes and cards (their shader is one per process, like the plant shaders) and
 					// its instanced parts.
-					set_share_shaders(am->get_ray_planes(), r_by_code, p_replace, r_seen);
-					set_share_shaders(am->get_ray_cards(), r_by_code, p_replace, r_seen);
-					set_share_shaders(am->get_parts(), r_by_code, p_replace, r_seen);
+					set_visit(am->get_ray_planes(), r_seen, p_on_material, p_on_mesh);
+					set_visit(am->get_ray_cards(), r_seen, p_on_material, p_on_mesh);
+					set_visit(am->get_parts(), r_seen, p_on_material, p_on_mesh);
 				}
 				// Materials kept on the mesh (the far tree's shoot bark, tree_shoot_bark).
 				List<StringName> mesh_metas;
 				mesh->get_meta_list(&mesh_metas);
 				for (const StringName &mn : mesh_metas) {
-					set_share_shaders(mesh->get_meta(mn), r_by_code, p_replace, r_seen);
+					set_visit(mesh->get_meta(mn), r_seen, p_on_material, p_on_mesh);
 				}
 				return;
 			}
@@ -8982,23 +9103,145 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 			o->get_property_list(&props);
 			for (const PropertyInfo &pi : props) {
 				if ((pi.usage & PROPERTY_USAGE_STORAGE) && (pi.type == Variant::OBJECT || pi.type == Variant::ARRAY || pi.type == Variant::DICTIONARY)) {
-					set_share_shaders(o->get(pi.name), r_by_code, p_replace, r_seen);
+					set_visit(o->get(pi.name), r_seen, p_on_material, p_on_mesh);
 				}
 			}
 			List<StringName> metas;
 			o->get_meta_list(&metas);
 			for (const StringName &mn : metas) {
-				set_share_shaders(o->get_meta(mn), r_by_code, p_replace, r_seen);
+				set_visit(o->get_meta(mn), r_seen, p_on_material, p_on_mesh);
 			}
 		} break;
 		default:
 			break;
 	}
 }
+
+// Every texture a material holds, by its parameter's name: p_on_texture(name, texture) returns the one to keep there.
+template <typename OnTexture>
+void material_visit_textures(Material *p_material, const OnTexture &p_on_texture) {
+	if (ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(p_material)) {
+		if (sm->get_shader().is_null()) {
+			return;
+		}
+		List<PropertyInfo> uniforms;
+		sm->get_shader()->get_shader_uniform_list(&uniforms);
+		for (const PropertyInfo &u : uniforms) {
+			const Ref<Texture2D> tex = sm->get_shader_parameter(u.name);
+			if (tex.is_valid()) {
+				const Ref<Texture2D> keep = p_on_texture(u.name, tex);
+				if (keep != tex) {
+					sm->set_shader_parameter(u.name, keep);
+				}
+			}
+		}
+	} else if (BaseMaterial3D *bm = Object::cast_to<BaseMaterial3D>(p_material)) {
+		for (int t = 0; t < BaseMaterial3D::TEXTURE_MAX; t++) {
+			const BaseMaterial3D::TextureParam param = BaseMaterial3D::TextureParam(t);
+			const Ref<Texture2D> tex = bm->get_texture(param);
+			if (tex.is_valid()) {
+				const Ref<Texture2D> keep = p_on_texture("texture " + itos(t), tex);
+				if (keep != tex) {
+					bm->set_texture(param, keep);
+				}
+			}
+		}
+	}
+}
+
+// The proof that plants' textures are compressed and shared (texture-memory.md, decision 8), with --verbose: counted on
+// what the sets' materials hold, not on what the bakes meant to make.
+void set_print_textures(const Array &p_sets) {
+	struct Kind {
+		int textures = 0;
+		uint64_t bytes = 0;
+	};
+	HashMap<String, Kind> compressed; // by format
+	HashMap<String, Kind> plain; // by parameter and format
+	HashSet<ObjectID> textures;
+	int uses = 0;
+	int packed = 0;
+	uint64_t packed_bytes = 0;
+	uint64_t plain_bytes = 0;
+	const auto on_texture = [&](const String &p_name, const Ref<Texture2D> &p_texture) {
+		uses++;
+		if (!textures.has(p_texture->get_instance_id())) {
+			textures.insert(p_texture->get_instance_id());
+			const Image::Format format = p_texture->get_format();
+			// With mipmaps, as every texture a plant bakes has (ImageTexture does not say).
+			const uint64_t bytes = Image::get_image_data_size(p_texture->get_width(), p_texture->get_height(), format, true);
+			const bool block = Image::is_format_compressed(format);
+			Kind &k = block ? compressed[Image::get_format_name(format)] : plain[p_name + " " + Image::get_format_name(format)];
+			k.textures++;
+			k.bytes += bytes;
+			packed += block ? 1 : 0;
+			(block ? packed_bytes : plain_bytes) += bytes;
+		}
+		return p_texture;
+	};
+	HashSet<ObjectID> seen;
+	set_visit(p_sets, seen, [&](Material *p_material) { material_visit_textures(p_material, on_texture); }, [](ArrayMesh *) {});
+	const auto list = [](const HashMap<String, Kind> &p_kinds) {
+		String line;
+		for (const KeyValue<String, Kind> &kv : p_kinds) {
+			line += vformat("%s%s: %d (%.1f MB)", line.is_empty() ? "" : ", ", kv.key, kv.value.textures, double(kv.value.bytes) / 1048576.0);
+		}
+		return line.is_empty() ? String("none") : line;
+	};
+	const String why = scan_texture_uncompressed_reason();
+	print_line(vformat("PLANT_TEXTURES: %d of %d textures block compressed, %.1f of %.1f MB; %d uses in materials share them.", packed, int(textures.size()), double(packed_bytes) / 1048576.0, double(packed_bytes + plain_bytes) / 1048576.0, uses));
+	print_line("PLANT_TEXTURES compressed: " + list(compressed) + ".");
+	print_line("PLANT_TEXTURES uncompressed: " + list(plain) + (why.is_empty() ? String(".") : " (" + why + ")."));
+}
+
+// One shader object per shader code across the sets: a set loaded from the cache brings its own copies of the shared
+// plant shaders, which would each compile; its materials take the live ones instead. Meshes and textures are not
+// walked into (their arrays live on the rendering server), only what holds materials.
+void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_by_code, bool p_replace, HashSet<ObjectID> &r_seen) {
+	const auto on_material = [&](Material *p_material) {
+		if (ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(p_material)) {
+			const Ref<Shader> sh = sm->get_shader();
+			Ref<Shader> tree_live = p_replace ? TreeGenerator::shared_shader_for_loaded(sh) : Ref<Shader>();
+			if (tree_live.is_null() && p_replace) {
+				tree_live = PlantGenerator::shared_parts_shader(sh); // The plant shader's instanced parts variant.
+			}
+			if (tree_live.is_valid()) {
+				// A tree shader (TreeGenerator's shared ones): the live one for its code, fire code and all.
+				if (tree_live != sh) {
+					sm->set_shader(tree_live);
+				}
+			} else if (sh.is_valid()) {
+				const String code = sh->get_code();
+				const Ref<Shader> *live = r_by_code.getptr(code);
+				if (!live) {
+					r_by_code.insert(code, sh);
+				} else if (p_replace && *live != sh) {
+					sm->set_shader(*live);
+				}
+			}
+		}
+		if (p_replace) {
+			// Process-wide textures (the trees' bark and moss, the plants' leaves) as the live ones, not this set's copy.
+			material_visit_textures(p_material, [](const String &, const Ref<Texture2D> &p_texture) {
+				Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(p_texture);
+				if (live.is_null()) {
+					live = PlantGenerator::shared_texture_for_loaded(p_texture);
+				}
+				return live.is_valid() ? live : p_texture;
+			});
+		}
+	};
+	const auto on_mesh = [&](ArrayMesh *p_mesh) {
+		if (p_replace) {
+			PlantGenerator::set_card_lod_distances(p_mesh); // A loaded mesh carries them; its renderer side does not.
+		}
+	};
+	set_visit(p_value, r_seen, on_material, on_mesh);
+}
 } // namespace
 
 // The live plant shaders for a set loaded from the cache (one compile per shader code), as make_sets shares them.
-static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[5], const Ref<Shader> &p_impostor, const Ref<Shader> &p_planes) {
+static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[3], const Ref<Shader> &p_impostor, const Ref<Shader> &p_planes) {
 	HashMap<String, Ref<Shader>> by_code;
 	for (const Ref<Shader> &sh : p_shaders) {
 		if (sh.is_valid()) {
@@ -9020,9 +9263,8 @@ Variant PlantGenerator::_set_cached(const char *p_method, const Array &p_args, V
 	const String name = set_cache_name(StringName(p_method), p_args);
 	Variant out;
 	if (!name.is_empty() && set_load(name, out)) {
-		_plant_shader(false);
+		_plant_shader();
 		_plant_shader(true);
-		_plant_shader(false, true);
 		_impostor_shader();
 		share_live_shaders(out, shaders, impostor_shader, _ray_planes_shader());
 		return out;
@@ -9111,9 +9353,8 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 		job.cache_name = set_cache_name(job.method, job.args);
 	}
 	// The shared shaders are made lazily, once: here, before any worker asks for them.
-	_plant_shader(false);
+	_plant_shader();
 	_plant_shader(true);
-	_plant_shader(false, true);
 	_impostor_shader();
 	WorkerThreadPool *wtp = WorkerThreadPool::get_singleton();
 	if (!parallel_sets || jobs.size() < 2 || wtp->get_thread_count() < 2 || !Thread::is_main_thread()) {
@@ -9187,11 +9428,16 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 		}
 		out.push_back(job.result);
 	}
+	if (is_print_verbose_enabled()) {
+		set_print_textures(out);
+	}
 	return out;
 }
 
-Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_parts) {
-	const int key = p_silk ? 2 : (p_parts ? 3 : 0) + (p_textured ? 1 : 0);
+static constexpr int PARTS_SHADER_KEY = 2; // Instanced parts' place in PlantGenerator::shaders, and their "_plant_shader_key".
+
+Ref<Shader> PlantGenerator::_plant_shader(bool p_silk, bool p_parts) {
+	const int key = p_silk ? 1 : (p_parts ? PARTS_SHADER_KEY : 0);
 	static Mutex mutex; // Asked for on the workers that make plant sets.
 	MutexLock lock(mutex);
 	Ref<Shader> &sh = shaders[key];
@@ -9199,10 +9445,7 @@ Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_p
 		return sh;
 	}
 	// rt_vertex_far_rest: vertex() sways a real plant mesh, so off-screen plants far away may be path traced from it.
-	String code = "shader_type spatial;\nrender_mode cull_disabled, rt_vertex_far_rest, rt_thin_caster;\n\n";
-	if (p_textured) {
-		code += "#define PLANT_TEXTURED\n";
-	}
+	String code = "shader_type spatial;\nrender_mode cull_disabled, rt_vertex_far_rest, rt_vertex_hit_no_inputs, thin_shadow_caster, rt_thin_caster;\n\n";
 	if (p_silk) {
 		code += "#define PLANT_SILK\n";
 	}
@@ -9221,6 +9464,11 @@ uniform vec3 base_color : source_color = vec3(1.0);
 uniform vec3 backlight_color : source_color = vec3(0.0);
 uniform float roughness = 0.7;
 uniform vec3 dead_color : source_color = vec3(0.36, 0.24, 0.11);
+// For the path tracer's shadow rays, which take a leaf's light from its material (PlantGenerator::_set_thin_light()).
+// Declared, though the shader reads none of them: a copied or cached material keeps only its shader's uniforms.
+uniform vec4 rt_thin_caster_light;
+uniform vec3 rt_thin_caster_light_worn;
+uniform vec3 rt_thin_caster_light_dead;
 uniform float stiffness = 1.0; // Over the grass: 1 bends as much, 2 half as much (trample and snow; not the wind).
 // The wind's bend (docs/ideas/plant-generator.md, "Wind from measured values"): the lean (rad, tip offset over height) as
 // wind_bend U^2 with U at the plant's top (drag quadratic in the wind), or wind_lin U for a crown that streamlines
@@ -9250,14 +9498,16 @@ uniform float rigid_weight = 0.6;
 #define PLANT_C INSTANCE_CUSTOM
 #define PLANT_CUSTOM0 CUSTOM0
 #endif
-#ifdef PLANT_TEXTURED
+#ifndef PLANT_SILK
+// Leaves with textures and plain ones share the shader: a path tracer sorts its hits by shader first, and a plant has
+// both kinds beside each other (docs/ideas/plant-generator.md, "One shader for textured and plain leaves").
+uniform bool textured = false;
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic;
 uniform sampler2D backlight_tex : hint_default_black, filter_linear_mipmap_anisotropic; // Linear, as BaseMaterial3D reads it.
 #endif
 
 varying vec3 v_world;
-varying vec3 v_geo_n;
 varying vec2 v_light_root; // x: the light it grew in. y: the height of its root (fragment()'s MODEL_MATRIX is the node's, not a copy's).
 varying vec3 v_tone; // The plant's own tone (no two plants of a species alike).
 uniform float light_response = 1.0;
@@ -9414,22 +9664,52 @@ vec2 plant_sway_envelope(float ws, float time) {
 	return plant_sway_amp(ws) * vec2(2.0 * cos(t + 1.05), cos(0.75 * t - 0.45));
 }
 
-// An organ's own share of that sway, by where its foot is (world xz).
-vec2 plant_sway_phase(vec2 org, float time) {
-	float ph = fract(sin(dot(org, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+// Random numbers for the plant's motion: PCG (Jarzynski and Olano 2020), from the bits of what the plant and its mesh
+// store. A position worked out on the way differs in its last bits between two shaders that draw the same leaf (the
+// visibility resolve, compute), and the usual fract(sin(dot())) turns one such bit into another phase, another pose.
+uint plant_hash(uint a, uint b) {
+	uint s = (a ^ (b * 2246822519u + (b >> 15u))) * 747796405u + 2891336453u;
+	uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+	return (w >> 22u) ^ w;
+}
+
+float plant_unorm(uint h) {
+	return float(h >> 8u) / 16777216.0;
+}
+
+// The plant's own: from its rank and scale, as its tone, so a moved plant or world origin keeps its phases, and so do
+// the path tracer's merged copies, whose model is the field's. A plant with no custom data has only its place.
+uint plant_key(vec4 icustom, vec3 root) {
+	ivec2 at = ivec2(floor(root.xz * 16.0 + 0.5)); // Its steps halfway between round numbers, where plants stand.
+	return icustom.z > 0.0 ? plant_hash(floatBitsToUint(icustom.x), floatBitsToUint(icustom.z)) : plant_hash(uint(at.x), uint(at.y));
+}
+
+// A leaf card's, from its base in the mesh.
+uint plant_card_key(vec3 base) {
+	return plant_hash(plant_hash(floatBitsToUint(base.x), floatBitsToUint(base.y)), floatBitsToUint(base.z));
+}
+
+// An organ's: the plant's and its foot's place (uv2.y, plant_pose()); one key for all that stands on the plant's own foot.
+uint plant_organ_key(uint plant, float foot) {
+	return plant_hash(plant, one_organ || rigid_sway || fract(foot) == 0.0 ? 0u : floatBitsToUint(foot));
+}
+
+// An organ's own share of that sway.
+vec2 plant_sway_phase(uint organ, float time) {
+	float ph = plant_unorm(organ) * 6.2831853;
 	float t = time * 6.2831853 * sway_hz;
 	return vec2(cos(t + 1.05 + ph), cos(t * (1.0 + 0.05 * sway_damping) + 0.85 + 1.7 * ph));
 }
 
-// The lean (rad, along the plant's x and z) of an organ whose foot is at org (world xz) in the wind wl (the plant's
+// The lean (rad, along the plant's x and z) of an organ (plant_organ_key()) in the wind wl (the plant's
 // frame): the mean bend and the sway, env from plant_sway_envelope(), or its product with the phase already (whole).
-vec2 plant_wind_lean(vec2 wl, vec2 org, float time, vec2 env, bool whole, float bend) {
+vec2 plant_wind_lean(vec2 wl, uint organ, float time, vec2 env, bool whole, float bend) {
 	float ws = length(wl);
 	if (ws <= 1e-4) {
 		return vec2(0.0);
 	}
 	vec2 wd = wl / ws;
-	vec2 sway = whole ? env : env * plant_sway_phase(org, time);
+	vec2 sway = whole ? env : env * plant_sway_phase(organ, time);
 	return wd * (bend + sway.x) + vec2(-wd.y, wd.x) * sway.y;
 }
 
@@ -9457,25 +9737,44 @@ void instance_state() {
 	vec4 fire_v = fire_state_at(root.xz);
 	vec2 sway = plant_sway_envelope(ws, TIME);
 	if (one_organ) {
-		sway *= plant_sway_phase(root.xz, TIME);
+		sway *= plant_sway_phase(plant_organ_key(plant_key(INSTANCE_CUSTOM, root), 0.0), TIME);
 	}
 	STATE_2 = vec4(fire_v.x, fire_v.z, sway);
+}
+
+// How far a leaf card flutters in the wind at its plant (m/s), 0 to 1, and where in its swing it is (rad): plant_pose().
+// own: plant_key(); card: plant_card_key().
+float plant_flutter_on(float lws) {
+	return smoothstep(1.35, 1.35 * 1.3, lws);
+}
+float plant_flutter_phase(uint card, float card_len, uint own, float time) {
+	float lph = plant_unorm(plant_hash(own, card));
+	float fl = (6.0 + 4.0 * lph) * clamp(sqrt(0.1 / max(card_len, 0.01)), 0.8, 1.4);
+	return time * 6.2832 * fl + 6.2832 * lph;
+}
+// The twist about its midrib, which turns its normal alone.
+float plant_flutter_twist(float tl, float on) {
+	return on * 0.785 * 0.5 * (sin(tl * 0.95 + 0.9) + sin(tl * 1.05 + 2.4));
 }
 
 // The plant's pose (card reduction, leaf and branch wind, the bend, trample, snow, sway, far scale, fire, ruts) at a
 // time, from that time's half of the instance state: for this frame's VERTEX and NORMAL and, in the motion pass's one
 // call (docs/ideas/gpu-driven-plants.md, step 3g), last frame's position. Work that does not change between frames
 // (hashes, the trample map's reads, the rest pose) is the same expression in both, so the compiler keeps one. turn_n:
-// the caller shades with n.
-vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0, vec4 s1, vec4 s2, vec3 cam_w, mat4 model, vec4 custom0, vec2 uv2, vec4 icustom) {
+// the caller shades with n. card: the leaf card's own number (plant_card_key()).
+vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0, vec4 s1, vec4 s2, vec3 cam_w, mat4 model, vec4 custom0, vec2 uv2, vec4 icustom, uint card) {
 	vec3 root = model[3].xyz;
-	float plant_rnd = fract(sin(dot(root.xz, vec2(12.9898, 78.233))) * 43758.5453);
+	uint own = plant_key(icustom, root);
+	float plant_rnd = plant_unorm(own);
 	// Card reduction (docs/ideas/vegetation-lod-streaming.md): as a leaf card shrinks below a few
 	// pixels, cards drop out in rank order, shrinking to their pivot, and the survivors grow to
 	// keep the covered area (SpeedTree leaf reduction, Nanite Preserve Area). The mesh's LODs drop
 	// a card's triangles only once it is gone here. Projected size at a 1080p, 60 degree view from
 	// the main camera, so shadows match.
-	if (custom0.w >= 1.0) {
+	// Not for the corners of a path tracer's cage (IN_RT_CAGE): a corner stands off the mesh, with the inputs of the leaf
+	// nearest to it, and moves every leaf around it. One leaf's scale or swing about its own base would tear them all;
+	// the bend below is what they share. The cage's leaves keep their full size, all of them.
+	if (custom0.w >= 1.0 && !IN_RT_CAGE) {
 		vec3 pivot = custom0.xyz;
 		float card_len = floor(custom0.w) * 0.001 * length(model[0].xyz);
 		float rank = fract(custom0.w);
@@ -9497,7 +9796,7 @@ vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0,
 			vec3 lw = st ? vec3(s0.x, 0.0, s0.z) : inverse(mat3(model)) * plant_wind(model[3].xyz, max(height * 0.66, 0.05));
 			float lws = length(lw.xz);
 			float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
-			float on = smoothstep(1.35, 1.35 * 1.3, lws);
+			float on = plant_flutter_on(lws);
 			// How far the leaf's own motion can take its tip on screen: the swing and the bending (the twist turns the
 			// normal alone: every vertex lies on its own axis). It fades out below a quarter of a pixel (1080p, 60
 			// degrees), or half a texel of the shadow map being drawn, so last frame's pose and the shadow passes, which
@@ -9507,24 +9806,18 @@ vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0,
 			float moved = smoothstep(0.25, 0.5, moves);
 			if (lws > 0.3 && (moved > 0.0 || turn_n)) {
 				vec3 cell = floor(pivot / 0.35);
-				// The plant's own number (a part's is its owner's) in both, or every copy of a variant moves in step. From
-				// its rank and scale, as its tone: a moved plant or world origin keeps its phases, and so do the path
-				// tracer's merged copies, whose model is the field's. A plant with no custom data has only its place.
-				float own = icustom.z > 0.0 ? fract(sin(dot(icustom.xz, vec2(39.3468, 11.1353))) * 24634.6345) : plant_rnd;
-				float bph = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453 + own);
-				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453 + own);
+				// The plant's own number (a part's is its owner's) in both, or every copy of a variant moves in step.
+				float bph = plant_unorm(plant_hash(plant_hash(own, uint(int(cell.x)) * 73856093u ^ uint(int(cell.y)) * 19349663u), uint(int(cell.z))));
 				float fb = 0.8 + 0.5 * bph;
 				float tb = time * 6.2832 * fb + 6.2832 * bph;
-				float fl = (6.0 + 4.0 * lph) * clamp(sqrt(0.1 / max(card_len, 0.01)), 0.8, 1.4);
-				float tl = time * 6.2832 * fl + 6.2832 * lph;
+				float tl = plant_flutter_phase(card, card_len, own, time);
 				float fl2 = 0.5 * (sin(tl * 0.95) + sin(tl * 1.05 + 1.3));
 				vec3 across = normalize(vec3(-lw.z, 0.0, lw.x));
 				float a1 = ab * (sin(tb) + 0.3 * sin(2.1 * tb + 1.3)) + on * 0.1 * fl2;
 				vec3 rel_l = rotate_about(v - pivot, across, a1);
 				if (turn_n) {
 					vec3 stalk = length(rel_l) > 1e-5 ? normalize(rel_l) : vec3(0.0, 1.0, 0.0);
-					float a2 = on * 0.785 * 0.5 * (sin(tl * 0.95 + 0.9) + sin(tl * 1.05 + 2.4));
-					n = rotate_about(rotate_about(n, across, a1), stalk, a2);
+					n = rotate_about(rotate_about(n, across, a1), stalk, plant_flutter_twist(tl, on));
 				}
 				v = mix(v, pivot + rel_l, moved);
 			}
@@ -9587,7 +9880,7 @@ vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0,
 				push = (hl > 1e-4 ? hd : own) * 1.2 / max(sqrt(stiffness), 0.3);
 			}
 		}
-		vec2 off = plant_wind_lean(wl, pw, time, st ? s2.zw : plant_sway_envelope(ws, time), st && one_organ, st ? s0.y : min(plant_lean(ws), 1.1));
+		vec2 off = plant_wind_lean(wl, plant_organ_key(own, uv2.y), time, st ? s2.zw : plant_sway_envelope(ws, time), st && one_organ, st ? s0.y : min(plant_lean(ws), 1.1));
 		// Upright parts lean about their base along the push (or the wind). Parts that spread out
 		// (fronds, arching canes, rosette leaves) cannot be leaned sideways without rolling them
 		// over: they are laid down by the push's outward share and swung about their base by its
@@ -9650,6 +9943,11 @@ void vertex() {
 	mat4 part_m = ASSEMBLY_PART_MATRIX;
 	vec4 PLANT_C = ASSEMBLY_CUSTOM;
 	vec4 PLANT_CUSTOM0 = vec4((part_m * vec4(CUSTOM0.xyz, 1.0)).xyz, CUSTOM0.w);
+	// Where the part hangs and which way it points: two may share a node. The way is not taken bit for bit, as the axis
+	// is scaled by how far its plant is thinned; in steps halfway between round numbers, as many parts lie along an axis.
+	ivec3 part_way = ivec3(floor(normalize(part_m[0].xyz) * 16.0 + 0.5));
+	uint part_key = plant_hash(plant_hash(floatBitsToUint(part_m[3].x), floatBitsToUint(part_m[3].y)), floatBitsToUint(part_m[3].z));
+	uint PLANT_CARD = plant_hash(plant_card_key(CUSTOM0.xyz), plant_hash(part_key, uint(part_way.x) * 73856093u ^ uint(part_way.y) * 19349663u ^ uint(part_way.z) * 83492791u));
 	// Per-plant values (wind at the plant, ground, snow, fire): the owner's. A part under MultiMesh records reads the
 	// instance state of its owner record (INSTANCE_INDEX there is the record; set 2 holds the owner MultiMesh's states,
 	// written once per plant by the owner's own materials, which share this shader's instance_state() and uniforms).
@@ -9669,6 +9967,7 @@ void vertex() {
 	vec3 rest_v = VERTEX;
 	vec3 rest_n = NORMAL;
 	vec2 PLANT_UV2 = UV2;
+	uint PLANT_CARD = plant_card_key(CUSTOM0.xyz);
 #endif
 	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the leaves, which it lets through by their colour and
 	// back light) needs only the plant's tone and light here: the hit is already where raster draws it, so none of the
@@ -9692,11 +9991,12 @@ void vertex() {
 		float flush = fract(PLANT_C.w) / 0.99;
 		v_tone *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), clamp(flush, 0.0, 1.0) * light_response);
 	}
-	if (!IN_ANY_HIT) {
+	// Nor in its closest hit (docs/ideas/plant-generator.md, "A hit does not pose the plant again"): the traced plant has
+	// its shape, from its capture or its cage, and the varyings above need none of it.
+	if (!IN_RAY_TRACING) {
 		vec3 n = rest_n;
-		vec3 pose = plant_pose(rest_v, n, !IN_SHADOW_PASS, TIME, st, INSTANCE_STATE_0, INSTANCE_STATE_1, INSTANCE_STATE_2, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, PLANT_UV2, PLANT_C);
+		vec3 pose = plant_pose(rest_v, n, !IN_SHADOW_PASS, TIME, st, INSTANCE_STATE_0, INSTANCE_STATE_1, INSTANCE_STATE_2, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, PLANT_UV2, PLANT_C, PLANT_CARD);
 		v_world = (PLANT_M * vec4(pose, 1.0)).xyz;
-		v_geo_n = normalize(mat3(PLANT_M) * n);
 #ifdef PLANT_PARTS
 		// The part record is a rotation times a uniform scale (its thinning's growth) and a move
 		// (PlantGenerator::_assemble_with_parts), so its inverse is the transpose over the squared scale.
@@ -9711,25 +10011,56 @@ void vertex() {
 		// Last frame's position in this one call (step 3g), from last frame's half of the state and camera.
 		if (PREVIOUS_VERTEX_WANTED) {
 			vec3 prev_n = rest_n;
-			vec3 prev = plant_pose(rest_v, prev_n, false, PREV_TIME, prev_st, INSTANCE_STATE_PREVIOUS_0, INSTANCE_STATE_PREVIOUS_1, INSTANCE_STATE_PREVIOUS_2, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, PLANT_UV2, PLANT_C);
+			vec3 prev = plant_pose(rest_v, prev_n, false, PREV_TIME, prev_st, INSTANCE_STATE_PREVIOUS_0, INSTANCE_STATE_PREVIOUS_1, INSTANCE_STATE_PREVIOUS_2, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, PLANT_UV2, PLANT_C, PLANT_CARD);
 #ifdef PLANT_PARTS
 			prev = (part_inv * vec4(prev, 1.0)).xyz;
 #endif
 			PREVIOUS_VERTEX = prev;
 		}
+		if (IN_RT_CAGE && VERTEX_ID == 0) {
+			// What its hits twist a leaf by (below): how far the wind sets the plant's leaves fluttering, its key and its
+			// scale. A hit would work the whole wind out again, and from a matrix that holds its bit of the cage's bend.
+			vec3 lw = inverse(mat3(PLANT_M)) * plant_wind(PLANT_M[3].xyz, max(height * 0.66, 0.05));
+			RT_KEEP_0 = uvec4(floatBitsToUint(plant_flutter_on(length(lw.xz))), plant_key(PLANT_C, PLANT_M[3].xyz), floatBitsToUint(length(PLANT_M[0].xyz)), 0u);
+		}
+	} else if (!IN_ANY_HIT && !IN_SHAPED_HIT && !IN_SHADOW_PASS && !rigid_sway && PLANT_CUSTOM0.w >= 1.0 && PLANT_UV2.x > 0.0) {
+		// A plant traced through its cage: the cage leans and swings the leaves, but a leaf's twist turns its normal alone,
+		// which no cage carries. Far leaves twinkle in the light by it. The wind there is the plant's, kept above with the
+		// cage's corners; a plant without them stands still, its leaves too.
+		float on = uintBitsToFloat(RT_KEEP_0.x);
+		vec3 stalk = rest_v - PLANT_CUSTOM0.xyz;
+		if (on > 0.0 && dot(stalk, stalk) > 1e-10) {
+			float card_len = floor(PLANT_CUSTOM0.w) * 0.001 * uintBitsToFloat(RT_KEEP_0.z);
+			vec3 n = rotate_about(rest_n, normalize(stalk), plant_flutter_twist(plant_flutter_phase(PLANT_CARD, card_len, RT_KEEP_0.y, TIME), on));
+#ifdef PLANT_PARTS
+			n = transpose(mat3(part_m)) * n;
+#endif
+			NORMAL = normalize(n);
+		}
 	}
 }
 
 void fragment() {
-	// In the any-hit, the hit itself: where raster's v_world is, with no vertex() shape run for it.
-	vec3 leaf_w = IN_ANY_HIT ? (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz : v_world;
+	// At a path traced hit, the hit itself: where raster's v_world is, with no vertex() shape run for it.
+	vec3 leaf_w = IN_RAY_TRACING ? (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz : v_world;
 	vec3 albedo = base_color * COLOR.rgb;
 	vec3 back = backlight_color;
-#ifdef PLANT_TEXTURED
-	albedo *= texture(albedo_tex, UV).rgb;
-	back = texture(backlight_tex, UV).rgb;
+#ifndef PLANT_SILK
+	vec3 normal_map = vec3(0.5, 0.5, 1.0);
+	if (textured) {
+		albedo *= texture(albedo_tex, UV).rgb;
+		back = texture(backlight_tex, UV).rgb;
+		if (!IN_ANY_HIT) {
+			normal_map = texture(normal_tex, UV).rgb;
+			if (!FRONT_FACING) {
+				// The engine turns the normal towards the viewer, not the tangents: a vein sunk into the upper side stands
+				// out of the underside.
+				normal_map.xy = 1.0 - normal_map.xy;
+			}
+		}
+	}
 	if (!IN_ANY_HIT) {
-		NORMAL_MAP = texture(normal_tex, UV).rgb;
+		NORMAL_MAP = normal_map;
 	}
 #endif
 	// Wear (vertex alpha): the blade yellows, then browns; dead tissue keeps the veins' pattern
@@ -9843,7 +10174,7 @@ void fragment() {
 )";
 	sh.instantiate();
 	sh->set_code(GrassField3D::add_camera_cutout(code));
-	if (key >= 3) {
+	if (key == PARTS_SHADER_KEY) {
 		sh->set_meta(SNAME("_plant_shader_key"), key); // A loaded set's parts take the live one (set_share_shaders).
 	}
 	return sh;
@@ -9854,10 +10185,10 @@ Ref<Shader> PlantGenerator::shared_parts_shader(const Ref<Shader> &p_loaded) {
 		return Ref<Shader>();
 	}
 	const int key = p_loaded->get_meta(SNAME("_plant_shader_key"));
-	if (key != 3 && key != 4) {
+	if (key != PARTS_SHADER_KEY) {
 		return Ref<Shader>();
 	}
-	const Ref<Shader> live = _plant_shader(key == 4, false, true);
+	const Ref<Shader> live = _plant_shader(false, true);
 	return live->get_code() == p_loaded->get_code() ? live : Ref<Shader>();
 }
 
@@ -9865,8 +10196,6 @@ void PlantGenerator::free_shaders() {
 	shaders[0].unref();
 	shaders[1].unref();
 	shaders[2].unref();
-	shaders[3].unref();
-	shaders[4].unref();
 	impostor_shader.unref();
 	impostor_shader_filtered.unref();
 	ray_planes_shader.unref();
@@ -10015,7 +10344,8 @@ Array PlantGenerator::make_climber_leaves(int p_climber, int p_variants) {
 		arrays[Mesh::ARRAY_TEX_UV] = b.uvs;
 		arrays[Mesh::ARRAY_TEX_UV2] = b.uv2s;
 		arrays[Mesh::ARRAY_COLOR] = b.colors;
-		arrays[Mesh::ARRAY_INDEX] = b.indices;
+		arrays[Mesh::ARRAY_INDEX] = _without_empty_triangles(b.verts, b.uv2s, b.indices);
+		_texture_tangents(arrays);
 		Ref<ArrayMesh> m;
 		m.instantiate();
 		m->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
@@ -10026,10 +10356,86 @@ Array PlantGenerator::make_climber_leaves(int p_climber, int p_variants) {
 	return out;
 }
 
+// Per-vertex tangents along U for a surface whose normal map follows its UVs (Lengyel 2001, "Computing tangent space
+// basis vectors for an arbitrary mesh", one per vertex as the surface shares them), W as SurfaceTool::generate_tangents()
+// sets it: cross(normal, tangent) * W points up in the texture, against V. Without them the engine makes up tangents from
+// the normals alone, and a leaf's veins are lit from any side. p_lods: vertices only a level uses are found there.
+void PlantGenerator::_texture_tangents(Array &r_arrays, const Dictionary &p_lods) {
+	const PackedVector3Array verts = r_arrays[Mesh::ARRAY_VERTEX];
+	const PackedVector3Array normals = r_arrays[Mesh::ARRAY_NORMAL];
+	const PackedVector2Array uvs = r_arrays[Mesh::ARRAY_TEX_UV];
+	const int count = verts.size();
+	if (count == 0 || normals.size() != count || uvs.size() != count) {
+		return;
+	}
+	LocalVector<Vector3> along_u, along_v;
+	LocalVector<bool> found;
+	along_u.resize_initialized(count);
+	along_v.resize_initialized(count);
+	found.resize_initialized(count);
+	auto add = [&](const PackedInt32Array &p_indices) {
+		LocalVector<int> touched;
+		for (int i = 0; i + 2 < p_indices.size(); i += 3) {
+			const int v[3] = { p_indices[i], p_indices[i + 1], p_indices[i + 2] };
+			const Vector3 e1 = verts[v[1]] - verts[v[0]];
+			const Vector3 e2 = verts[v[2]] - verts[v[0]];
+			const Vector2 d1 = uvs[v[1]] - uvs[v[0]];
+			const Vector2 d2 = uvs[v[2]] - uvs[v[0]];
+			const real_t det = d1.cross(d2);
+			if (Math::abs(det) < 1e-12) {
+				continue; // No area in the texture: it says nothing about U.
+			}
+			// Larger triangles count for more.
+			const real_t area = e1.cross(e2).length();
+			const Vector3 u = ((e1 * d2.y - e2 * d1.y) / det).normalized() * area;
+			const Vector3 w = ((e2 * d1.x - e1 * d2.x) / det).normalized() * area;
+			for (int k : v) {
+				if (!found[k]) {
+					along_u[k] += u;
+					along_v[k] += w;
+					touched.push_back(k);
+				}
+			}
+		}
+		for (int k : touched) {
+			found[k] = true;
+		}
+	};
+	add(r_arrays[Mesh::ARRAY_INDEX]);
+	for (const Variant &key : p_lods.get_key_list()) {
+		add(p_lods[key]);
+	}
+	PackedFloat32Array tangents;
+	tangents.resize(count * 4);
+	float *tw = tangents.ptrw();
+	for (int i = 0; i < count; i++) {
+		const Vector3 n = normals[i].normalized();
+		Vector3 t = along_u[i] - n * n.dot(along_u[i]);
+		if (t.length_squared() < 1e-20) {
+			t = n.get_any_perpendicular();
+		}
+		t.normalize();
+		tw[i * 4 + 0] = t.x;
+		tw[i * 4 + 1] = t.y;
+		tw[i * 4 + 2] = t.z;
+		tw[i * 4 + 3] = n.cross(t).dot(along_v[i]) > 0.0f ? -1.0f : 1.0f;
+	}
+	r_arrays[Mesh::ARRAY_TANGENT] = tangents;
+}
+
+bool PlantGenerator::_has_normal_map(const Ref<Material> &p_material) {
+	const Ref<ShaderMaterial> m = p_material;
+	return m.is_valid() && Ref<Texture2D>(m->get_shader_parameter("normal_tex")).is_valid();
+}
+
+// Transmittance over reflectance of a fresh leaf (PROSPECT, see _bake_leaf_texture()), linear.
+static const Color LEAF_BACKLIGHT = Color(0.55f, 0.85f, 0.35f);
+
 Ref<ShaderMaterial> PlantGenerator::_textured_material(const TextureSet &p_set, float p_roughness) const {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(_plant_shader(true));
+	m->set_shader(_plant_shader());
+	m->set_shader_parameter("textured", true);
 	m->set_shader_parameter("albedo_tex", p_set.albedo);
 	m->set_shader_parameter("normal_tex", p_set.normal);
 	m->set_shader_parameter("backlight_tex", p_set.backlight);
@@ -10037,10 +10443,34 @@ Ref<ShaderMaterial> PlantGenerator::_textured_material(const TextureSet &p_set, 
 	return m;
 }
 
+// The light a plant's surface lets through (linear): what the path tracer's shadow rays take for each leaf they meet
+// (rendering/pathtracing/thin_shadow_light_by_material), without running the shader. The fragment()'s ALBEDO times
+// BACKLIGHT for living tissue, for the yellowed (vertex alpha 0.65, where most passes) and for the dead (0); the ray mixes them by
+// the hit triangle's alpha and multiplies the living one by its colour, which tells leaf from petal from stalk where they
+// share a surface. The plant's own tone has mean 1.
+void PlantGenerator::_set_thin_light(const Ref<ShaderMaterial> &p_material, const Color &p_albedo, const Color &p_backlight) {
+	const Variant dead_param = p_material->get_shader_parameter("dead_color");
+	const Color dead_color = (dead_param.get_type() == Variant::COLOR ? Color(dead_param) : Color(0.36f, 0.24f, 0.11f)).srgb_to_linear();
+	const float luma = 0.2126f * p_albedo.r + 0.7152f * p_albedo.g + 0.0722f * p_albedo.b;
+	const Color yellow = Color(0.30f, 0.20f, 0.025f) * CLAMP(luma * 8.0f, 0.6f, 1.4f);
+	const Color brown = dead_color * CLAMP(luma * 6.0f, 0.55f, 1.5f);
+	constexpr float WORN = 0.35f; // 1 - RT_THIN_LIGHT_WORN_ALPHA (raytracing_entry_material_inc.glsl).
+	const Color yellowed = p_albedo.lerp(yellow.lerp(brown, Math::smoothstep(0.35f, 0.85f, WORN)), Math::smoothstep(0.0f, 0.5f, WORN));
+	Vector3 living, worn, dead;
+	for (int k = 0; k < 3; k++) {
+		living[k] = p_albedo[k] * p_backlight[k];
+		worn[k] = yellowed[k] * p_backlight[k] * (1.0f - 0.7f * WORN);
+		dead[k] = brown[k] * p_backlight[k] * 0.3f;
+	}
+	p_material->set_shader_parameter("rt_thin_caster_light", Vector4(living.x, living.y, living.z, 1.0f));
+	p_material->set_shader_parameter("rt_thin_caster_light_worn", worn);
+	p_material->set_shader_parameter("rt_thin_caster_light_dead", dead);
+}
+
 Ref<ShaderMaterial> PlantGenerator::_silk_material() const {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(_plant_shader(false, true));
+	m->set_shader(_plant_shader(true));
 	m->set_shader_parameter("roughness", 0.12f);
 	if (preset == PRESET_ORB_WEB) {
 		m->set_shader_parameter("silk_orb", Vector4(silk_orb[0], silk_orb[1], silk_orb[2], silk_orb[3]));
@@ -10059,18 +10489,18 @@ bool PlantGenerator::is_plant_mesh(const Ref<Mesh> &p_mesh) {
 	if (m.is_null() || m->get_shader().is_null()) {
 		return false;
 	}
-	return m->get_shader().is_valid() && (m->get_shader() == shaders[0] || m->get_shader() == shaders[1] || m->get_shader() == shaders[3] || m->get_shader() == shaders[4]);
+	return m->get_shader() == shaders[0] || m->get_shader() == shaders[PARTS_SHADER_KEY];
 }
 
 Ref<ShaderMaterial> PlantGenerator::_material(const Color &p_color, float p_roughness, bool p_backlight) const {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(_plant_shader(false));
+	m->set_shader(_plant_shader());
 	m->set_shader_parameter("base_color", p_color);
 	m->set_shader_parameter("roughness", p_roughness);
 	// Thin leaves and petals pass light through (the engine's back lighting, raster and traced).
 	// Transmittance over reflectance of a fresh leaf (PROSPECT, see _bake_leaf_texture()); the uniform is sRGB.
-	m->set_shader_parameter("backlight_color", p_backlight ? Color(0.55f, 0.85f, 0.35f).linear_to_srgb() : Color(0, 0, 0));
+	m->set_shader_parameter("backlight_color", p_backlight ? LEAF_BACKLIGHT.linear_to_srgb() : Color(0, 0, 0));
 	return m;
 }
 
@@ -11059,6 +11489,9 @@ void PlantGenerator::_join_wind() {
 	for (int sf = 0; sf < SURFACE_MAX; sf++) {
 		Builder &b = builders[sf];
 		const int nv = b.verts.size();
+		if (nv == 0) {
+			continue;
+		}
 		LocalVector<int> parent;
 		parent.resize(nv);
 		for (int i = 0; i < nv; i++) {
@@ -11753,7 +12186,8 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		arrays[Mesh::ARRAY_TEX_UV] = b.uvs;
 		arrays[Mesh::ARRAY_TEX_UV2] = b.uv2s;
 		arrays[Mesh::ARRAY_COLOR] = b.colors;
-		arrays[Mesh::ARRAY_INDEX] = b.indices;
+		// With levels the empty triangles go once those are made: a stem's or a blade's rows are found by its triangles.
+		arrays[Mesh::ARRAY_INDEX] = lods ? b.indices : _without_empty_triangles(b.verts, b.uv2s, b.indices);
 		static const char *names[SURFACE_MAX] = { "leaf", "stem", "petal", "centre" };
 		// Leaves as separate cards: their own LOD chain by card rank (_card_lods()),
 		// since edge-collapse simplification stalls on many small islands.
@@ -11780,12 +12214,14 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 					append(Mesh::ARRAY_TEX_UV2, b.uv2s, cs.added.uv2s);
 					append(Mesh::ARRAY_COLOR, b.colors, cs.added.colors);
 				}
+				arrays[Mesh::ARRAY_INDEX] = _without_empty_triangles(b.verts, b.uv2s, b.indices);
 				cs.surface = im->get_surface_count();
 				cs.arrays = arrays;
 				card_surfaces.push_back(cs);
 			}
 		}
 		Ref<ShaderMaterial> mat;
+		Color thin_albedo, thin_backlight = Color(0, 0, 0); // _set_thin_light(); mushrooms let none through.
 		if (textures && (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_SPHAGNUM || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_FIRE_MOSS || preset == PRESET_REINDEER_LICHEN) && s == SURFACE_CENTRE) {
 			const uint64_t key = (uint64_t(preset) << 40) ^ (uint64_t(s) << 36) ^ (uint64_t(uint32_t(seed % 3)) << 32) ^ uint64_t(Math::abs(int(leaf_color.to_rgba32()) % 1000003)) ^ (uint64_t(texture_size) << 44);
 			TextureSet *ts = texture_cache.getptr(key);
@@ -11794,6 +12230,8 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				ts = texture_cache.getptr(key);
 			}
 			mat = _textured_material(*ts, 0.9f);
+			thin_albedo = ts->mean_albedo;
+			thin_backlight = ts->mean_backlight;
 		} else if (is_silk(preset) && s == SURFACE_CENTRE) {
 			mat = _silk_material();
 		} else if (is_mushroom(preset)) {
@@ -11810,15 +12248,27 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				ts = texture_cache.getptr(key);
 			}
 			mat = _textured_material(*ts, roughness[s]);
+			thin_albedo = ts->mean_albedo;
+			thin_backlight = ts->mean_backlight;
 		} else {
 			mat = _material(colors[s], roughness[s], s != SURFACE_CENTRE);
+			thin_albedo = colors[s].srgb_to_linear();
+			thin_backlight = s != SURFACE_CENTRE ? LEAF_BACKLIGHT : Color(0, 0, 0);
 		}
 		if (tint_gain > 1.0f) {
 			// A copy: the textured materials are shared through the texture cache.
 			mat = mat->duplicate();
 			const Variant bc = mat->get_shader_parameter("base_color");
 			const Color base = bc.get_type() == Variant::COLOR ? Color(bc) : Color(1, 1, 1);
-			mat->set_shader_parameter("base_color", Color(base.r * tint_gain, base.g * tint_gain, base.b * tint_gain, base.a));
+			const Color tinted = Color(base.r * tint_gain, base.g * tint_gain, base.b * tint_gain, base.a);
+			mat->set_shader_parameter("base_color", tinted);
+			const Color before = base.srgb_to_linear(), after = tinted.srgb_to_linear();
+			for (int k = 0; k < 3; k++) {
+				thin_albedo[k] *= after[k] / MAX(before[k], 1e-6f);
+			}
+		}
+		if (!is_silk(preset) || s != SURFACE_CENTRE) {
+			_set_thin_light(mat, thin_albedo, thin_backlight);
 		}
 		mat->set_shader_parameter("height", MAX(plant_height * size, 0.05f));
 		// Sun and shade leaves: leaves and stems change colour with their light, petals and litter do not.
@@ -11867,6 +12317,9 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		}
 		// Trample and snow (not the wind): stiffer the bigger and woodier, bramble canes and bracken stipes.
 		mat->set_shader_parameter("stiffness", _stiffness());
+		if (_has_normal_map(mat)) {
+			_texture_tangents(arrays);
+		}
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
 		surface_builder.push_back(s);
 	}
@@ -11896,6 +12349,9 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				const uint64_t flags = uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
 				Array arr = cs->arrays.duplicate();
 				Dictionary lod_map = cs->lods.duplicate();
+				if (_has_normal_map(im->get_surface_material(i))) {
+					_texture_tangents(arr, lod_map);
+				}
 				SurfaceTool::order_arrays_for_clusters(arr, lod_map);
 				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i), flags);
 			} else {
@@ -11913,6 +12369,10 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				if (!card_surfaces.is_empty()) {
 					arr[Mesh::ARRAY_CUSTOM0] = Variant(); // A card surface that kept meshoptimizer's chain.
 					flags = 0;
+				}
+				arr[Mesh::ARRAY_INDEX] = _without_empty_triangles(arr[Mesh::ARRAY_VERTEX], arr[Mesh::ARRAY_TEX_UV2], arr[Mesh::ARRAY_INDEX]);
+				if (_has_normal_map(im->get_surface_material(i))) {
+					_texture_tangents(arr, lod_map); // The levels may have added vertices.
 				}
 				SurfaceTool::order_arrays_for_clusters(arr, lod_map);
 				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i), flags);
@@ -11985,6 +12445,31 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 			mesh->set_shadow_mesh(shadow);
 		}
 	}
+	if (lods && mesh.is_valid()) {
+		// The plant's own box. The mesh's holds the vertices that only far levels use as well, where a few pieces stand
+		// grown for many: up to eleven times the volume (a dwarf shrub), so its levels were picked as if it were nearer.
+		AABB shape;
+		bool any = false;
+		for (int i = 0; i < im->get_surface_count(); i++) {
+			const Array arrays = im->get_surface_arrays(i);
+			const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+			const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+			for (const int v : indices) {
+				if (any) {
+					shape.expand_to(verts[v]);
+				} else {
+					shape.position = verts[v];
+					any = true;
+				}
+			}
+		}
+		if (any) {
+			mesh->set_meta(SNAME("plant_shape_aabb"), shape); // Kept with the mesh, as the levels' distances below.
+			if (card_surfaces.is_empty()) {
+				set_card_lod_distances(mesh);
+			}
+		}
+	}
 	if (mesh.is_valid() && !card_surfaces.is_empty()) {
 		// Kept with the mesh: the world cache stores it, and the renderer has to be told again after a load.
 		Array drops;
@@ -12020,8 +12505,8 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 //   connected piece would vanish, and every collapse above 3% of that is undone, so a petal keeps its outline;
 //   or the importer's own simplification (meshoptimizer with the normals weighed, copies of a position welded where
 //   their normals are within 60 degrees) at the same error without pruning, where that keeps the area with fewer
-//   triangles. No level keeps under 95% of the rest's area.
-// Levels as the importer cuts them, absolute error in the mesh's units, each kept when it has at most three quarters
+//   triangles. No level keeps under 95% of a piece's area.
+// Levels as the importer cuts them, absolute error in the mesh's units, each kept when it has at most four fifths
 // of the triangles of the last.
 Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes, float p_lean) {
 	Dictionary lods;
@@ -12056,13 +12541,16 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 			tube_tri[i] = 1;
 		}
 	}
+	const PackedVector2Array uv2s = r_arrays[Mesh::ARRAY_TEX_UV2];
 	// The rest, simplified on its own (indices into the whole vertex buffer).
 	LocalVector<uint32_t> rest;
+	LocalVector<uint32_t> joins; // Its empty triangles: not drawn, but two glumes that meet in one are one piece.
 	for (int i = 0; i < full; i++) {
 		if (!tube_tri[i]) {
-			rest.push_back(uint32_t(indices[i * 3 + 0]));
-			rest.push_back(uint32_t(indices[i * 3 + 1]));
-			rest.push_back(uint32_t(indices[i * 3 + 2]));
+			LocalVector<uint32_t> &to = _empty_triangle(verts.ptr(), uv2s.size() == vcount ? uv2s.ptr() : nullptr, indices[i * 3], indices[i * 3 + 1], indices[i * 3 + 2]) ? joins : rest;
+			to.push_back(uint32_t(indices[i * 3 + 0]));
+			to.push_back(uint32_t(indices[i * 3 + 1]));
+			to.push_back(uint32_t(indices[i * 3 + 2]));
 		}
 	}
 	LocalVector<float> positions;
@@ -12077,7 +12565,6 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 	rest_out.resize(rest.size());
 
 	// Each stem's rings: centre, frame and radius, as _add_stem() laid them out.
-	const PackedVector2Array uv2s = r_arrays[Mesh::ARRAY_TEX_UV2];
 	struct Ring {
 		Vector3 c, x, y;
 		float r = 0.0f;
@@ -12209,7 +12696,7 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 		box.expand_to(v);
 	}
 	const float max_error = box.get_longest_axis_size(); // The importer's max_mesh_error 1 of its scale.
-	int last = full;
+	int last = _without_empty_triangles(verts, uv2s, indices).size() / 3; // What generate() keeps of the surface.
 	LocalVector<int> keep;
 	auto area_of = [&](const uint32_t *p_idx, size_t p_count) {
 		float area = 0.0f;
@@ -12218,16 +12705,15 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 		}
 		return area;
 	};
-	const float rest_area = area_of(rest.ptr(), rest.size());
 	// For meshoptimizer the rest's copies of a position welded where their normals are within 60 degrees, as the
 	// importer does before it simplifies (ImporterMesh::generate_lods): split copies are seams it will not move.
 	LocalVector<uint32_t> rest_welded;
 	LocalVector<float> welded_normals;
+	LocalVector<uint32_t> weld; // Each vertex's own welded copy.
 	{
 		const PackedVector3Array nrm = r_arrays[Mesh::ARRAY_NORMAL];
 		const float merge = Math::cos(Math::deg_to_rad(60.0f));
 		HashMap<Vector3, LocalVector<int>> at;
-		LocalVector<uint32_t> weld;
 		weld.resize(vcount);
 		for (int v = 0; v < vcount; v++) {
 			weld[v] = uint32_t(v);
@@ -12304,6 +12790,13 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 		for (uint32_t i = 0; i < rest.size(); i++) {
 			parent[find(rest[i])] = find(rest_welded[i]);
 		}
+		for (uint32_t i = 0; i < joins.size(); i += 3) {
+			const int a = find(weld[joins[i]]);
+			for (uint32_t k = i; k < i + 3; k++) {
+				parent[find(weld[joins[k]])] = a;
+				parent[find(joins[k])] = a;
+			}
+		}
 		piece_of.resize(vcount);
 		for (int &p : piece_of) {
 			p = -1;
@@ -12375,47 +12868,90 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 			}
 		}
 	}
-	LocalVector<int> rest_level;
-	rest_level.resize(rest.size());
-	for (uint32_t i = 0; i < rest.size(); i++) {
-		rest_level[i] = int(rest[i]);
-	}
-	for (float error = max_error / 8192.0f; error <= max_error; error *= 1.5f) {
-		PackedInt32Array level;
-		if (rest.size() >= 36) {
-			// No level may take area away: where one keeps under 95% of the rest's area the rest stays at its last
-			// level that kept it. NVIDIA's contraction lost area on heather and wild carrot petals (78% and 81% at a
-			// few hundredths of a millimetre), where the importer's simplification at the same absolute error (no
-			// pruning) kept it, so each level takes whichever of the two keeps the area with fewer triangles.
-			size_t best = rest_level.size() / 3;
-			if (simplifier) {
-				const size_t tris = ommlod_simplify(rest_out.ptr(), nullptr, simplifier, rest.ptr(), rest.size(), nullptr, error);
-				if (tris < best && area_of(rest_out.ptr(), tris * 3) >= 0.95f * rest_area) {
-					best = tris;
-					rest_level.resize(tris * 3);
-					for (size_t i = 0; i < tris * 3; i++) {
-						rest_level[i] = int(rest_out[i]);
-					}
+	// The rest's triangles in the last level, piece by piece: each keeps the fewest any of the simplifications below left it
+	// with its area. One area for the whole rest let its worst piece hold back all the others. Where the whole keeps its
+	// area with fewer triangles still, it is taken whole.
+	const float rest_area = area_of(rest.ptr(), rest.size());
+	LocalVector<LocalVector<int>> piece_level;
+	LocalVector<float> piece_area;
+	piece_level.resize(MAX(pieces.size(), 1u));
+	piece_area.resize(piece_level.size());
+	auto piece_at = [&](uint32_t p_vertex) {
+		return pieces.is_empty() ? 0 : piece_of[p_vertex];
+	};
+	LocalVector<int> offered;
+	LocalVector<float> offered_area;
+	auto offer = [&](const uint32_t *p_idx, size_t p_count, float p_most_area) {
+		offered.resize(piece_level.size());
+		offered_area.resize(piece_level.size());
+		for (uint32_t p = 0; p < offered.size(); p++) {
+			offered[p] = 0;
+			offered_area[p] = 0.0f;
+		}
+		for (size_t i = 0; i + 2 < p_count; i += 3) {
+			const int p = piece_at(p_idx[i]);
+			offered[p] += 3;
+			offered_area[p] += area_of(p_idx + i, 3);
+		}
+		int kept = 0;
+		float area = 0.0f;
+		for (uint32_t p = 0; p < offered.size(); p++) {
+			kept += piece_level[p].size();
+			area += offered_area[p];
+		}
+		const bool whole = p_count >= 3 && int(p_count) < kept && area >= 0.95f * rest_area && area <= p_most_area * rest_area;
+		for (uint32_t p = 0; p < offered.size(); p++) {
+			const bool taken = whole || (offered[p] > 0 && offered[p] < int(piece_level[p].size()) && offered_area[p] >= 0.95f * piece_area[p] && offered_area[p] <= p_most_area * piece_area[p]);
+			offered[p] = taken ? 1 : 0;
+			if (taken) {
+				piece_level[p].clear();
+			}
+		}
+		for (size_t i = 0; i + 2 < p_count; i += 3) {
+			const int p = piece_at(p_idx[i]);
+			if (offered[p]) {
+				for (int k = 0; k < 3; k++) {
+					piece_level[p].push_back(int(p_idx[i + k]));
 				}
 			}
+		}
+	};
+	for (float &area : piece_area) {
+		area = 0.0f;
+	}
+	for (uint32_t i = 0; i < rest.size(); i += 3) {
+		const int p = piece_at(rest[i]);
+		piece_area[p] += area_of(rest.ptr() + i, 3);
+		for (int k = 0; k < 3; k++) {
+			piece_level[p].push_back(int(rest[i + k]));
+		}
+	}
+	for (float error = max_error / 8192.0f; error <= max_error; error *= 1.25f) {
+		PackedInt32Array level;
+		if (rest.size() >= 36) {
+			// No level may take area away: a piece that would keep under 95% of its area stays at its last level that kept it.
+			// NVIDIA's contraction lost area on heather and wild carrot petals (78% and 81% at a few hundredths of a
+			// millimetre), where the importer's simplification at the same absolute error (no pruning) kept it, so each piece
+			// takes whichever keeps its area with fewer triangles.
+			if (simplifier) {
+				offer(rest_out.ptr(), ommlod_simplify(rest_out.ptr(), nullptr, simplifier, rest.ptr(), rest.size(), nullptr, error) * 3, 1e20f);
+			}
 			if (SurfaceTool::simplify_with_attrib_func) {
-				float got = 0.0f;
-				const float weights[3] = { 1.0f, 1.0f, 1.0f };
-				const size_t n = SurfaceTool::simplify_with_attrib_func(rest_out.ptr(), rest_welded.ptr(), rest_welded.size(), positions.ptr(), vcount, sizeof(float) * 3, welded_normals.ptr(), sizeof(float) * 3, weights, 3, nullptr, 0, error, SurfaceTool::SIMPLIFY_SPARSE | SurfaceTool::SIMPLIFY_LOCK_BORDER | SurfaceTool::SIMPLIFY_ERROR_ABSOLUTE, &got);
-				if (n >= 3 && n / 3 < best && area_of(rest_out.ptr(), n) >= 0.95f * rest_area) {
-					rest_level.resize(n);
-					for (size_t i = 0; i < n; i++) {
-						rest_level[i] = int(rest_out[i]);
-					}
+				// With the outline's vertices held, then with those free to go as well: the error counts how far an outline
+				// moves too. With them held a dead leaf's lobes kept 15 triangles from 1 mm of error until 16 mm made it one.
+				for (int held = 1; held >= 0; held--) {
+					float got = 0.0f;
+					const float weights[3] = { 1.0f, 1.0f, 1.0f };
+					const size_t n = SurfaceTool::simplify_with_attrib_func(rest_out.ptr(), rest_welded.ptr(), rest_welded.size(), positions.ptr(), vcount, sizeof(float) * 3, welded_normals.ptr(), sizeof(float) * 3, weights, 3, nullptr, 0, error, SurfaceTool::SIMPLIFY_SPARSE | SurfaceTool::SIMPLIFY_ERROR_ABSOLUTE | (held ? SurfaceTool::SIMPLIFY_LOCK_BORDER : 0), &got);
+					offer(rest_out.ptr(), n, held ? 1e20f : 1.05f);
 				}
 			}
 		}
 		// The pieces that are one triangle at this error, and the share of them that stays.
-		uint32_t ones = 0, small = 0;
+		uint32_t small = 0;
 		float size2 = 0.0f;
 		for (const Piece &p : pieces) {
 			if (p.one >= 0 && p.error <= error) {
-				ones++;
 				if (p.size <= error) {
 					small++;
 					size2 += p.size * p.size;
@@ -12438,18 +12974,13 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 				}
 			}
 		}
-		if (ones == 0) {
-			level.resize(rest_level.size());
-			memcpy(level.ptrw(), rest_level.ptr(), sizeof(int32_t) * rest_level.size());
-		} else {
-			for (uint32_t i = 0; i < rest_level.size(); i += 3) {
-				const Piece &p = pieces[piece_of[rest_level[i]]];
-				if (p.one < 0 || p.error > error) {
-					level.push_back(rest_level[i]);
-					level.push_back(rest_level[i + 1]);
-					level.push_back(rest_level[i + 2]);
-				}
+		for (uint32_t p = 0; p < piece_level.size(); p++) {
+			if (p < pieces.size() && pieces[p].one >= 0 && pieces[p].error <= error) {
+				continue; // One triangle, or gone.
 			}
+			const int at = level.size();
+			level.resize(at + piece_level[p].size());
+			memcpy(level.ptrw() + at, piece_level[p].ptr(), sizeof(int32_t) * piece_level[p].size());
 		}
 		for (uint32_t t = 0; t < tubes.size(); t++) {
 			if (!pieces.is_empty() && pieces[tube_pieces + t].one >= 0 && pieces[tube_pieces + t].error <= error) {
@@ -12485,7 +13016,7 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 			}
 		}
 		const int tris = level.size() / 3 + stay.size();
-		if (tris * 4 <= last * 3) {
+		if (tris * 5 <= last * 4) {
 			const float grow_small = stay_area > 0.0f ? Math::sqrt(all_area / stay_area) : 1.0f;
 			for (int p : stay) {
 				Piece &piece = pieces[p];
@@ -12786,7 +13317,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 		const Ref<ShaderMaterial> own = pm->surface_get_material(0);
 		Ref<ShaderMaterial> pmat = leaf_mat.is_valid() ? Ref<ShaderMaterial>(leaf_mat->duplicate()) : (own.is_valid() ? Ref<ShaderMaterial>(own->duplicate()) : Ref<ShaderMaterial>());
 		if (pmat.is_valid()) {
-			pmat->set_shader(_plant_shader(pmat->get_shader() == shaders[1], false, true));
+			pmat->set_shader(_plant_shader(false, true));
 			pm->surface_set_material(0, pmat);
 		}
 		const Array a = pa[0];
@@ -12968,10 +13499,11 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			const bool has_c0 = pc0.size() == pv.size() * 4;
 			const Ref<ShaderMaterial> part_mat = pm->surface_get_material(si);
 			const int part_key = part_mat.is_valid() && part_mat->get_shader().is_valid() ? int(part_mat->get_shader()->get_meta(SNAME("_plant_shader_key"), -1)) : -1;
-			const bool plant = part_key == 3 || part_key == 4; // the plant shader's parts variant
-			// A tree's instanced shoots carry their crown's shade of the sky per record (TreeGenerator, trees.md 9j), where a
-			// grown leaf has it in CUSTOM0.r.
-			const bool shaded = !has_c0 && mm->is_using_custom_data() && part_mat.is_valid() && float(part_mat->get_shader_parameter(SNAME("shoot_parts"))) > 0.5f;
+			const bool plant = part_key == PARTS_SHADER_KEY;
+			// A tree's instanced shoots (TreeGenerator, trees.md 9j) carry per record their crown's shade of the sky (w), where a
+			// grown leaf has it in CUSTOM0.r, and the way the shoot leans its leaves' normals out (rgb).
+			const Variant shoot_v = part_mat.is_valid() ? part_mat->get_shader_parameter(SNAME("shoot_parts")) : Variant();
+			const bool shaded = !has_c0 && mm->is_using_custom_data() && shoot_v.get_type() == Variant::FLOAT && float(shoot_v) > 0.5f;
 			PackedByteArray c0_bytes;
 			PackedFloat32Array c0;
 			PackedVector3Array v, n;
@@ -12983,9 +13515,15 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 				Transform3D t(b[0], b[1], b[2], b[4], b[5], b[6], b[8], b[9], b[10], b[3], b[7], b[11]);
 				t.basis *= grow;
 				const int first = v.size();
+				const Vector3 lean = shaded ? Vector3(b[stride - 4], b[stride - 3], b[stride - 2]) : Vector3();
 				for (int q = 0; q < pv.size(); q++) {
 					v.push_back(t.xform(pv[q]));
-					n.push_back(q < pn.size() ? t.basis.xform(pn[q]).normalized() : Vector3(0, 1, 0));
+					Vector3 local = q < pn.size() ? pn[q] : Vector3(0, 1, 0);
+					if (lean.length_squared() > 0.25f) {
+						const Vector3 out_n = lean.normalized();
+						local = local.lerp(local.dot(out_n) < 0.0f ? -out_n : out_n, 0.55f);
+					}
+					n.push_back(q < pn.size() ? t.basis.xform(local).normalized() : local);
 				}
 				for (int q = 0; has_c0 && q < pv.size(); q++) {
 					const Vector3 pivot = t.xform(Vector3(pc0[q * 4], pc0[q * 4 + 1], pc0[q * 4 + 2]));
@@ -13041,6 +13579,9 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			} else if (shaded) {
 				arr[Mesh::ARRAY_CUSTOM0] = c0_bytes;
 			}
+			if (_has_normal_map(part_mat)) {
+				_texture_tangents(arr);
+			}
 			out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, Array(), Dictionary(), has_c0 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : (shaded ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA8_UNORM) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0));
 			if (r_arrays) {
 				r_arrays->push_back(arr);
@@ -13074,6 +13615,8 @@ TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
 		WorldCacheKey key(VARIANTS_STAGE);
 		if (key.object(this)) {
 			key.value(int32_t(p_count));
+			key.value(int32_t(scan_texture_get_format())); // As set_cache_name().
+			key.value(uint8_t(wants_ray_proxies()));
 			cache_name = key.finish();
 		}
 	}
@@ -13081,9 +13624,8 @@ TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
 		Variant loaded;
 		if (set_load(cache_name, loaded, VARIANTS_STAGE) && loaded.get_type() == Variant::ARRAY && Array(loaded).size() == p_count) {
 			// Its materials take the live plant shaders (one compile per shader code), as cached sets do.
-			_plant_shader(false);
+			_plant_shader();
 			_plant_shader(true);
-			_plant_shader(false, true);
 			_impostor_shader();
 			share_live_shaders(loaded, shaders, impostor_shader, _ray_planes_shader());
 			TypedArray<ArrayMesh> out;

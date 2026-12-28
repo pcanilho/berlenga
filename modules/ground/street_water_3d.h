@@ -104,12 +104,14 @@ class StreetWater3D : public Node3D {
 	RID buf_items;
 	RID buf_load;
 	RID tex_map;
+	LocalVector<RID> old_maps; // Oldest first.
 	RID uset;
 	int rt_n = 0;
 	int rt_load_bytes = 0;
 	bool rt_failed = false;
 	void _rt_frame(int p_n, const PackedByteArray &p_records, const PackedFloat32Array &p_items, const PackedFloat32Array &p_loads, int p_readback, Vector2i p_origin, float p_cell, int p_layout);
 	void _rt_free();
+	void _rt_free_old_maps(RID p_shown);
 
 	Vector3 _follow_point() const;
 	float _bed_at(const Vector3 &p_world, const LocalVector<Node *> &p_sources, float &r_pond, bool &r_inlet) const;

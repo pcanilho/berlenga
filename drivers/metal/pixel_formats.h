@@ -320,6 +320,9 @@ public:
 	 */
 	uint32_t getBytesPerBlock(MTL::PixelFormat p_format);
 
+	/** Returns the width and height in texels of a block of the specified Metal pixel format, 1 x 1 when uncompressed. */
+	Extent2D getBlockTexelSize(MTL::PixelFormat p_format);
+
 	/** Returns the number of planes of the specified chroma-subsampling (YCbCr) DataFormat */
 	uint8_t getChromaSubsamplingPlaneCount(DataFormat p_format);
 

@@ -81,7 +81,7 @@ void RenderingQuality::_register_engine_rows() {
 	row(GROUP_TEXTURES, "rendering/terrain/virtual_texture/cache_pages", 16, 22, keep, 36);
 
 	// Geometry: the viewports' mesh LOD threshold scaled (raster and, with rendering/pathtracing/mesh_lod, the
-	// path tracer, which picks the same level). Ultra draws every mesh whole at every distance.
+	// path tracer, which picks the same level); above 1 also the ground's lod_error. Ultra draws every mesh whole at every distance.
 	row(GROUP_GEOMETRY, "rendering/mesh_lod/lod_change/quality_scale", 4.0, 2.0, keep, 0.0);
 	row(GROUP_GEOMETRY, "rendering/pathtracing/cull_min_size", 0.1, 0.05, keep, keep);
 
@@ -115,7 +115,11 @@ void RenderingQuality::_register_engine_rows() {
 	// Post-processing: glow upscaled linearly at Low.
 	row(GROUP_POST_PROCESS, "rendering/environment/glow/upscale_mode", 0, keep, keep, keep);
 
-	// Vegetation has no engine rows: the systems that scatter it register theirs or follow group_changed.
+	// Vegetation: the share of the undergrowth and of the grass blades drawn; trees keep their number. Unreal's foliage
+	// levels (BaseScalability FoliageQuality@1 and @2: foliage.DensityScale and grass.DensityScale 0.4 and 0.8), whose
+	// full density is this ladder's High.
+	row(GROUP_VEGETATION, "rendering/vegetation/undergrowth_density", 0.4, 0.8, keep, keep);
+	row(GROUP_VEGETATION, "rendering/vegetation/grass_density", 0.4, 0.8, keep, keep);
 }
 
 // Phone rows (docs/ideas/mobile-thermal-scaling.md): under the Mobile renderer these replace the rows above for the
@@ -142,6 +146,13 @@ void RenderingQuality::_register_phone_rows() {
 	// Textures: a phone shares its 4-8 GB (2022-24 mid range; 4 GB from the Apple A14) with the system and the CPU.
 	// The desktop budgets (1.5 and 3 GB) would leave little; these keep about an eighth of 4 GB and a sixth of 6 GB.
 	row(GROUP_TEXTURES, "rendering/textures/streaming/memory_budget_mb", 512, 1024, keep, keep);
+	// The ground's page cache: 67, 90, 118 and 185 MB (docs/ideas/terrain-virtual-texture.md, "Pages on phones").
+	row(GROUP_TEXTURES, "rendering/terrain/virtual_texture/cache_pages", 12, 14, 16, 20);
+
+	// Vegetation: a step further down than the desktop rows (Unreal's FoliageQuality@1 at Medium; its @0 draws none, Low
+	// keeps half of Medium so the ground does not go bare).
+	row(GROUP_VEGETATION, "rendering/vegetation/undergrowth_density", 0.2, 0.4, keep, keep);
+	row(GROUP_VEGETATION, "rendering/vegetation/grass_density", 0.2, 0.4, keep, keep);
 
 	// Shadows: Unreal's lowest shadow scalability caps a cascade at 512 texels (BaseScalability ShadowQuality@0,
 	// r.Shadow.MaxCSMResolution); the directional atlas holds the cascades two by two, so 1024.

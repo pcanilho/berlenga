@@ -35,7 +35,6 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rb_map.h"
-#include "core/templates/rb_set.h"
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
 #include "servers/rendering/rendering_compile_counters.h"
@@ -51,7 +50,9 @@ template <typename Key, typename CreationClass, typename CreationFunction>
 class PipelineHashMapRD {
 private:
 	void _compile_task(Key p_key) {
-		(creation_object->*creation_function)(p_key);
+		if (!clearing.is_set()) {
+			(creation_object->*creation_function)(p_key);
+		}
 		pipeline_hash_map_rd_compilations_in_flight.decrement();
 		rendering_compiles_finished.increment();
 	}
@@ -63,13 +64,14 @@ private:
 	RBMap<uint32_t, RID> hash_map;
 	LocalVector<Pair<uint32_t, RID>> compiled_queue;
 	Mutex compiled_queue_mutex;
-	RBSet<uint32_t> compilation_set;
+	RBMap<uint32_t, Key> compilation_set; // every pipeline asked for, with its key
 	struct CompilationTask {
 		WorkerThreadPool::TaskID id = WorkerThreadPool::INVALID_TASK_ID;
 		Key key;
 	};
 	HashMap<uint32_t, CompilationTask> compilation_tasks;
 	Mutex local_mutex;
+	SafeFlag clearing; // compilations that haven't begun yet are dropped: nothing will draw with them
 
 	bool _add_new_pipelines_to_map() {
 		thread_local Vector<uint32_t> hashes_added;
@@ -131,7 +133,7 @@ public:
 		}
 
 		// Record the pipeline as submitted, a task can't be started for it again.
-		compilation_set.insert(p_key_hash);
+		compilation_set.insert(p_key_hash, p_key);
 
 		if (compilations_mutex != nullptr) {
 			MutexLock compilations_lock(*compilations_mutex);
@@ -210,6 +212,26 @@ public:
 		return false;
 	}
 
+	// The keys of every pipeline asked for so far, compiled or not.
+	void get_submitted_keys(LocalVector<Key> &r_keys) {
+		MutexLock local_lock(local_mutex);
+		r_keys.clear();
+		for (const KeyValue<uint32_t, Key> &E : compilation_set) {
+			r_keys.push_back(E.value);
+		}
+	}
+
+	// Whether a compilation still runs or waits for a worker. Unlike has_compilations_pending(), a failed one is over.
+	bool is_compiling() {
+		MutexLock local_lock(local_mutex);
+		for (const KeyValue<uint32_t, CompilationTask> &E : compilation_tasks) {
+			if (!WorkerThreadPool::get_singleton()->is_task_completed(E.value.id)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	// Whether any pipeline of this map is still compiling.
 	bool has_compilations_pending() {
 		_add_new_pipelines_to_map();
@@ -265,17 +287,23 @@ public:
 		}
 	}
 
-	// Delete all cached pipelines. Can stall if background compilation is in progress.
+	// Delete all cached pipelines. Waits for the compilations that have begun; those still queued are dropped.
 	void clear_pipelines() {
+		clearing.set();
 		_wait_for_all_pipelines();
+		clearing.clear();
 		_add_new_pipelines_to_map();
 
 		for (KeyValue<uint32_t, RID> entry : hash_map) {
-			RD::get_singleton()->free_rid(entry.value);
+			if (entry.value.is_valid()) { // Null: it could not be compiled.
+				RD::get_singleton()->free_rid(entry.value);
+			}
 		}
 
 		hash_map.clear();
 		compilation_set.clear();
+		MutexLock local_lock(local_mutex);
+		compilation_tasks.clear(); // the dropped ones: their tasks are over
 	}
 
 	// Set the external pipeline compilations array to increase the counters on every time a pipeline is compiled.

@@ -276,6 +276,11 @@ closes to 5 cm, volume kept, and with PhysX the 4x4 checks above.
   reaches below the water table: soaked ground has it at the surface, ground at mud's wetness a few
   decimetres down, a beach its sea's (`runoff_channels`). Evaporation by Penman's open-water wind function
   (as the weather map's film). `runoff_time_scale` speeds the sources and sinks up for benches.
+- **When it runs (24 Dec).** Only while water stands, rain falls, or some print is deeper than the water table under it
+  (`_seep_reaches()`, from the last read back and the lattice cells' table). It ran wherever the table lay within a print's
+  possible reach, so ground merely wet, a lake's shore say, cost both fields' passes, their blit and their read back
+  every frame with nobody walking: 1.0 ms of the valley floor's 48 ms (4090, raster), nothing on a dry slope. Test:
+  `docs/bench/ground/water_rest_test.gd`.
 - **Drawn as real geometry.** The ground map's channels are now the net depression (dent less rim) and the
   water depth; the patch's vertices rise to the water's level, so the water is the surface there, flat, in
   both renderers and in shadow. Its look (`ground_water_look()`, material.cpp and the raygen alike): water's

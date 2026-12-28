@@ -134,6 +134,51 @@ maps are computed from the tiles on a worker as the centre moves and only handed
 main thread; freed tiles stay alive until that job is done. Other fields read this field's
 crowns under a read lock, so a streamed herb layer can shade from a streamed forest.
 
+**Blocks of tiles (24 Dec).** After a camera jump the workers were busy with halos: an 8 m tile of 56 species is placed over
+several times its own ground, and its neighbours place the same plants again. While more tiles are missing than there are workers,
+a job now takes a block of 2 x 2 or 4 x 4 and the halo is shared. No block is wider than it is far away, so the ground at the
+camera still comes a tile at a time: a first version without that rule filled the field sooner but showed the nearest ground
+12 s late. Every tile comes out the same (331 of 331 hashes). Three jumps in a 256 m map with `make_floor()`, flowering grasses,
+heath and six herbs, 8 m tiles, 80 m radius, 2 ms budget, 4 cloud cores, means of six runs each:
+
+| | Whole field, before | After | First tile, before | After | Nine nearest, before | After |
+|---|---|---|---|---|---|---|
+| Start | 32.3 s | 20.0 s | 3.2 s | 3.3 s | 3.9 s | 3.9 s |
+| Jump of 170 m | 29.0 s | 17.1 s | 0.34 s | 0.30 s | 0.72 s | 0.65 s |
+| Jump of 82 m | 11.4 s | 4.0 s | 0.18 s | 0.19 s | 0.40 s | 0.46 s |
+
+In one earlier run with blocks the nine nearest tiles took 4.2 s after the last jump. It did not come back in these six and is not explained.
+
+**Shared ground (24 Dec).** On the 4090 the valley stood without a plant for 11 s after a camera jump, then gained about a tile
+a second. Two causes. The 32 jobs took turns on the 9 threads that low-priority work may use, so none was done until nearly all
+were, those of the place left behind included. And a tile there costs 5 to 10 s of processor time, 97% of it halo: 133 species
+reach up to 49 m past their tile, so one piece of ground was placed up to 170 times.
+
+- *Order.* A slice belongs to no job: it takes the nearest one waiting. Ground out of the camera's sight waits as if it were half
+  the reach farther away, but for the two tiles round it. Jobs more than 1.5 tiles out of reach are dropped. Unreal's runtime
+  scattering does the same three things (cells ordered by distance and view direction, a cleanup radius past the generation
+  radius; PCG framework, "Using PCG Generation Modes", 5.7); its manual says nothing about teleports.
+- *Sharing* (`StreamGround`). What a species leaves to the later ones on a tile (footprints, crowns, logs) is the same whichever
+  job places it, as the halo makes sure of, so the first job to need it places it for all. A job places what no other is at, waits
+  for the rest, and takes them in rows, the order one placement has. Kept to itself: a tile the job's reach cuts, and a species that
+  reads its own earlier plants (a tree under a shade or litter rule, root pits, leaf drifts read before the last tree). The ground is
+  dropped behind the camera, and whole when anything the plants read changes.
+- *Cheap questions first.* A point whose rank is already above its suitability is done, as later rules only lower it. The bank edge
+  rule reads the ground 320 times (1 ms a point, 30% of what was left), so its answer is kept with the ground.
+
+A jump of 200 m in the valley, 4 cloud cores and 32 pool threads, 338 tiles within 78 m (seen once a frame, and frames were seconds apart):
+
+| | Tile at the camera | Within 24 m | Half | Whole |
+|---|---|---|---|---|
+| Before | 89 s | 138 s | 168 s | 246 s |
+| After | 5.7 s | 10 s | 14 s | 17 s |
+
+`docs/bench/plant_jump` times jumps on a small map, and its `--test` compares every streamed tile with one placement of the whole
+field: 393 of 393 hold the same plants, and none of 1,080 changed from the scheduling and halos before. In the valley none of the 734 tiles
+compared at two places did.
+Not timed on the 4090 yet. A coarse stand-in (tiles placed without their halo, swapped when the right ones are in) would be there
+sooner still, but its plants would move under the player at every tile's edge; left out until a time from the 4090 asks for it.
+
 Measured (`--stream-cost`: 1 km map, trees with crowns over the 12-species oak floor from
 `make_floor()`, 16 m tiles, 200 m radius, running at 6 m/s, 4 cloud cores): about 600 tiles and
 600k plants held; the four workers keep up (rarely more than 2 jobs in flight after the start,
@@ -326,6 +371,33 @@ species' committed eye come from the nearest view, so a second viewer gets the f
 far shell, far trees and maps still follow the camera. Bench: docs/bench/vegetation `--test`,
 "streaming sources".
 
+### The step over placed tiles (24 Dec)
+
+Every frame the field looks whether a placed tile needs a species added, thinned less or freed. On the 4090 that step of the
+valley's ground cover (133 species, 360 tiles) filled its whole allowance of 3 ms on every walking frame, and took 0.4 ms or
+less standing. Counted in `docs/bench/vegetation/tile_scan_test.gd` (130 species, 390 tiles, 4 m/s):
+
+- A tile holds 12 to 20 of the species. The others were "built" with nothing in them, and built again each time their share
+  of plants grew: over 110 a frame.
+- A tile was queued once for each species that waited, and each entry went through all species: 180 entries a frame for some
+  12 tiles.
+- The placement's scratch grids were freed with the job on the main thread: thousands of small lists, up to 6 ms in a frame.
+- The triangles of every heavy mesh were counted again each frame, instanced parts and all, to choose its cells: in a profile
+  of the valley walk (cloud, 17 to 28 tiles) 1.6% of the main thread, more than half of what was left of this step.
+
+Now a tile keeps only the species it holds, side by side in memory (data-oriented design: Acton, CppCon 2014), is queued
+once, and the worker frees its own grids. Heavy meshes are counted every 64 frames. A species with a crown stays in the list where a tile has none of it, because the
+far trees ask which species a tile stands for.
+
+| Step, microseconds (cloud) | Mean | Median | 95th percentile |
+| --- | --- | --- | --- |
+| Before | 1,230 | 857 | 3,479 |
+| After | 266 | 235 | 443 |
+
+The same plants stand: compared at eleven places over 20 m with the field at rest (`PLACED` lines). The counters
+`plant_kinds_looked` and `plant_kinds_built` show the step in any scene: looked at per frame should be near tiles x species
+held.
+
 ## 7. Shadow texel levels (9 Dec)
 
 Problem (shadow census, meadow bamboo shot 2560x1440, 9 Dec): the sun's cascades were front-end bound and their
@@ -481,11 +553,76 @@ falls between samples counts too, so some 4 px are there at rest):
 It costs triangles: 18 common meadow plants together 87,000 to 101,000 at 5 mm, 26,000 to 31,000 at 2 cm. In the wind only
 would be 97,000 and 28,000.
 
+## 11. Every leaf at its own error, and the eight bands (24 Dec)
+
+Counted in the valley, standing on its slope (1920x1080, every plant inside the view, hidden ones too): 9.4 M plant
+triangles in 159,000 copies. No one plant leads: Yorkshire fog 28%, leaf litter 14%, false oat grass 11%, bell heather 7%.
+Four faults of the levels showed in the count.
+
+**A level waited for its worst leaf.** Section 8's one triangle a leaf, and section 4's flat leaf before it, came in where the
+last leaf of the plant lay within the error. Dry grass went from 288 triangles (1.7 cm) to 110 (4.2 cm), leaf litter from 308
+(0.9 mm) to 75 (1.6 cm). `_card_row_lods()` now draws each leaf as its one triangle where that leaf's own error allows, else
+flat or by the rows it needs, whichever is fewer. In `_feature_lods()` each connected piece takes the fewest triangles any
+simplification left it with 95% of its own area, where one area for the whole surface let one piece hold back the rest. A
+third simplification lets outlines move within the error: with them locked, a dead leaf's lobes kept 15 triangles until the
+whole leaf became one. Choosing by the piece is what Nanite does by cluster (Karis et al. 2021) and NVIDIA's foliage
+simplifier by feature (HPG 2026). Levels are now tried at errors 1.25 apart, not 1.5; one is kept where it saves a
+fifth.
+
+Triangles over all 400 plant surfaces, one of each, by the level's error, as a share of what they were:
+
+| 1 mm | 1.5 mm | 2.3 mm | 3.5 mm | 5.4 mm | 8 mm | 1.2 cm | 1.9 cm | 2.9 cm | 4.4 cm | 6.6 cm | 10 cm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.90 | 0.85 | 0.97 | 0.96 | 0.91 | 0.89 | 0.81 | 0.79 | 0.92 | 0.93 | 0.90 | 0.96 |
+
+**Triangles without area.** A blade is laid in rows of three vertices, and where it ends in a point the last row's three lie in
+one place, so two of the four triangles before it have no area. A floret of two short rows, pointed at both ends, has as many
+of those as real ones. Over one of each plant that was 263,551 of 1,601,072 triangles (16%), and half of a Yorkshire fog's,
+meadow foxtail's or tufted hair-grass's florets, in the full mesh and in every level that kept a blade's rows. They cover no pixel
+and no ray meets them, but the vertex work, the primitive cull and the memory are paid. `_empty_triangle()` finds a triangle
+with two corners in one place and at one wind weight, which stays empty in every pose, and none is stored any more; the count is
+now 1,337,521. Pieces are still joined through them (two glumes that meet in a point stay one piece, and so become one triangle).
+
+Triangles over the same surfaces after this and with levels kept for a fifth, as a share of the table above's:
+
+| 1 mm | 1.5 mm | 2.3 mm | 3.5 mm | 5.4 mm | 8 mm | 1.2 cm | 1.9 cm | 2.9 cm | 4.4 cm | 6.6 cm | 10 cm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.88 | 0.89 | 0.90 | 0.91 | 0.92 | 0.89 | 0.89 | 0.91 | 0.91 | 0.93 | 0.93 | 0.94 |
+
+**A box for far levels, measured from near.** The cull picks a copy's level by the distance to the mesh's box, and that
+box held every vertex, also those that only far levels use: a few pieces grown for many (`_feature_lods()`), one
+triangle for a leaf. Over the plants its diagonal was 1.04 times the plant's own in the median, 1.47 at the ninth decile
+and 2.5 at most, so a heather 29 cm tall had a box from 34 cm under the ground to 86 cm. Copies counted as nearer than
+they were. `generate()` now keeps the box of the full mesh (`plant_shape_aabb`) and tells the renderer
+(`RenderingServer.mesh_set_lod_aabb()`); the vegetation field's own measures of a plant (crown top, spread, the far
+shell's height) read the same box. The culling boxes still hold every pose and every level.
+29 size checks of `docs/bench/plants --test` had failed on the larger box; one still does.
+
+**A patch drew eight levels in a row.** A culled MultiMesh sorts its records into eight bands (gpu-driven-plants.md, step 3b),
+which were the nearest record's level and the seven after it. A patch the camera stands in starts at the full mesh, and a
+grass has 13 to 16 levels, so its records past the eighth all drew that one: Yorkshire fog's stems 258 triangles at 50
+to 90 m where 100 to 149 would do. `MultiMeshBandLevels` picks the seven levels after the first that save the most: a level is worth the triangles it
+saves over the one before, times the ground its records lie on, and the least worth is left out until eight bands remain. A
+record whose level is left out draws the next finer one, so no error grows. The same choice serves Forward+, Mobile and the
+sun's cascades in one job, which before fell back to a job a cascade past eight levels. For a mesh drawn as shared parts (a
+tree's shoots, a gorse's spines) a level's triangles are its mesh's times the parts it keeps, as many of its levels only leave
+parts out.
+
+Counted on the valley's slope with its nearest 14 tiles (1920x1080, 120,000 copies in view, cluster culling off so that every
+plant is counted): 5.17 M triangles before, 4.02 M after, 22% fewer; without the 0.49 M of the lawn's patches, 4.68 M to 3.53 M.
+The box alone is 1.4% of it.
+Four patches of 4,000 plants with the camera inside (Yorkshire fog, false oat, bramble, leaf
+litter), more than half of it bramble leaves that had their levels already: 11.9 M to 11.1 M, the same on Mobile to within
+1%. The sun's cascades barely change. Pictures of ten kinds against their full meshes are as close as before (mean difference
+0.1 to 1.5 of 255), and path traced, old against new differs like two frames of one build.
+No GPU time measured yet.
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).
 - SpeedTree documentation, "Level of detail" (leaf reduction and scaling).
 - Epic Games, Nanite foliage and "Preserve Area", Unreal Engine 5 documentation.
+- Karis, Stubbe and Wihlidal, "Nanite: A Deep Dive", SIGGRAPH 2021 Advances in Real-Time Rendering.
 - Brucks, "Octahedral Impostors", 2018.
 - Govaerts and Verstraete, "Raytran: a Monte Carlo ray-tracing model to compute light scattering in three-dimensional heterogeneous media", IEEE TGRS 36, 1998.
 - Roujean, Leroy and Deschamps, "A bidirectional reflectance model of the Earth's surface for the correction of remote sensing data", JGR 97, 1992.

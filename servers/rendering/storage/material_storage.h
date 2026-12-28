@@ -63,6 +63,7 @@ public:
 
 	virtual void shader_set_code(RID p_shader, const String &p_code) = 0;
 	virtual void shader_set_code_rt(RID p_shader, const String &p_code_rt) {}
+	virtual void shader_take_code(RID p_shader, RID p_from) { shader_set_code(p_shader, shader_get_code(p_from)); }
 	virtual void shader_set_builtin_standard_3d(RID p_shader, bool p_enabled) {}
 	virtual void shader_set_path_hint(RID p_shader, const String &p_path) = 0;
 	virtual void shader_set_region_gate(RID p_shader, int p_gate, const PackedStringArray &p_regions) {} // no gates: always in reach
@@ -104,6 +105,7 @@ public:
 		PropertyInfo info;
 		int index;
 		Variant default_value;
+		bool shapes_shadow = false; // The caster's shape reads it: a kept shadow is stale once it changes.
 	};
 
 	virtual void material_get_instance_shader_parameters(RID p_material, List<InstanceShaderParam> *r_parameters) = 0;

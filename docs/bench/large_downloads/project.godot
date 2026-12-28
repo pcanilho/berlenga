@@ -1,0 +1,9 @@
+config_version=5
+
+[application]
+
+config/name="Large downloads"
+
+[rendering]
+
+rendering_device/staging_buffer/max_size_mb=16

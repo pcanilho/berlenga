@@ -65,6 +65,10 @@ layout(set = 0, binding = 0, std140) uniform Params {
 	vec4 self_params; // x self-collision thickness (m), 0 = off; y this substep over the reference one (1/480 s), for rate-independent stiffness
 	vec4 water; // x the water's surface (world y; very low = none), y drag rate toward the current (1/s), z share of gravity left under water (the fabric's weight less its buoyancy)
 	vec4 water_flow; // xyz the current (m/s)
+	// Where each array starts in the garment buffer (vec4; rest at 0).
+	ivec4 starts; // x rest normals, y skin indices, z skin weights, w constraints
+	ivec4 starts2; // x tethers, y adjacency offsets, z adjacency pairs, w capsules and boxes
+	ivec4 starts3; // x bones
 };
 
 // Per dispatch (push constants -- the uniform buffer can't change between
@@ -77,81 +81,104 @@ layout(push_constant, std430) uniform Pass {
 }
 pass;
 
-layout(set = 0, binding = 1, std430) restrict readonly buffer Rest {
-	vec4 rest[]; // xyz bind-space position, w max distance (m)
+// Three storage buffers hold it all: Vulkan promises a shader stage four, and phones exist that bind few more. Each array
+// is a range of one of them ("suballocation"); the solver lays them out (SkinnedClothSolverGPU::rt_build).
+
+// Written by the processor only: the garment as built, then each frame's bones and body colliders. Every array starts
+// on a vec4.
+layout(set = 0, binding = 1, std430) restrict readonly buffer Garment {
+	uvec4 garment[];
 };
-layout(set = 0, binding = 2, std430) restrict readonly buffer SkinIdx {
-	uvec4 skin_idx[];
+// Six vec4 a particle, one array after another.
+layout(set = 0, binding = 2, std430) restrict buffer Particles {
+	vec4 particles[];
 };
-layout(set = 0, binding = 3, std430) restrict readonly buffer SkinW {
-	vec4 skin_w[];
+// Self collision: spatial hash as per-cell linked lists of particles. The next particle of each comes first (counts.x),
+// then the first of each cell.
+layout(set = 0, binding = 3, std430) restrict buffer Cells {
+	uint cells[];
 };
-layout(set = 0, binding = 4, std430) restrict readonly buffer Bones {
-	mat4 bones[]; // world-space skinning matrices (world * bone global * bind)
-};
-layout(set = 0, binding = 5, std430) restrict buffer Target {
-	vec4 target[];
-};
-layout(set = 0, binding = 6, std430) restrict buffer TargetPrev {
-	vec4 target_prev[];
-};
-layout(set = 0, binding = 7, std430) restrict buffer Pos {
-	vec4 pos[]; // xyz world position, w inverse mass (0 = pinned)
-};
-layout(set = 0, binding = 8, std430) restrict buffer Prev {
-	vec4 prev[];
-};
-layout(set = 0, binding = 9, std430) restrict readonly buffer Constraints {
-	vec4 constraints[]; // x,y particle indices (as float bits), z rest length, w stiffness 0..1
-};
-layout(set = 0, binding = 10, std430) restrict readonly buffer Tethers {
-	vec2 tethers[]; // x anchor particle (float bits; ~0 = none), y rest distance
-};
-layout(set = 0, binding = 11, std430) restrict readonly buffer Capsules {
-	vec4 capsules[]; // per capsule: previous frame (a.xyz, ra), (b.xyz, rb), then this frame's;
-	// boxes from BOX_BASE: previous frame (centre.xyz, active), half-axes x, y, z, then this frame's
-};
-layout(set = 0, binding = 12, std430) restrict readonly buffer AdjOffsets {
-	uint adj_offsets[]; // particle -> start in adj_pairs, count = next - this
-};
-layout(set = 0, binding = 13, std430) restrict readonly buffer AdjPairs {
-	uvec2 adj_pairs[]; // the other two corners of each incident triangle, winding order
-};
-layout(set = 0, binding = 14, rgba32f) uniform restrict writeonly image2D pos_image;
-layout(set = 0, binding = 15, rgba32f) uniform restrict writeonly image2D nrm_image;
-layout(set = 0, binding = 16, std430) restrict readonly buffer RestNormal {
-	vec4 rest_normal[]; // bind-space normal
-};
-layout(set = 0, binding = 17, std430) restrict buffer TargetNormal {
-	vec4 target_normal[]; // skinned normal, this frame
-};
-// Self collision: spatial hash as per-cell linked lists of particles.
-layout(set = 0, binding = 18, std430) restrict buffer CellHead {
-	uint cell_head[];
-};
-layout(set = 0, binding = 19, std430) restrict buffer CellNext {
-	uint cell_next[];
-};
-layout(set = 0, binding = 20, std430) restrict buffer SelfDelta {
-	vec4 self_delta[];
-};
+layout(set = 0, binding = 4, rgba32f) uniform restrict writeonly image2D pos_image;
+layout(set = 0, binding = 5, rgba32f) uniform restrict writeonly image2D nrm_image;
+
+#define PARTICLE(m_array, m_i) particles[uint(m_array) * uint(counts.x) + uint(m_i)]
+#define POS(m_i) PARTICLE(0, m_i) // xyz world position, w inverse mass (0 = pinned)
+#define PREV(m_i) PARTICLE(1, m_i)
+#define TARGET(m_i) PARTICLE(2, m_i)
+#define TARGET_PREV(m_i) PARTICLE(3, m_i)
+#define TARGET_NORMAL(m_i) PARTICLE(4, m_i) // skinned normal, this frame
+#define SELF_DELTA(m_i) PARTICLE(5, m_i)
+#define CELL_NEXT(m_i) cells[uint(m_i)]
+#define CELL_HEAD(m_i) cells[uint(counts.x) + uint(m_i)]
+
+// xyz bind-space position, w max distance (m)
+vec4 rest(uint i) {
+	return uintBitsToFloat(garment[i]);
+}
+
+// bind-space normal
+vec4 rest_normal(uint i) {
+	return uintBitsToFloat(garment[uint(starts.x) + i]);
+}
+
+uvec4 skin_idx(uint i) {
+	return garment[uint(starts.y) + i];
+}
+
+vec4 skin_w(uint i) {
+	return uintBitsToFloat(garment[uint(starts.z) + i]);
+}
+
+// xy particle indices, z rest length and w stiffness 0..1 (as float bits)
+uvec4 constraint(uint i) {
+	return garment[uint(starts.w) + i];
+}
+
+// x anchor particle (~0 = none), y rest distance (as float bits)
+uvec2 tether(uint i) {
+	uvec4 two = garment[uint(starts2.x) + (i >> 1)];
+	return (i & 1u) == 0u ? two.xy : two.zw;
+}
+
+// particle -> start in adj_pair, count = next - this
+uint adj_offset(uint i) {
+	return garment[uint(starts2.y) + (i >> 2)][i & 3u];
+}
+
+// the other two corners of each incident triangle, winding order
+uvec2 adj_pair(uint i) {
+	uvec4 two = garment[uint(starts2.z) + (i >> 1)];
+	return (i & 1u) == 0u ? two.xy : two.zw;
+}
+
+// per capsule: previous frame (a.xyz, ra), (b.xyz, rb), then this frame's;
+// boxes from BOX_BASE: previous frame (centre.xyz, active), half-axes x, y, z, then this frame's
+vec4 capsule(int i) {
+	return uintBitsToFloat(garment[starts2.w + i]);
+}
+
+// world-space skinning matrices (world * bone global * bind)
+mat4 bone(uint i) {
+	uint at = uint(starts3.x) + i * 4u;
+	return mat4(uintBitsToFloat(garment[at]), uintBitsToFloat(garment[at + 1u]), uintBitsToFloat(garment[at + 2u]), uintBitsToFloat(garment[at + 3u]));
+}
 
 uint cell_hash(ivec3 c) {
 	return (uint(c.x * 73856093) ^ uint(c.y * 19349663) ^ uint(c.z * 83492791)) & uint(counts.y - 1);
 }
 
 mat4 skin_matrix(uint i) {
-	uvec4 b = skin_idx[i];
-	vec4 w = skin_w[i];
-	return bones[b.x] * w.x + bones[b.y] * w.y + bones[b.z] * w.z + bones[b.w] * w.w;
+	uvec4 b = skin_idx(i);
+	vec4 w = skin_w(i);
+	return bone(b.x) * w.x + bone(b.y) * w.y + bone(b.z) * w.z + bone(b.w) * w.w;
 }
 
 vec3 skin(uint i) {
-	return (skin_matrix(i) * vec4(rest[i].xyz, 1.0)).xyz;
+	return (skin_matrix(i) * vec4(rest(i).xyz, 1.0)).xyz;
 }
 
 vec3 skin_normal(uint i) {
-	vec3 n = mat3(skin_matrix(i)) * rest_normal[i].xyz;
+	vec3 n = mat3(skin_matrix(i)) * rest_normal(i).xyz;
 	float l = length(n);
 	return l > 1e-8 ? n / l : vec3(0.0, 1.0, 0.0);
 }
@@ -198,8 +225,8 @@ vec2 closest_segments(vec3 p1, vec3 q1, vec3 p2, vec3 q2) {
 void project_capsules(inout vec3 p, vec3 prev_p, float frac) {
 	float thickness = gravity.w;
 	for (int c = 0; c < counts2.x; c++) {
-		vec4 a = mix(capsules[c * 4], capsules[c * 4 + 2], frac);
-		vec4 b = mix(capsules[c * 4 + 1], capsules[c * 4 + 3], frac);
+		vec4 a = mix(capsule(c * 4), capsule(c * 4 + 2), frac);
+		vec4 b = mix(capsule(c * 4 + 1), capsule(c * 4 + 3), frac);
 		vec3 ab = b.xyz - a.xyz;
 		float len2 = max(dot(ab, ab), 1e-8);
 		// Where prev_p sits relative to this capsule.
@@ -262,14 +289,14 @@ void project_boxes(inout vec3 p, vec3 prev_p, float frac) {
 	float thickness = gravity.w;
 	for (int k = 0; k < counts2.w; k++) {
 		int base = BOX_BASE + k * 8;
-		vec4 c = mix(capsules[base], capsules[base + 4], frac);
+		vec4 c = mix(capsule(base), capsule(base + 4), frac);
 		if (c.w < 0.5) {
 			continue; // disabled shape
 		}
 		vec3 u[3];
 		vec3 e;
 		for (int j = 0; j < 3; j++) {
-			vec3 ax = mix(capsules[base + 1 + j].xyz, capsules[base + 5 + j].xyz, frac);
+			vec3 ax = mix(capsule(base + 1 + j).xyz, capsule(base + 5 + j).xyz, frac);
 			float h = length(ax);
 			u[j] = h > 1e-6 ? ax / h : vec3(0.0);
 			e[j] = h + thickness;
@@ -314,11 +341,12 @@ void main() {
 		if (i >= uint(pass.batch_count)) {
 			return;
 		}
-		vec4 c = constraints[uint(pass.batch_start) + i];
-		uint a = floatBitsToUint(c.x);
-		uint b = floatBitsToUint(c.y);
-		vec4 pa = pos[a];
-		vec4 pb = pos[b];
+		uvec4 pair = constraint(uint(pass.batch_start) + i);
+		vec4 c = uintBitsToFloat(pair);
+		uint a = pair.x;
+		uint b = pair.y;
+		vec4 pa = POS(a);
+		vec4 pb = POS(b);
 		float wsum = pa.w + pb.w;
 		if (wsum <= 0.0) {
 			return;
@@ -339,8 +367,8 @@ void main() {
 		// passes between them.
 		if (c.w >= 0.999) {
 			for (int k = 0; k < counts2.x; k++) {
-				vec4 ca = mix(capsules[k * 4], capsules[k * 4 + 2], pass.frac);
-				vec4 cb = mix(capsules[k * 4 + 1], capsules[k * 4 + 3], pass.frac);
+				vec4 ca = mix(capsule(k * 4), capsule(k * 4 + 2), pass.frac);
+				vec4 cb = mix(capsule(k * 4 + 1), capsule(k * 4 + 3), pass.frac);
 				vec2 st = closest_segments(qa, qb, ca.xyz, cb.xyz);
 				vec3 on_edge = mix(qa, qb, st.x);
 				vec3 on_axis = mix(ca.xyz, cb.xyz, st.y);
@@ -364,14 +392,14 @@ void main() {
 				qb += n * (lambda * wb);
 			}
 		}
-		pos[a].xyz = qa;
-		pos[b].xyz = qb;
+		POS(a).xyz = qa;
+		POS(b).xyz = qb;
 		return;
 	}
 
 	if (mode == MODE_HASH_CLEAR) {
 		if (i < uint(counts.y)) {
-			cell_head[i] = 0xffffffffu;
+			CELL_HEAD(i) = 0xffffffffu;
 		}
 		return;
 	}
@@ -381,117 +409,117 @@ void main() {
 	}
 
 	if (mode == MODE_HASH_INSERT) {
-		ivec3 c = ivec3(floor(pos[i].xyz / self_params.x));
-		cell_next[i] = atomicExchange(cell_head[cell_hash(c)], i);
+		ivec3 c = ivec3(floor(POS(i).xyz / self_params.x));
+		CELL_NEXT(i) = atomicExchange(CELL_HEAD(cell_hash(c)), i);
 		return;
 	}
 
 	if (mode == MODE_SELF) {
-		vec4 pi = pos[i];
+		vec4 pi = POS(i);
 		vec3 acc = vec3(0.0);
 		if (pi.w > 0.0) {
 			float h = self_params.x;
-			vec3 ri = rest[i].xyz;
+			vec3 ri = rest(i).xyz;
 			ivec3 c = ivec3(floor(pi.xyz / h));
 			for (int dz = -1; dz <= 1; dz++) {
 				for (int dy = -1; dy <= 1; dy++) {
 					for (int dx = -1; dx <= 1; dx++) {
-						uint j = cell_head[cell_hash(c + ivec3(dx, dy, dz))];
+						uint j = CELL_HEAD(cell_hash(c + ivec3(dx, dy, dz)));
 						for (int guard = 0; guard < 48 && j != 0xffffffffu; guard++) {
 							if (j != i) {
-								vec4 pj = pos[j];
+								vec4 pj = POS(j);
 								vec3 d = pi.xyz - pj.xyz;
 								float l = length(d);
 								// Skip pairs that are this close in the garment
 								// itself (neighbors along the surface).
-								if (l < h && l > 1e-7 && distance(ri, rest[j].xyz) > h * 1.5) {
+								if (l < h && l > 1e-7 && distance(ri, rest(j).xyz) > h * 1.5) {
 									acc += d / l * ((h - l) * pi.w / (pi.w + pj.w));
 								}
 							}
-							j = cell_next[j];
+							j = CELL_NEXT(j);
 						}
 					}
 				}
 			}
 		}
-		self_delta[i] = vec4(acc * 0.5, 0.0); // relaxed: many pairs push at once
+		SELF_DELTA(i) = vec4(acc * 0.5, 0.0); // relaxed: many pairs push at once
 		return;
 	}
 
 	if (mode == MODE_SELF_APPLY) {
-		if (pos[i].w > 0.0) {
-			pos[i].xyz += self_delta[i].xyz;
+		if (POS(i).w > 0.0) {
+			POS(i).xyz += SELF_DELTA(i).xyz;
 		}
 		return;
 	}
 
 	if (mode == MODE_SKIN) {
-		target_prev[i] = target[i];
-		target[i] = vec4(skin(i), 0.0);
-		target_normal[i] = vec4(skin_normal(i), 0.0);
+		TARGET_PREV(i) = TARGET(i);
+		TARGET(i) = vec4(skin(i), 0.0);
+		TARGET_NORMAL(i) = vec4(skin_normal(i), 0.0);
 		return;
 	}
 
 	if (mode == MODE_RESET) {
 		// First frame (or a teleport): start at rest on the animated pose.
 		vec4 tt = vec4(skin(i), 0.0);
-		target[i] = tt;
-		target_normal[i] = vec4(skin_normal(i), 0.0);
-		target_prev[i] = tt;
-		pos[i] = vec4(tt.xyz, rest[i].w > 0.0 ? 1.0 : 0.0);
-		prev[i] = tt;
+		TARGET(i) = tt;
+		TARGET_NORMAL(i) = vec4(skin_normal(i), 0.0);
+		TARGET_PREV(i) = tt;
+		POS(i) = vec4(tt.xyz, rest(i).w > 0.0 ? 1.0 : 0.0);
+		PREV(i) = tt;
 		return;
 	}
 
-	vec3 t = mix(target_prev[i].xyz, target[i].xyz, pass.frac);
-	float max_dist = rest[i].w;
+	vec3 t = mix(TARGET_PREV(i).xyz, TARGET(i).xyz, pass.frac);
+	float max_dist = rest(i).w;
 
 	if (mode == MODE_INTEGRATE) {
-		vec4 p = pos[i];
+		vec4 p = POS(i);
 		if (max_dist <= 0.0) {
-			prev[i] = vec4(p.xyz, 0.0);
-			pos[i] = vec4(t, 0.0);
+			PREV(i) = vec4(p.xyz, 0.0);
+			POS(i) = vec4(t, 0.0);
 			return;
 		}
 		// Damping acts on the motion relative to the animated garment, not
 		// the world: running doesn't blow the cloth back like a headwind,
 		// swings and jiggle still settle.
-		vec3 t_last = mix(target_prev[i].xyz, target[i].xyz, max(pass.frac - 1.0 / float(max(counts.z, 1)), 0.0));
+		vec3 t_last = mix(TARGET_PREV(i).xyz, TARGET(i).xyz, max(pass.frac - 1.0 / float(max(counts.z, 1)), 0.0));
 		vec3 v_anim = t - t_last;
-		vec3 v = v_anim + ((p.xyz - prev[i].xyz) - v_anim) * step.y;
+		vec3 v = v_anim + ((p.xyz - PREV(i).xyz) - v_anim) * step.y;
 		vec3 g = gravity.xyz;
 		if (p.y < water.x) {
 			// Under water: buoyancy takes most of the fabric's weight, and the current drags it along (Morison
 			// drag, quadratic in the relative speed, as a rate the caller sets from the current's speed).
-			vec3 d = p.xyz - prev[i].xyz;
+			vec3 d = p.xyz - PREV(i).xyz;
 			v -= (d - water_flow.xyz * step.x) * (1.0 - exp(-water.y * step.x));
 			g *= water.z;
 		}
-		prev[i] = vec4(p.xyz, 0.0);
+		PREV(i) = vec4(p.xyz, 0.0);
 		vec3 np = p.xyz + v + g * step.x * step.x;
-		pos[i] = vec4(mix(np, t, step.z), p.w);
+		POS(i) = vec4(mix(np, t, step.z), p.w);
 		return;
 	}
 
 	if (mode == MODE_LIMITS) {
-		vec4 p = pos[i];
+		vec4 p = POS(i);
 		if (p.w <= 0.0) {
 			return;
 		}
 		vec3 q = p.xyz;
-		vec2 te = tethers[i];
-		uint anchor = floatBitsToUint(te.x);
+		uvec2 te = tether(i);
+		uint anchor = te.x;
 		if (anchor != 0xffffffffu) {
-			vec3 ap = pos[anchor].xyz;
+			vec3 ap = POS(anchor).xyz;
 			vec3 d = q - ap;
 			float len = length(d);
-			float allowed = te.y * limits.x;
+			float allowed = uintBitsToFloat(te.y) * limits.x;
 			if (len > allowed) {
 				q = mix(q, ap + d * (allowed / len), limits.y);
 			}
 		}
 		if (limits.w >= 0.0) {
-			vec3 n = target_normal[i].xyz;
+			vec3 n = TARGET_NORMAL(i).xyz;
 			float inward = dot(q - t, n);
 			if (inward < -limits.w) {
 				q -= n * (inward + limits.w);
@@ -505,18 +533,18 @@ void main() {
 		// Body collision last: where a limb moves further than the painted
 		// max distance allows (a leg swinging through a skirt), the cloth goes
 		// past the limit rather than letting the limb show through.
-		project_capsules(q, prev[i].xyz, pass.frac);
-		project_boxes(q, prev[i].xyz, pass.frac);
-		pos[i].xyz = q;
+		project_capsules(q, PREV(i).xyz, pass.frac);
+		project_boxes(q, PREV(i).xyz, pass.frac);
+		POS(i).xyz = q;
 		return;
 	}
 
 	if (mode == MODE_OUTPUT) {
-		vec3 p = pos[i].xyz;
+		vec3 p = POS(i).xyz;
 		vec3 n = vec3(0.0);
-		for (uint k = adj_offsets[i]; k < adj_offsets[i + 1]; k++) {
-			uvec2 o = adj_pairs[k];
-			n += cross(pos[o.x].xyz - p, pos[o.y].xyz - p);
+		for (uint k = adj_offset(i); k < adj_offset(i + 1); k++) {
+			uvec2 o = adj_pair(k);
+			n += cross(POS(o.x).xyz - p, POS(o.y).xyz - p);
 		}
 		float nl = length(n);
 		n = nl > 1e-12 ? n / nl : vec3(0.0, 1.0, 0.0);

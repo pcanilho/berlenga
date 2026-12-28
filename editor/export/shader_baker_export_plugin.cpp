@@ -33,14 +33,18 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
+#include "core/os/os.h"
 #include "core/string/string_builder.h"
 #include "core/version.h"
 #include "editor/editor_node.h"
 #include "scene/3d/label_3d.h"
 #include "scene/3d/sprite_3d.h"
+#include "servers/rendering/renderer_rd/compute_kit_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_shader_container.h"
+#include "servers/rendering/shader_project_list.h"
 
 // Ensure that AlphaCut is the same between the two classes so we can share the code to detect transparency.
 static_assert(ENUM_MEMBERS_EQUAL(SpriteBase3D::ALPHA_CUT_DISABLED, Label3D::ALPHA_CUT_DISABLED));
@@ -92,12 +96,25 @@ bool ShaderBakerExportPlugin::_initialize_cache_directory() {
 }
 
 bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportPlatform> &p_platform, const Vector<String> &p_features) {
+	const String target_renderer = get_export_preset()->get_project_setting("rendering/renderer/rendering_method");
+	if (!p_features.has("shader_baker") || target_renderer == "gl_compatibility") {
+		return false; // The Compatibility renderer has no shaders to bake.
+	}
+
+	// An export without its shaders runs, only with a much slower first launch: say so, or nobody notices.
+	const String category = TTR("Shader Baker");
 	if (!_is_active(p_features)) {
+		p_platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, category, vformat(TTR("No shaders were baked: this editor runs without a renderer that can (--headless, or Compatibility). Every device compiles them at its first launch instead. Export with \"--rendering-method %s\" and without --headless; a machine without a screen or a GPU can use a virtual display and a software Vulkan driver."), target_renderer));
 		return false;
 	}
 
 	if (!_initialize_container_format(p_platform, get_export_preset())) {
+		p_platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, category, vformat(TTR("No shaders were baked: this editor can't make them for the target's rendering driver (\"%s\"). Every device compiles them at its first launch instead."), shader_container_driver));
 		return false;
+	}
+
+	if (OS::get_singleton()->get_current_rendering_method() != target_renderer) {
+		p_platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, category, vformat(TTR("Most shaders were baked for the wrong renderer: this editor runs \"%s\", the target \"%s\". Every device compiles its own at its first launch instead. Switch the editor's renderer for the export, or export with \"--rendering-method %s\"."), OS::get_singleton()->get_current_rendering_method(), target_renderer, target_renderer));
 	}
 
 	if (Engine::get_singleton()->is_generate_spirv_debug_info_enabled()) {
@@ -118,6 +135,18 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	to_hash.append(GODOT_VERSION_HASH);
 	to_hash.append("[Renderer]");
 	to_hash.append(shader_cache_renderer_name);
+
+	// The editor's shaders follow the settings of the PC it runs on; the exported ones the target's. A phone has its own
+	// value for the layers of the sky's reflections alone, which every scene shader is compiled for.
+	HashMap<String, Variant> target_settings;
+	for (const String &setting : ShaderRD::get_define_settings()) {
+		const Variant value = get_export_preset()->get_project_setting(setting);
+		target_settings.insert(setting, value);
+		to_hash.append("[" + setting + "]");
+		to_hash.append(value.stringify());
+	}
+	ShaderRD::set_export_settings(target_settings);
+
 	customization_configuration_hash = to_hash.as_string().hash64();
 
 	BitField<RenderingShaderLibrary::FeatureBits> renderer_features = {};
@@ -129,7 +158,7 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	}
 #endif // XR_DISABLED
 
-	int vrs_mode = GLOBAL_GET("rendering/vrs/mode");
+	int vrs_mode = get_export_preset()->get_project_setting("rendering/vrs/mode"); // The target's, not the editor's.
 	if (vrs_mode != 0) {
 		renderer_features.set_flag(RenderingShaderLibrary::FEATURE_VRS_BIT);
 	}
@@ -139,6 +168,26 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	renderer_features.set_flag(RenderingShaderLibrary::FEATURE_FP32_BIT);
 
 	RendererSceneRenderRD::get_singleton()->enable_features(renderer_features);
+
+	// Shaders code writes at run time, from the project's list (--record-shaders). Made before the loops below, so what
+	// a material's shader compiles besides its own (an instance_state() pass, a sky's compute pass) is baked with it.
+	LocalVector<RID> listed_shaders;
+	for (const String &code : ShaderProjectList::load()) {
+		listed_shaders.push_back(RS::get_singleton()->shader_create_from_code(code));
+	}
+	RS::get_singleton()->sync();
+	for (RID rid : listed_shaders) {
+		const RendererRD::MaterialStorage::ShaderData *shader_data = RendererRD::MaterialStorage::get_singleton()->shader_get_data(rid);
+		if (shader_data != nullptr) {
+			Pair<ShaderRD *, RID> shader_version_pair = shader_data->get_native_shader_and_version();
+			// A shader that no longer compiles is left out.
+			if (shader_version_pair.first != nullptr && shader_version_pair.second.is_valid()) {
+				_customize_shader_version(shader_version_pair.first, shader_version_pair.second);
+			}
+		}
+	}
+
+	ComputeKitRD::make_all_shaders(); // the passes no node has asked for yet
 
 	// Included all shaders created by renderers and effects.
 	ShaderRD::shaders_embedded_set_lock();
@@ -164,6 +213,10 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	}
 
 	material_storage->shader_embedded_set_unlock();
+
+	for (RID rid : listed_shaders) {
+		RS::get_singleton()->free_rid(rid); // The baking tasks hold copies of the source.
+	}
 
 	return true;
 }
@@ -241,13 +294,14 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 	if (!tasks_cancelled) {
 		String file_cache_path = shader_cache_export_path.path_join("file_cache");
 		Ref<FileAccess> cache_list_access = FileAccess::open(file_cache_path, FileAccess::READ_WRITE);
+		const bool has_list = cache_list_access.is_valid(); // A new list is opened for writing only, and can't be read.
 		if (cache_list_access.is_null()) {
 			cache_list_access = FileAccess::open(file_cache_path, FileAccess::WRITE);
 		}
 
 		if (cache_list_access.is_valid()) {
 			String cache_list_line;
-			while (cache_list_line = cache_list_access->get_line(), !cache_list_line.is_empty()) {
+			while (has_list && (cache_list_line = cache_list_access->get_line(), !cache_list_line.is_empty())) {
 				// Only add if it wasn't already added.
 				if (!shader_paths_processed.has(cache_list_line)) {
 					PackedByteArray cache_file_bytes = FileAccess::get_file_as_bytes(shader_cache_export_path.path_join(cache_list_line));
@@ -382,7 +436,7 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 			continue;
 		}
 
-		String cache_path = p_shader->version_get_cache_file_relative_path(p_version, i, shader_container_driver);
+		String cache_path = p_shader->version_get_cache_file_relative_path(p_version, i, shader_container_driver, true);
 		if (shader_paths_processed.has(cache_path)) {
 			continue;
 		}
@@ -408,8 +462,9 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 		WorkItem work_item;
 		work_item.cache_path = group_items[group].cache_path;
 		work_item.shader_name = p_shader->get_name();
-		work_item.stage_sources = p_shader->version_build_variant_stage_sources(p_version, i);
+		work_item.stage_sources = p_shader->version_build_variant_stage_sources(p_version, i, true);
 		work_item.dynamic_buffers = p_shader->get_dynamic_buffers();
+		work_item.raster_set_layouts = p_shader->has_raster_set_layouts();
 		work_item.variant = i;
 
 		WorkerThreadPool::TaskID task_id = WorkerThreadPool::get_singleton()->add_template_task(this, &ShaderBakerExportPlugin::_process_work_item, work_item);
@@ -425,7 +480,7 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 void ShaderBakerExportPlugin::_process_work_item(WorkItem p_work_item) {
 	if (!tasks_cancelled) {
 		// Only process the item if the tasks haven't been cancelled by the user yet.
-		Vector<RD::ShaderStageSPIRVData> spirv_data = ShaderRD::compile_stages(p_work_item.stage_sources, p_work_item.dynamic_buffers);
+		Vector<RD::ShaderStageSPIRVData> spirv_data = ShaderRD::compile_stages(p_work_item.stage_sources, p_work_item.dynamic_buffers, p_work_item.raster_set_layouts);
 		if (unlikely(spirv_data.is_empty())) {
 			ERR_PRINT("Unable to retrieve SPIR-V data for shader.");
 		} else {

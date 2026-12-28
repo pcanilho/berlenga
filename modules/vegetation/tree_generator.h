@@ -26,8 +26,11 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/span.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
+
+struct TreeLod; // A level of a tree's ladder (tree_generator.cpp).
 
 // Trees and woody shrubs grown by a self-organizing growth model (docs/ideas/trees.md):
 // Palubicki et al., "Self-organizing Tree Models for Image Synthesis", SIGGRAPH 2009 (buds
@@ -326,6 +329,7 @@ private:
 			ROLE_ALL,
 			ROLE_RELIEF,
 			ROLE_PLAIN,
+			ROLE_SPRAYED, // A thin shoot inside its own needle sprays, whose image shows the twig too.
 		};
 		LocalVector<uint8_t> part_role;
 		uint8_t role = ROLE_ALL;
@@ -461,10 +465,15 @@ private:
 	bool _stem_wood(const RigBone &p_bone) const;
 	PackedFloat32Array _rig_data() const;
 	Dictionary _bark_lods(const Builder &p_bark) const;
+	static void _small_levels(const Builder &p_b, int p_end, Dictionary &r_lods);
+	Dictionary _shoot_levels(Builder &r_shoot, const LocalVector<Vector4> &p_leaves, const Span<TreeLod> &p_lods, bool p_gorse) const;
 	static void _piece_levels(const Builder &p_parts, bool p_camera, Dictionary &r_lods);
 	static void _leaf_shadow_levels(Builder &r_leaves, PackedInt32Array &r_outline, PackedInt32Array &r_diamond);
 	Dictionary _leaf_lods(Builder &r_leaves, bool p_twins = true) const;
 	static void _reduce_blades(const Builder &p_src, const Vector4i &p_part, int p_shape, bool p_own, Builder &r_out);
+	static void _reduce_solids(const Builder &p_src, const Vector4i &p_part, Builder &r_out, const LocalVector<float> *p_widths = nullptr, LocalVector<Vector4i> *r_pieces = nullptr);
+	static LocalVector<float> _solid_widths(const Builder &p_src, const Vector4i &p_part);
+	static float _solid_levels(Builder &r_part, const LocalVector<float> &p_errors, bool p_far, Dictionary &r_lods);
 	static float _blade_distance(const Builder &p_a, const Vector4i &p_pa, const Builder &p_b, const Vector4i &p_pb);
 	float _brush_coverage(const Builder &p_leaves, const LocalVector<Vector4i> &p_parts, float p_grow) const;
 	void _promote_lod1(Builder &r_b, Dictionary &r_lods) const;
@@ -494,16 +503,22 @@ private:
 		float r = 0.0f;
 		int leaves = 0;
 		float keep = 1.0f; // The node's leaf keep: the shoot is kept with this chance (its leaves are not thinned).
+		bool bare = false; // Gorse: the spines round a shoot the bark already draws, no twig of their own.
 	};
 	LocalVector<ShootSite> shoot_sites;
 	bool shoots_on = false; // This build places its leafy twigs as shoots.
+	bool flowers_instanced = false; // And gorse's flowers and pods as parts.
+	bool gorse_far = false; // A gorse's far mesh (its near mesh split off): half of its parts' records.
 	LocalVector<Vector4> shoot_occluders; // Leaf area of the placed shoots (centre, area) for the crown occlusion.
+	Array flower_parts; // The same for gorse's flowers and pods (_grow_crown_parts()).
 	Array shoot_parts; // [prototype mesh, MultiMesh] pairs of this build; the MultiMeshes become the mesh's parts.
 	static constexpr int SHOOT_PITCHES = 3;
 	static constexpr int SHOOT_COUNTS = 3; // Leaf count classes: two or fewer, three to five, six and more.
 	static constexpr int SHOOT_LENGTHS = 2;
 	static constexpr int SHOOT_MIN_NODES = 1000; // Leafy shoots below which a tree grows its own (saplings).
 	Ref<Material> _flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const;
+	bool _leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const;
+	Vector3 _leaf_mean_light(const Ref<StandardMaterial3D> &p_base) const;
 	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base, bool p_parts = false);
 	Ref<Texture2D> lichen_texture;
 	Ref<Texture2D> _lichen_texture();
@@ -1150,6 +1165,7 @@ private:
 
 	float _nurse_scrub_height() const;
 	void _grow_year(int p_year);
+	float _gorse_spine_area() const;
 	void _shed(int p_year);
 	void _compute_radii();
 	void _fit_trunk_allometry(); // Stem to measured height-diameter data and uniform-stress form (trees.md 8i).
@@ -1239,9 +1255,12 @@ private:
 	BarkSet moss_set;
 	// The bark and moss sets depend on the bark kind alone: built once in the process and shared by
 	// every generator (each new generator rebuilt them, about half a second a kind).
-	static BarkSet shared_bark_sets[BARK_MAX + 1]; // BARK_MAX: the moss set.
+	static constexpr int SHARED_MOSS = BARK_MAX; // The slots after the barks'.
+	static constexpr int SHARED_LICHEN = BARK_MAX + 1; // One texture, as its albedo.
+	static constexpr int SHARED_SLOTS = BARK_MAX + 2;
+	static BarkSet shared_bark_sets[SHARED_SLOTS];
 	static Mutex shared_bark_mutex;
-	static Ref<Texture2D> loaded_bark_textures[(BARK_MAX + 1) * 3]; // Copies from loaded sets, by _tree_bark_texture.
+	static Ref<Texture2D> loaded_bark_textures[SHARED_SLOTS * 3]; // Copies from loaded sets, by _tree_bark_texture.
 	static bool _shared_bark_get(int p_slot, BarkSet &r_set);
 	static void _shared_bark_put(int p_slot, BarkSet &r_set);
 	const BarkSet &_moss_set();

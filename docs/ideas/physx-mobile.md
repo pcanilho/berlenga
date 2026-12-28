@@ -77,20 +77,33 @@ the Mobile renderer on Linux x86_64 with a software GPU. None has run on a phone
 | Destruction (Blast fracture and break) | processor | always there | `phone_physics` |
 | `PhysXCloth3D` | XPBD solver on worker threads | always there | `phone_cloth`, `phone_physx` |
 | `SoftBody3D` | XPBD solver on the processor | always there | `phone_cloth` |
-| `PhysXSkinnedCloth3D` (garments) | compute, 18 storage buffers | follows its bones, with a warning | `phone_cloth` |
-| `PhysXHair3D` (strands) | compute, 22 storage buffers | not drawn, with a warning | `phone_cloth` |
-| `PhysXParticleFluid3D`, `PhysXGranular3D` | MLS-MPM in compute, 14 storage buffers | nothing simulated, with a warning | `phone_fluid` |
+| `PhysXSkinnedCloth3D` (garments) | compute, 3 storage buffers | always there with Vulkan or Metal | `phone_cloth` |
+| `PhysXHair3D` (strands) | compute, 15 storage buffers | not drawn, with a warning | `phone_cloth` |
+| `PhysXParticleFluid3D`, `PhysXGranular3D` | MLS-MPM in compute, 12 storage buffers | nothing simulated, with a warning | `phone_fluid` |
 | Screen-space liquid look | compute, 32-bit image atomics | drawn as an isosurface, with a warning | `phone_fluid` |
 | `PhysXWaterSurface3D`, `PhysXBuoyancy3D` | compute + processor | flat water | `phone_water` |
 | Lens dirt, flare, light shafts | same picture as Forward+ | highlights over 2.0 clip in Mobile's colour buffer; HDR 2D lifts that | `phone_lens` |
 | Flow smoke and fire | compute, see "Flow on phones" | inert, with a warning | see "Flow on phones" |
 | PXTGI, GPU rigid bodies | no | warns | |
-| 32-bit Android | no PhysX at all: PhysX 5 has no 32-bit build | the engine falls back to its default physics and warns | `UNSUPPORTED` |
+| 32-bit Android | no PhysX at all: PhysX 5 has no 32-bit build | the engine falls back to its default physics and warns, and so does the export | `UNSUPPORTED` |
 
 Storage buffers a shader stage: Vulkan promises 4, the Android Vulkan Profile 2025 asks for 35, and it covers 80% of
 devices ([Android Vulkan Profiles](https://developer.android.com/ndk/guides/graphics/android-vulkan-profile)). Before
 23 Dec a device with too few failed inside the driver with no word on which feature was off.
 `godot_physx_missing_for_compute()` now counts what the shader declares against the device's limits first.
+
+Garments took 18 until 24 Dec and now take 3: what only the processor writes, the particles' arrays, and the hash of the
+self collision, each array a range of one buffer ([Khronos's Vulkan sample on descriptor and buffer management](https://docs.vulkan.org/samples/latest/samples/performance/descriptor_management/README.html)
+advises few large buffers too). The three are uint or vec4 arrays read through one function an array, so integers never pass through a
+float. Positions and normals of three moving skirts with bones, capsules, a box and self collision are the same bit for
+bit over 200 frames on lavapipe, and a frame costs the same there.
+
+Hair had grown to 24, exactly what many Adreno phones allow, so one more would have switched it off there. The seven
+arrays of the groom as built are now one buffer and the four of the skinning binding another: 15. What the shader writes
+keeps its own buffers. The strands are the same bit for bit in four scenes on lavapipe.
+
+Fluids and sand declared 15 with foam or a drawn surface (this table said 14). The sparse grid's block count, block keys
+and hash are now ranges of one buffer: 12, and 9 for the passes that only move particles.
 
 A script that reads a cloth or sets a property of it every tick from `_physics_process` waits for its solver there, so
 that cloth gains nothing from the worker thread.
@@ -122,7 +135,15 @@ The first two are unchanged code: their difference is the machine's noise.
   Cloth and NvCloth's scheduler split work the same way. The motion is the same bit for bit (240 ticks of three cloths
   with wind, colliders and tearing).
 - A cloth with nothing near it skips the two scene queries a point: one box query round the whole cloth decides.
-- Left on the main thread: about 0.4 ms a curtain to rebuild its drawn mesh.
+- One that does touch something (24 Dec) asks the same of each run of 16 points and queries only the runs with a collider
+  near their path, the usual middle phase between a whole object's box and its single points (Ericson, *Real-Time
+  Collision Detection*, chapters 6 and 7). Curtain on a post, flag dragging on the ground, sheet on a box and a tape down
+  to the ground, mean a cloth on a cloud core: 0.54 to 0.30 ms with PhysX, 0.48 to 0.24 ms with Godot Physics. Every
+  position is the same bit for bit over 1,500 steps, on both. Where fewer than a quarter of the points were clear, as in
+  a cloth that lies flat, the runs rest for 15 steps, so it costs what it did. Runs of 8 and 32 gained about the same.
+  Test: `docs/bench/cloth_touch`.
+- Its drawn mesh is written once a picture, after the last physics step before it (24 Dec), not after every step: at two
+  steps a frame a cloth of 1,000 points spends 0.07 ms a step on it instead of 0.11. Motion and picture are the same.
 - The caustics map of `PhysXWaterSurface3D` was 2048 pixels wide on phones too, 32 MB written a frame.
   `physics/physx_3d/water/caustics_map_size` is 512 there now, with a grid to match. Desktop keeps 2048.
 - The liquid grid's block pool stays under 128 MB a buffer on phones, the storage buffer range Vulkan promises.
@@ -143,12 +164,12 @@ instead of loading the libraries. Flow's shaders are SPIR-V headers made by Flow
 the iOS build takes them from Linux (`--flow-generated`; in CI the `phone-sdk` job hands them over). Android
 template with Flow: 262 `NvFlow` strings in `libgodot_android.so`.
 
-What Flow's shaders need, read from their SPIR-V (all 97):
+What Flow's shaders need, read from their SPIR-V (all 97, with the patches applied):
 
 | Need | Shaders | Phones |
 | --- | --- | --- |
 | Storage images without a declared format (`StorageImageReadWithoutFormat` / `WriteWithoutFormat`) | 62 | Vulkan feature `shaderStorageImageReadWithoutFormat`; reported by recent Adreno and Mali drivers (e.g. Mali-G720 in a public readiness report, [peanuts-native #20](https://github.com/igawa6/peanuts-native/issues/20)), not by every older driver. Metal: read-write texture tier 2 (A13 and later) |
-| Workgroups of 1024 threads | `RadixSortPadCS`, `EmitterNanoVdbCS` | Adreno and Apple: 1024. Some Mali GPUs cap at 512 (Mali-G310) |
+| Workgroups of 512 threads | 7: `RadixSortPadCS`, three texture clears, two NanoVDB exports, `ShadowNullCS` | Adreno and Apple: 1024. Arm's Mali: 512 on the ones seen (Mali-G310, and a Galaxy A35's Mali-G68). `RadixSortPadCS` was the only one of 1024 and kept Flow off there; patch 0018 runs it as two groups of 512 |
 | 11 storage buffers in one shader | `EmitterPointScan1CS`, `EmitterPointScan2CS` | Vulkan promises 4; most phones allow 24 or more |
 | 16-bit floats and ints (`Float16`, `Int16`) | `EmitterTextureCS`, `CopyFP32toFP16CS`, `EmitterNanoVdbCS` | Common on current phones |
 | int64, subgroup operations | none | |
@@ -160,7 +181,7 @@ On a GPU without them one warning names what is missing and the smoke is drawn a
 ([flow-stand-in-smoke.md](flow-stand-in-smoke.md)).
 
 Not done: per-format shader variants (would let GPUs without typeless storage reads run Flow; Flow picks image
-formats at run time, so each shader would need several), splitting the two 1024-thread shaders for 512-thread GPUs,
+formats at run time, so each shader would need several),
 and a run on a real phone.
 
 ### Phone sizes (23 Dec)

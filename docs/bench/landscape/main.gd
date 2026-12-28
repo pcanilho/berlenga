@@ -14,6 +14,8 @@ extends Node3D
 #   --shots=FILE      several shots of one built world in one launch: each line of FILE holds one shot's --cam, --look,
 #                     --time, --raster, --frames, --out, --set=<setting>:<value>... (SHOT_KEYS, see _load_shots); the
 #                     world args stay on the command line
+#   --hide-water      on a shot's line: the sea, lakes and rivers not drawn
+#   --far-trees=0     on a shot's line too: no impostor trees past the streamed ones
 #   --frame-times     log each capture frame's milliseconds
 #   --prim-report     with --out: every mesh and MultiMesh ranked by the triangles it draws at its LOD (perf hunts)
 #   --spp=N           path tracing samples (default 16)
@@ -31,6 +33,10 @@ extends Node3D
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
 #                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg[=N] adds DLSS frame generation
 #                     at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --time-walk=S     with --realtime: the camera walks S m/s through the timed frames, level and at its own height over the
+#                     ground, then goes back for the still. What streams and follows it is timed too, which a camera
+#                     standing still never shows. REALTIME_WALK: metres, the longest frame, frames over twice the median;
+#                     BERLENGA_FRAME_CPU_LONG_MS=N names what each frame over N ms did
 #   --falls-ab=KIND[,N]  with --realtime: in the timed frames, the waterfalls' KIND (column: the broken columns'
 #                     streaks; sheet: the contact sheets' mesh; effects: spray, puffs, mist and veil; all: the whole
 #                     PhysXWaterfalls3D) shown and hidden in turn every N frames (16), the first 3 after each switch
@@ -53,6 +59,10 @@ extends Node3D
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
 #   --walk=M  with --realtime: the camera goes M m a frame straight ahead over the ground through the timed frames
 #             (0.1: 4 m/s at 40 fps), so tiles stream in and are dropped; the picture is taken back at the start
+#   --go      with --realtime: the weather runs through the timed frames, as in play (clouds drift, wetness and wind maps
+#             change). Without it they are timed with the weather held for the still; wind, water and physics run in both
+#   --seeds-aloft=N  with --realtime: the timed frames start with N drifting seeds round the camera, always the same ones,
+#             and no plant looses more (a view gathers seeds the longer it stands, up to 1,500, and they cost physics)
 #   --stand  the camera is a walking player's view: stop with an error when nobody could stand there
 #   --pt-debug=N  one of the path tracer's debug views (Environment.PathtracingDebugMode)
 #   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
@@ -125,6 +135,7 @@ extends Node3D
 #   --map=path.png        save a top-down map of the generated land (hillshade, water, rivers, falls) and quit
 #                         (--map-clean: without the red fall markers, for docs pairs)
 #   --mesh=landscape|grid ground: Landscape3D, 1 m with LODs (default), or the 4 m grid mesh; --lod-error=px (2)
+#   --ground-lods=1,2,4 the ground's triangles at each geometry quality scale (High, Medium, Low), logged, then quits
 #   --forest-radius=M     the forest streams round the camera to M m (150 with generated trees); --far-trees=0 without
 #                         the impostor trees past it (VegetationField3D.far_trees), --far-trees-range=M (4000)
 #   --trees=cones|generated|none  forest: stand-in cones (default), TreeGenerator's rigged woodland with wind, or not drawn
@@ -1228,6 +1239,11 @@ func _ready() -> void:
 				var k := nd.get_class()
 				cnt[k] = cnt.get(k, 0) + 1
 		_log("drawables %s" % str(cnt))
+	if args.has("particle-report"):
+		# --particle-report=x,y,z[;x,y,z]: from each point, what the particle systems within the far plane cost rays,
+		# which reach them wherever they stand: drops, triangles, distance and a drop's size in pixels of a 1440 line
+		# picture. After --particle-report-frames (300). Needs no picture (--headless).
+		await _particle_report(String(args["particle-report"]), int(args.get("particle-report-frames", "300")))
 	if args.has("snow-road") and snow != null:
 		await _snow_road_pick()
 	if args.has("buggy"):
@@ -1339,6 +1355,7 @@ func _ready() -> void:
 		# A still picture: the weather (cloud drift) holds while the frames settle. Here a frame takes
 		# seconds, so the clouds would move a long way between a pixel's samples (each pixel of the sky's
 		# 4x4 blocks is drawn every 16th frame) and the resolve would average them into a blur.
+		_weather_scale = weather.time_scale
 		weather.time_scale = 0.0
 	if args.has("global-param"):
 		# --global-param=name:value[;...]: global shader uniforms set just before the capture frames (diagnostics).
@@ -1500,6 +1517,10 @@ func _ready() -> void:
 			nb += 1
 		if nb > 0:
 			_log("near tree meshes: waited %d frames" % nb)
+	if landscape and args.has("ground-lods"):
+		await _ground_lods(String(args["ground-lods"]))
+		get_tree().quit()
+		return
 	await RenderingServer.frame_post_draw
 	var out: String = args.get("out", "")
 	if args.has("clip") and out != "":
@@ -1828,46 +1849,48 @@ func _ready() -> void:
 				stack.append(ch)
 			if n is VisualInstance3D and n.is_visible_in_tree():
 				var bb: AABB = n.global_transform * n.get_aabb()
-				var rock_mm: bool = n is MultiMeshInstance3D and n.has_meta("rock_library")
-				if bb.size.x < 3000.0 and not rock_mm and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
+				if bb.size.x < 3000.0 and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
 					_log("  %s (%s) box %s" % [n.get_path(), n.get_class(), bb])
-				elif args.has("probe-ray") and (bb.size.x < 3000.0 or rock_mm) and bb.intersects_segment(o, hit + dv * 4.0):
+				elif args.has("probe-ray") and bb.size.x < 3000.0 and bb.intersects_segment(o, hit + dv * 4.0):
 					# --probe-ray: also what stands in front of the ground along the ray (a mesh above the ground).
 					var what := ""
 					if n is MeshInstance3D and n.mesh:
 						what = "mesh %s %s" % [n.mesh.resource_name, n.mesh.resource_path]
 					elif n is MultiMeshInstance3D and n.multimesh and n.multimesh.mesh:
-						var mm: MultiMesh = n.multimesh
-						var lb := mm.mesh.get_aabb()
-						for k in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
-							var ib: AABB = n.global_transform * mm.get_instance_transform(k) * lb
-							if ib.intersects_segment(o, hit + dv * 4.0):
-								what += " [instance %d box %s%s]" % [k, ib, (" custom %s" % mm.get_instance_custom_data(k)) if mm.use_custom_data else ""]
+						what = _probe_multimesh(n.multimesh, n.global_transform, o, hit + dv * 4.0)
 						if what == "":
 							continue
-						what = "mesh %s %s%s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, (" rock " + str(n.get_meta("rock_library"))) if n.has_meta("rock_library") else "", what]
-						if rock_mm:
-							# The stone's material and mesh: what its shading reads (scans, lichen, age, varnish).
-							var rm: Material = n.material_override
-							if rm is ShaderMaterial:
-								var ps := ""
-								for p in ["stone_scan", "cliff_match", "lichen_cover", "surface_age", "varnish", "varnish_wall", "moss_cover", "small_linear", "ground_blend", "ground_blend_height", "base_color", "rind_color", "speck_share"]:
-									ps += " %s=%s" % [p, str(rm.get_shader_parameter(p))]
-								_log("    rock material%s" % ps)
-							var arr: Array = mm.mesh.surface_get_arrays(0)
-							var cols = arr[Mesh.ARRAY_COLOR]
-							var cs := "no colours"
-							if cols is PackedColorArray and cols.size() > 0:
-								var lo := Color(1, 1, 1, 1)
-								var hi := Color(0, 0, 0, 0)
-								var sum := Color(0, 0, 0, 0)
-								for c in cols:
-									lo = Color(minf(lo.r, c.r), minf(lo.g, c.g), minf(lo.b, c.b), minf(lo.a, c.a))
-									hi = Color(maxf(hi.r, c.r), maxf(hi.g, c.g), maxf(hi.b, c.b), maxf(hi.a, c.a))
-									sum += c
-								cs = "colours %d min %s max %s mean %s" % [cols.size(), lo, hi, sum / cols.size()]
-							_log("    rock mesh: %d vertices, uv %s, uv2 %s, %s" % [arr[Mesh.ARRAY_VERTEX].size(), arr[Mesh.ARRAY_TEX_UV] != null, arr[Mesh.ARRAY_TEX_UV2] != null, cs])
 					_log("  on the ray: %s (%s) box %s %s" % [n.get_path(), n.get_class(), bb, what.left(600)])
+		if args.has("probe-ray") and rocks != null:
+			# The rock field's groups are no nodes: also the stone's material and mesh, what its shading reads (scans,
+			# lichen, age, varnish).
+			for g in rocks.get_drawn_groups():
+				var mm: MultiMesh = g["multimesh"]
+				if not mm.get_aabb().intersects_segment(o, hit + dv * 4.0):
+					continue
+				var what := _probe_multimesh(mm, Transform3D(), o, hit + dv * 4.0)
+				if what == "":
+					continue
+				var rm: Material = g["material"]
+				if rm is ShaderMaterial:
+					var ps := ""
+					for p in ["stone_scan", "cliff_match", "lichen_cover", "surface_age", "varnish", "varnish_wall", "moss_cover", "small_linear", "ground_blend", "ground_blend_height", "base_color", "rind_color", "speck_share"]:
+						ps += " %s=%s" % [p, str(rm.get_shader_parameter(p))]
+					_log("    rock material%s" % ps)
+				var arr: Array = mm.mesh.surface_get_arrays(0)
+				var cols = arr[Mesh.ARRAY_COLOR]
+				var cs := "no colours"
+				if cols is PackedColorArray and cols.size() > 0:
+					var lo := Color(1, 1, 1, 1)
+					var hi := Color(0, 0, 0, 0)
+					var sum := Color(0, 0, 0, 0)
+					for c in cols:
+						lo = Color(minf(lo.r, c.r), minf(lo.g, c.g), minf(lo.b, c.b), minf(lo.a, c.a))
+						hi = Color(maxf(hi.r, c.r), maxf(hi.g, c.g), maxf(hi.b, c.b), maxf(hi.a, c.a))
+						sum += c
+					cs = "colours %d min %s max %s mean %s" % [cols.size(), lo, hi, sum / cols.size()]
+				_log("    rock mesh: %d vertices, uv %s, uv2 %s, %s" % [arr[Mesh.ARRAY_VERTEX].size(), arr[Mesh.ARRAY_TEX_UV] != null, arr[Mesh.ARRAY_TEX_UV2] != null, cs])
+				_log("  on the ray: rock %s box %s %s" % [g["library"], mm.get_aabb(), what.left(600)])
 	if args.has("river-falls"):
 		for r in rivers:
 			var pc: Curve3D = r.curve
@@ -2538,6 +2561,74 @@ func _apply_film_look(env: Environment) -> void:
 		cl.add_child(r)
 		add_child(cl)
 		_log("film: vignette %s" % args["vignette"])
+
+# --ground-lods=1,2,4: the ground's triangles at each geometry quality scale (rendering/mesh_lod/lod_change/quality_scale;
+# RenderingQuality's High, Medium and Low), each once its meshes are in. Needs no picture (--headless).
+func _ground_lods(p_scales: String) -> void:
+	const KEY := "rendering/mesh_lod/lod_change/quality_scale"
+	var before: Variant = ProjectSettings.get_setting(KEY)
+	if DisplayServer.get_name() == "headless": # its window is 64 pixels high: levels as for 1920 x 1080
+		get_tree().root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+		get_tree().root.content_scale_size = Vector2i(1920, 1080)
+	for scale in p_scales.split(",", false):
+		ProjectSettings.set_setting(KEY, float(scale))
+		var builds := -1
+		var still := 0
+		var from := Time.get_ticks_msec()
+		while still < 10 and Time.get_ticks_msec() - from < 300000:
+			await get_tree().process_frame
+			var st: Dictionary = landscape.get_stats()
+			still = still + 1 if int(st["mesh_builds"]) == builds and not st["busy"] else 0
+			builds = int(st["mesh_builds"])
+		var s: Dictionary = landscape.get_stats()
+		_log("GROUND_LODS scale %s, %d pixels high: %.2f px, %d triangles, %d in view, %d draws in all, chunks per level %s, settled %s" % [scale, int(get_viewport().get_visible_rect().size.y), s["lod_error_now"], s["triangles"], s["triangles_in_view"], s["instances"], s["chunks_per_level"], still >= 10])
+	ProjectSettings.set_setting(KEY, before)
+
+
+func _particle_report(p_points: String, p_frames: int) -> void:
+	for i in p_frames:
+		await get_tree().process_frame
+	var systems := get_tree().root.find_children("*", "GPUParticles3D", true, false)
+	var pixels_per_radian := 1440.0 / (2.0 * tan(deg_to_rad(cam.fov) * 0.5))
+	for point in p_points.split(";", false):
+		var c := point.split_floats(",")
+		var eye := Vector3(c[0], c[1] if c[1] > 0.0 else height_at(c[0], c[2]) - c[1], c[2])
+		var rows := []
+		var ended := 0
+		for p: GPUParticles3D in systems:
+			if not p.is_visible_in_tree() or not p.emitting:
+				continue
+			var middle := (p.global_transform * p.visibility_aabb).get_center()
+			if p.visibility_range_end > 0.0 and eye.distance_to(middle) > p.visibility_range_end + p.visibility_range_end_margin:
+				ended += 1
+				continue
+			var triangles := 0
+			var drop := 0.0
+			for d in p.draw_passes:
+				var mesh := p.get_draw_pass_mesh(d)
+				if mesh != null:
+					triangles += mesh.get_faces().size() / 3
+					drop = maxf(drop, mesh.get_aabb().get_longest_axis_size())
+			var process := p.process_material
+			if process is ParticleProcessMaterial:
+				drop *= process.scale_max
+			elif process is ShaderMaterial and process.get_shader_parameter("size_max") != null:
+				drop *= float(process.get_shader_parameter("size_max"))
+			var box := p.global_transform * p.visibility_aabb
+			var distance := maxf(eye.distance_to(eye.clamp(box.position, box.end)), 0.05)
+			var drops := mini(p.active_amount, p.amount) if p.active_amount > 0 else p.amount # The rest sleep.
+			rows.append([distance, String(p.name), drops, drops * triangles, drop, drop / distance * pixels_per_radian])
+		rows.sort_custom(func(a, b): return a[0] < b[0])
+		var total := 0
+		var small := [0, 0]
+		for r in rows:
+			total += r[3]
+			if r[5] < 1.0:
+				small[0] += 1
+				small[1] += r[3]
+			_log("PARTICLES %.0f m %s: %d drops, %d triangles, a drop up to %.2f m = %.2f px" % r)
+		_log("PARTICLES from %v: %d systems, %d triangles; under a pixel a drop: %d systems, %d triangles; %d more are past their visibility range" % [eye, rows.size(), total, small[0], small[1], ended])
+
 
 func _log(s: String) -> void:
 	print("[landscape] ", s)
@@ -3538,7 +3629,8 @@ func _build_ground() -> void:
 	var t := Time.get_ticks_msec()
 	var use_landscape: bool = args.get("mesh", "landscape") == "landscape"
 	# The ground body: Landscape3D's own 1 m heightfield tiles with the landscape mesh (vertical lips stay vertical
-	# for the rivers' falls), the 4 m HeightMapShape3D with the grid mesh or --collision=heightmap.
+	# for the rivers' falls), the 4 m HeightMapShape3D with the grid mesh or --collision=heightmap. --collision=near: only
+	# round the camera, its heights streamed, as a game leaves it (the memory a game takes).
 	if not use_landscape or args.get("collision", "landscape") == "heightmap":
 		_build_heightmap_body()
 	var gh := Ground.new()
@@ -3614,7 +3706,8 @@ func _build_ground() -> void:
 		landscape.source = landscape.get_path_to(gen)
 		var own_body := ground_body == null
 		landscape.collision_enabled = own_body
-		if own_body:
+		var whole: bool = own_body and args.get("collision", "landscape") != "near"
+		if whole:
 			# Every chunk gets its body: the checks probe the whole world (peak, beach, banks), not only round the
 			# camera. 4096 tiles of 64 m at 1 m, about 0.2 s.
 			var centre := Node3D.new()
@@ -3625,7 +3718,7 @@ func _build_ground() -> void:
 			landscape.collision_target = landscape.get_path_to(centre)
 			landscape.collision_radius = wr.size.length() * 0.5 + 64.0
 		landscape.rebuild()
-		if own_body:
+		if whole:
 			landscape.load_all_heights()
 			landscape.update_collision()
 		var st: Dictionary = landscape.get_stats()
@@ -11064,6 +11157,9 @@ func _prim_report() -> void:
 	var rows := []
 	var per := {}
 	var lod_cache := {}
+	# [mesh, instances, box, LOD scale, range begin, its margin, range end, its margin, path, lod_bias]: what is drawn by
+	# nodes, then the rock field's groups, which have none.
+	var drawn := []
 	var stack: Array = [get_tree().root]
 	while stack.size() > 0:
 		var n: Node = stack.pop_back()
@@ -11081,14 +11177,25 @@ func _prim_report() -> void:
 		if mesh == null or cnt <= 0 or not (n as GeometryInstance3D).is_visible_in_tree():
 			continue
 		var gi := n as GeometryInstance3D
-		var ab := gi.global_transform * gi.get_aabb()
+		var lod_scale: float = gi.global_transform.basis.get_scale().abs().x * gi.lod_bias * (gi.lod_record_scale if gi is MultiMeshInstance3D else 1.0)
+		drawn.append([mesh, cnt, gi.global_transform * gi.get_aabb(), lod_scale, gi.visibility_range_begin, gi.visibility_range_begin_margin, gi.visibility_range_end, gi.visibility_range_end_margin, str(n.get_path()).trim_prefix("/root/Main/"), gi.lod_bias])
+	if rocks != null and rocks.is_visible_in_tree():
+		var rocks_path := str(rocks.get_path()).trim_prefix("/root/Main/")
+		for g: Dictionary in rocks.get_drawn_groups():
+			var mm: MultiMesh = g["multimesh"]
+			if mm.mesh != null:
+				drawn.append([mm.mesh, mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count, mm.get_aabb(), g["lod_record_scale"], 0.0, 0.0, g["visibility_range_end"], g["visibility_range_end_margin"], rocks_path + "/" + g["library"], 1.0])
+	for item: Array in drawn:
+		var mesh: Mesh = item[0]
+		var cnt: int = item[1]
+		var ab: AABB = item[2]
 		var d := Vector3.ZERO.max(ab.position - cp).max(cp - ab.end).length()
 		var dc := (cp - ab.get_center()).length() # the renderer's visibility range distance: to the box's centre
-		if gi.visibility_range_end > 0.0 and dc > gi.visibility_range_end + gi.visibility_range_end_margin:
+		if item[6] > 0.0 and dc > item[6] + item[7]:
 			continue
-		if gi.visibility_range_begin > 0.0 and dc < gi.visibility_range_begin - gi.visibility_range_begin_margin:
+		if item[4] > 0.0 and dc < item[4] - item[5]:
 			continue
-		var scale: float = gi.global_transform.basis.get_scale().abs().x * gi.lod_bias * (gi.lod_record_scale if gi is MultiMeshInstance3D else 1.0)
+		var scale: float = item[3]
 		var tris := 0
 		var lods := ""
 		for si in mesh.get_surface_count():
@@ -11111,10 +11218,10 @@ func _prim_report() -> void:
 				li = k + 1
 			tris += t
 			lods += "%d/%d " % [li, (c[1] as Array).size()]
-		var path := str(n.get_path()).trim_prefix("/root/Main/")
+		var path: String = item[8]
 		var sys := path.get_slice("/", 0)
 		per[sys] = int(per.get(sys, 0)) + tris * cnt
-		rows.append([tris * cnt, cnt, tris, d, lods, path.left(90), gi.lod_bias])
+		rows.append([tris * cnt, cnt, tris, d, lods, path.left(90), item[9]])
 	rows.sort_custom(func(a, b): return a[0] > b[0])
 	var tot := 0
 	for r in rows:
@@ -11359,6 +11466,19 @@ func _sky_shader_wait() -> void:
 	_log("sky shader ready after %.1f s" % ((Time.get_ticks_msec() - t0) / 1000.0))
 
 
+# Nothing is timed while shaders still compile on workers: ground whose fast shader is not in yet draws with the full one,
+# at about twice the GPU time (24 Dec, a build's first launch). Eight clear frames in a row, since one shader's first use
+# can ask for the next; 300 s at most.
+func _timing_shader_wait() -> void:
+	var flag := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+	var t0 := Time.get_ticks_msec()
+	var clear := 0
+	while clear < 8 and Time.get_ticks_msec() - t0 < 300000:
+		await RenderingServer.frame_post_draw
+		clear = clear + 1 if (int(RenderingServer.get_rendering_not_ready_reasons()) & flag) == 0 else 0
+	print("TIMING_SHADERS %s after %.1f s" % ["ready" if clear >= 8 else "NOT READY", (Time.get_ticks_msec() - t0) / 1000.0])
+
+
 # --shots=FILE: several pictures of one built world in one launch. Each non-empty line of FILE (# starts a comment)
 # holds one shot's arguments, e.g.
 #   --cam=200,-150,700 --look=-300,-20,-1800 --time=15 --taa --raster --frames=48 --out=heroes/hero_aerial.png
@@ -11370,12 +11490,16 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand", "hide-veg", "settle-max", "walk"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "hide-water", "ssao", "far-trees", "settle-max", "walk", "go", "seeds-aloft",
+		"still-shot", "split-plant-shader"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
+# --time-walk=S walks that shot's timed frames at S m/s; --go lets the weather run through them.
+# A walk streams its plants and grass as play does; --still-shot=1 on its line walks with the stills' mode on.
 # DLSS scale and presets are per-frame options, so A/Bs of scale or model share one launch, one world and one settle.
 var _shot_now := {}
+var _weather_scale := 1.0 # the weather's own time_scale, while a still holds it
 var _realtime_scale0 := 0.5
 var _shot_presets_touched := false
 # --set=<setting>:<value> (repeatable) on a shot line: a project setting the renderer reads every frame, set for that
@@ -11497,13 +11621,90 @@ func _hide_vegetation(p_hide: bool) -> void:
 	_veg_hidden = p_hide
 	for f in [cover, veg] + sward:
 		if f != null and not (args.has("keep-turf") and f.name == "Turf"): # --keep-turf: the short turf layer stays (a cropped floor)
-			f.visible = not p_hide and not (f == cover and args.has("hide-cover"))
+			# --trees=none: the stand-in forest stays out when the rest comes back.
+			f.visible = not p_hide and not (f == cover and args.has("hide-cover")) and not (f == veg and args.get("trees", "cones") == "none")
 	_log("cover, forest and grass fields %s" % ("hidden" if p_hide else "shown"))
+
+
+# --split-plant-shader on a later shot (not the first, which the launch draws): the plants' surfaces without textures (stems, petals, fruit) take a
+# copy of the plant shader with one constant more, so a path tracer sorts and shades their hits apart from the leaves',
+# with the same work a hit: what one shared shader saves, two shots in one launch. The next shot without it puts the
+# shader back. The compiled code must differ (a comment is not enough): equal code shares one hit shader. Proof: with
+# BERLENGA_RT_LIBRARY_LOG=1, new RT_LIBRARY lines with new spirv values after PLANT_SHADER_SPLIT on. rt_moving_shaders is
+# no proof: it counts shader objects, also those that share a hit shader.
+var _split_plant_materials := {} # ShaderMaterial -> its own shader
+const SPLIT_PLANT_LINE := "vec3 albedo = base_color * COLOR.rgb;"
+
+
+func _split_plant_shader(p_split: bool) -> void:
+	if p_split != _split_plant_materials.is_empty():
+		return
+	if not p_split:
+		for mat: ShaderMaterial in _split_plant_materials:
+			mat.shader = _split_plant_materials[mat]
+		print("PLANT_SHADER_SPLIT off materials=%d" % _split_plant_materials.size())
+		_split_plant_materials.clear()
+		return
+	var copies := {} # Shader -> its copy
+	var plants := 0
+	var kept_first := 0
+	for f in get_tree().root.find_children("*", "VegetationField3D", true, false):
+		var b: Biome = f.get("biome")
+		if b == null:
+			continue
+		for sp: PlantSpecies in b.species:
+			if sp == null:
+				continue
+			for m in sp.get_meshes() + sp.get_near_meshes():
+				var am := m as ArrayMesh
+				if am == null:
+					continue
+				for i in am.get_surface_count():
+					var mat := am.surface_get_material(i) as ShaderMaterial
+					# Only the shader of PlantGenerator's plants declares `textured`.
+					if mat == null or mat.shader == null or not mat.shader.code.contains("uniform bool textured"):
+						continue
+					plants += 1
+					if mat.get_shader_parameter("textured") == true or _split_plant_materials.has(mat):
+						continue
+					if i == 0:
+						kept_first += 1 # PlantGenerator.is_plant_mesh() knows a plant by its first surface's shader.
+						continue
+					if not copies.has(mat.shader):
+						var c: Shader = mat.shader.duplicate()
+						c.code = mat.shader.code.replace(SPLIT_PLANT_LINE, SPLIT_PLANT_LINE.replace(";", " * 0.99999;"))
+						if c.code == mat.shader.code:
+							push_error("--split-plant-shader: the plants' shader no longer has the line it changes")
+						copies[mat.shader] = c
+					_split_plant_materials[mat] = mat.shader
+					mat.shader = copies[mat.shader]
+	print("PLANT_SHADER_SPLIT on materials=%d shaders=%d plant_surfaces=%d first_surfaces_left=%d" % [_split_plant_materials.size(), copies.size(), plants, kept_first])
+	if _split_plant_materials.is_empty():
+		push_error("--split-plant-shader changed nothing")
+
+
+var _water_hidden := false
+# --hide-water, of one shot: the sea, lakes and rivers not drawn, for what a frame's water costs in all.
+func _hide_water(p_hide: bool) -> void:
+	if p_hide == _water_hidden:
+		return
+	_water_hidden = p_hide
+	for w: Variant in [ocean] + lakes + rivers:
+		if is_instance_valid(w):
+			w.visible = not p_hide
+	_log("sea, lakes and rivers %s" % ("hidden" if p_hide else "shown"))
 
 
 # The shot's camera, light, sky and render mode, then every stream round the new camera.
 func _shot_setup() -> void:
+	_split_plant_shader(args.has("split-plant-shader"))
+	_hide_water(args.has("hide-water"))
 	_hide_vegetation(args.has("hide-veg")) # before the streams settle: fields shown again fill up first
+	var far_on: bool = args.get("far-trees", "1") != "0" # --far-trees=0 of one shot
+	if veg != null and veg.streaming and veg.far_trees != far_on:
+		veg.far_trees = far_on
+		_log("far trees %s" % ("shown" if far_on else "hidden"))
+	env.ssao_enabled = args.has("ssao")
 	if clock != null:
 		var stand_view := args.has("stand-in") or (args.has("meadow-eye") and not args.has("hay"))
 		clock.time_of_day = float(args.get("time", "12.5" if stand_view else "16.5"))
@@ -11549,7 +11750,9 @@ func _shot_setup() -> void:
 	if veg != null and veg.streaming:
 		await _forest_settle()
 	var sw := 0
-	get_viewport().disable_3d = true
+	# Path traced, the view keeps drawing while the plants come in: undrawn, their geometry was all built in the one
+	# frame that followed, over 9 GB of it on the valley's floor, and the device was lost.
+	get_viewport().disable_3d = args.has("raster")
 	# The camera has just jumped, and the cover notices in its own process step: until then it still calls itself idle,
 	# and the shot was drawn with the plants of the last view, or none.
 	for i in 4:
@@ -11631,9 +11834,25 @@ func _shot_capture() -> void:
 			_log("near tree meshes: waited %d frames" % nb)
 	if _shot_now.has("time-frames") and args.has("realtime"):
 		await _time_realtime()
+	elif not env.pathtracing_enabled and ProjectSettings.get_setting("rendering/raytraced_gi/enabled", false):
+		# Ray-traced GI shows the raster ambient light until its shaders and surfaces are built, then fills its history.
+		# The world's clock (wind, clouds) stands still meanwhile: the picture is of the moment one without it shows.
+		Engine.time_scale = 0.0
+		var gi_waited := 0
+		while gi_waited < 400 and not RenderingServer.call("is_pathtracing_ready"):
+			await get_tree().process_frame
+			gi_waited += 1
+		for i in int(ProjectSettings.get_setting("rendering/raytraced_gi/temporal_max_frames", 32)):
+			await get_tree().process_frame
+		RenderingServer.get_perf_feature_counters() # Asks for the GPU's own counts, back a few frames later.
+		for i in 4:
+			await get_tree().process_frame
+		_log("ray traced GI: ready after %d frames" % gi_waited)
+		_log(_perf_features_report({}, 1))
 	await RenderingServer.frame_post_draw
 	var out: String = args["out"]
 	get_viewport().get_texture().get_image().save_png(out)
+	Engine.time_scale = 1.0
 	_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
 
 
@@ -11699,6 +11918,8 @@ func _log_page_cache() -> void:
 func _time_realtime() -> void:
 	var fg_start := _frame_gen_totals()
 	var features_start := RenderingServer.get_perf_feature_counters()
+	var water_start := prints.get_gpu_water_stats() if prints != null else {}
+	var pixels_start := landscape.get_stats() if landscape != null else {}
 	var ms := PackedFloat64Array()
 	# Where the wall time goes (REALTIME_CPU): the main thread's process and physics steps (scripts and nodes), the
 	# render thread's CPU time for this viewport and the frame setup (culling, lists, command recording), and the
@@ -11731,14 +11952,51 @@ func _time_realtime() -> void:
 				if pick and ch is Node3D:
 					ab_nodes.append(ch)
 		_log("FALLS_AB kind=%s nodes=%d block=%d" % [ab_kind, ab_nodes.size(), ab_block])
-	# --walk=M: by the frame, not by the clock, so two builds walk the same ground whatever their speed.
-	var walk := float(args.get("walk", "0"))
+	# One walk, two ways to step. --walk=M: by the frame, so two builds walk the same ground whatever their speed.
+	# --time-walk=S: by the clock, so streaming has the time it has at that speed.
+	var walk_step := float(args.get("walk", "0"))
+	var walk_speed := float(args.get("time-walk", "0"))
+	var walk := walk_step > 0.0 or walk_speed > 0.0
+	# A walk streams as play does. The shots' still mode (settle, freeze) fills every grass tile in the frame that asks for
+	# it and builds the plants' draw blocks with no limit a frame. --still-shot=1 keeps it.
+	var stills: Array[Node] = []
+	if walk and args.get("still-shot", "0") != "1":
+		for n in find_children("*", "Node3D", true, false):
+			if "still_shot" in n and n.still_shot:
+				n.still_shot = false
+				stills.append(n)
+	var walk_cover := get_node_or_null("Cover")
+	var walk_tiles := [0, 0]
+	if walk and walk_cover != null and walk_cover.has_method("get_stream_tile_count"):
+		walk_tiles[0] = walk_cover.get_stream_tile_count()
+	await _timing_shader_wait()
 	var walk_home := cam.position
-	var walk_ahead := Vector3(-cam.global_basis.z.x, 0.0, -cam.global_basis.z.z).normalized()
+	var walk_dir := Vector3(-cam.global_basis.z.x, 0.0, -cam.global_basis.z.z).normalized()
+	var walk_metres := 0.0
+	var weather_held := weather.time_scale if weather != null else 0.0
+	if args.has("go") and weather != null:
+		weather.time_scale = _weather_scale
+		for i in 30: # what the weather refreshes now and then comes into its rhythm
+			await get_tree().process_frame
+	var seed_down := get_node_or_null("SeedDown") if args.has("seeds-aloft") else null
+	var seed_rate := 0.0
+	if seed_down != null:
+		seed_rate = seed_down.release_rate
+		seed_down.release_rate = 0.0
+		seed_down.clear_seeds()
+		var srng := RandomNumberGenerator.new()
+		srng.seed = 1
+		for i in mini(int(args["seeds-aloft"]), seed_down.max_seeds):
+			seed_down.release_at(cam.global_position + Vector3(srng.randf_range(-20, 20), srng.randf_range(0, 8), srng.randf_range(-20, 20)), i % 3, 1)
+		_log("SEEDS_ALOFT start aloft=%d" % seed_down.get_aloft_count())
+	var world_start := _world_step_counts(self)
+	var rain_mm_h := PackedFloat64Array()
+	var rain_drops := 0
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
-		if walk > 0.0:
-			var wp := walk_home + walk_ahead * walk * i
+		if walk and i > 0:
+			walk_metres += walk_step if walk_step > 0.0 else walk_speed * get_process_delta_time()
+			var wp := walk_home + walk_dir * walk_metres
 			cam.position = Vector3(wp.x, walk_home.y + height_at(wp.x, wp.z) - height_at(walk_home.x, walk_home.z), wp.z)
 		var ab_on := true
 		if not ab_nodes.is_empty():
@@ -11755,21 +12013,36 @@ func _time_realtime() -> void:
 		split["render_cpu"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
 		split["setup_cpu"].append(RenderingServer.get_frame_setup_time_cpu())
 		split["gpu"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+		if rainfall != null:
+			rain_mm_h.append(rainfall.get_rainfall_rate())
+			rain_drops += rainfall.get_visible_drops()
 		if not ab_nodes.is_empty() and i % ab_block >= 3:
 			ab_gpu[ab_on].append(split["gpu"][split["gpu"].size() - 1])
 			ab_wall[ab_on].append(ms[ms.size() - 1])
 		if not args.has("time-frames") and _timing_settled(ms, float(args.get("time-ci", "0"))):
 			_log("REALTIME time-ci settled at %d frames (tol %s)" % [ms.size(), args["time-ci"]])
 			break
-	if walk > 0.0:
-		_log("WALK %.3f m a frame, %.1f m in %d frames" % [walk, walk * (ms.size() - 1), ms.size()])
+	if seed_down != null:
+		_log("SEEDS_ALOFT end aloft=%d lying=%d" % [seed_down.get_aloft_count(), seed_down.get_lying_count()])
+		seed_down.release_rate = seed_rate
+	if walk:
 		cam.position = walk_home
+	if args.has("go") and weather != null:
+		weather.time_scale = weather_held
+	_log("REALTIME_CLOCK weather %s" % ("running" if args.has("go") else ("held" if weather_held == 0.0 else "running")))
 	var parts := PackedStringArray()
 	for k in split:
 		var v: PackedFloat64Array = split[k].duplicate()
 		v.sort()
 		parts.append("%s_ms=%.2f %s_p95=%.2f" % [k, v[v.size() / 2], k, v[mini(v.size() - 1, int(v.size() * 0.95))]])
 	_log("REALTIME_CPU " + " ".join(parts))
+	if rainfall != null and weather != null and not rain_mm_h.is_empty():
+		# What rained through the timed frames. A rain rate alone makes no rain: WeatherMap3D lets it fall under the thick
+		# cloud only, and a clear sky's shot was timed for a wet one with no drop in the air.
+		rain_mm_h.sort()
+		var at := cam.global_position
+		_log("REALTIME_RAIN fell=%d of %d mm_h=%.2f min=%.2f drops=%d drips_s=%.0f wetness=%.2f canopy=%.2f" % [rain_mm_h.size() - rain_mm_h.bsearch(0.01), rain_mm_h.size(), rain_mm_h[rain_mm_h.size() / 2], rain_mm_h[0], rain_drops / rain_mm_h.size(),
+				rainfall.get_drip_rate(), weather.get_wetness_at(at), weather.get_canopy_wetness_at(at)])
 	if not ab_nodes.is_empty():
 		for abn in ab_nodes:
 			abn.visible = true
@@ -11791,8 +12064,29 @@ func _time_realtime() -> void:
 	_log_page_cache()
 	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+	if walk:
+		var slow := 0
+		for v in ms:
+			slow += 1 if v > 2.0 * sorted[sorted.size() / 2] else 0
+		if walk_step > 0.0:
+			_log("WALK %.3f m a frame, %.1f m in %d frames" % [walk_step, walk_metres, ms.size()])
+		if walk_cover != null and walk_cover.has_method("get_stream_tile_count"):
+			walk_tiles[1] = walk_cover.get_stream_tile_count()
+		# Plant tiles 0: the walk had no plants yet, and its times say nothing of them.
+		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d plant_tiles=%d-%d still_off=%d" % [walk_speed, walk_metres, sorted[-1], slow, ms.size(), walk_tiles[0], walk_tiles[1], stills.size()])
+		for n in stills:
+			n.still_shot = true
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
+	_log(_ground_pixels_report(pixels_start))
+	if landscape != null:
+		# Since the start: the late ones are built on the way back to an earlier shot's place, before its timed frames.
+		var land: Dictionary = landscape.get_stats()
+		_log("GROUND_MESHES built=%d late=%d (none may be late)" % [land.get("mesh_builds", 0), land.get("mesh_builds_late", 0)])
+	for line in _ground_report(water_start):
+		_log(line)
+	for line in _world_step_report(self, world_start, ms.size()):
+		_log(line)
 	_water_rest_report()
 
 
@@ -11854,13 +12148,102 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "async_groups", "async_beside", "async_early"]
+const PERF_TOTALS := ["rt_slot_resets", "rt_budget_whole", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept",
+		"ground_searches_worker", "ground_searches_kept", "ground_searches_update",
+		"ground_moves", "ground_moves_ahead", "ground_heights_ahead", "ground_heights_on_workers", "obstacle_cells_worker", "obstacle_cells_main", "relief_moves", "relief_moves_spread",
+		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
+		"height_field_draws", "height_field_whole", "height_field_ktris", "shelter_idle",
+		"water_batch_producers", "water_batch_asked",
+		"water_grids_read",
+		"water_sky_bakes",
+		"snow_fall_asleep", "snow_cover_asleep",
+		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "ground_pages_baked_total", "ground_page_bursts_total", "water_light_sent", "water_light_kept",
+		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
+		"downloads_large", "downloads_reused",
+		"grass_current_reads",
+		"grass_shade_grids", "grass_shade_grids_kept", "grass_flood_maps", "grass_flood_maps_dry",
+		"plant_kinds_looked", "plant_kinds_built",
+		"grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
+		"shadow_views_total", "shadow_cascades_total", "shadow_near_layers_total", "shadow_near_layers_kept_total", "shadow_far_layers_total", "shadow_far_layers_kept_total", "shadow_turns_total", "shadow_turns_masked_total", "shadow_kept_movers_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_due", "sky_frames_hidden_skipped", "buffer_reads", "buffer_reads_aside"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()
 	for k in now:
 		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k in PERF_TOTALS else now[k]])
 	return " ".join(parts)
+
+# GROUND_PIXELS: which shader drew the ground over the timed frames, by the pixels' own reports (one in 64): the pages, the full
+# material (none may, with rendering/terrain/virtual_texture/always_pages on), or neither held anything to read.
+func _ground_pixels_report(start: Dictionary) -> String:
+	var now := landscape.get_stats() if landscape != null else {}
+	var n := {}
+	for k: String in ["ground_from_pages", "ground_full_material", "ground_without_page", "ground_coarser_page", "ground_other_face"]:
+		n[k] = int(now.get(k, 0)) - int(start.get(k, 0))
+	var all: int = n["ground_from_pages"] + n["ground_full_material"] + n["ground_without_page"]
+	if all == 0:
+		return "GROUND_PIXELS none reported (path traced, or no terrain virtual texture)"
+	var s := "GROUND_PIXELS reports=%d" % all
+	for k: String in n:
+		s += " %s=%.2f%%" % [k.trim_prefix("ground_"), 100.0 * n[k] / all]
+	var always: bool = ProjectSettings.get_setting_with_override("rendering/terrain/virtual_texture/always_pages")
+	if always and n["ground_full_material"] + n["ground_without_page"] > 0:
+		s += " WRONG: always_pages is on"
+	return s
+
+# GROUND_PATCH: the triangles round the player of those a fine grid everywhere would have, and why square metres stay fine.
+# GROUND_WATER: the puddle steps run over the timed frames of those that could have, and what kept the water running.
+func _ground_report(water_start: Dictionary) -> PackedStringArray:
+	if prints == null:
+		return PackedStringArray(["GROUND_PATCH none (--prints=0)"])
+	var patch := PackedStringArray(["GROUND_PATCH"])
+	var stats := prints.get_patch_stats()
+	for k in stats:
+		patch.append("%s=%d" % [k, stats[k]])
+	var water := PackedStringArray(["GROUND_WATER"])
+	var now := prints.get_gpu_water_stats()
+	for k in now:
+		water.append("%s=%d" % [k, now[k] - water_start.get(k, 0)])
+	return PackedStringArray([" ".join(patch), " ".join(water)])
+
+# WORLD_STEP lines, after the timed frames: what the speed-ups of the leaves' and seeds' steps and of the rivers' place
+# lookups did over those frames. p_start is _world_step_counts() before them.
+#   moves near frames, physics_steps above it: moved once a frame, whatever the steps. together / groups near 4: the lanes
+#   are full. refused / asked: places a river turned away by its outline; searched is what still costs a curve search.
+static func _world_step_counts(root: Node) -> Dictionary:
+	var counts := {}
+	for kind in ["LeafFall3D", "SeedDown3D"]:
+		if ClassDB.class_exists(kind) and ClassDB.class_has_method(kind, "get_step_counts"):
+			for n in root.find_children("*", kind, true, false):
+				counts[n.get_instance_id()] = n.get_step_counts()
+	if ClassDB.class_exists("PhysXRiver3D") and ClassDB.class_has_method("PhysXRiver3D", "get_lookup_counts"):
+		counts["rivers"] = ClassDB.class_call_static("PhysXRiver3D", "get_lookup_counts")
+	return counts
+
+static func _world_step_report(root: Node, start: Dictionary, frames: int) -> PackedStringArray:
+	var lines := PackedStringArray()
+	var per := 1.0 / maxf(1.0, frames)
+	var now := _world_step_counts(root)
+	for id in now:
+		var d: Dictionary = now[id].duplicate()
+		for k in ["moves", "physics_steps", "usec", "aloft_moved", "flown_together", "flown_groups", "flown_alone", "asked", "refused", "remembered", "found", "flood_asked", "flood_refused"]:
+			if d.has(k):
+				d[k] -= start.get(id, {}).get(k, 0)
+		if id is String:
+			var rivers := root.find_children("*", "PhysXRiver3D", true, false)
+			var outlined := rivers.filter(func(r): return r.has_lookup_outline()).size()
+			lines.append("WORLD_STEP rivers=%d with_outline=%d lookups_per_frame=%.0f refused=%.0f (%.1f%%) remembered=%.0f searched=%.0f found=%.0f" % [rivers.size(), outlined,
+					d.asked * per, d.refused * per, 100.0 * d.refused / maxf(1.0, d.asked), d.remembered * per, (d.asked - d.refused - d.remembered) * per, d.found * per])
+			if d.has("flood_asked"):
+				lines.append("WORLD_STEP rivers flood_lookups_per_frame=%.0f refused=%.0f (%.1f%%) total=%d total_refused=%d" % [d.flood_asked * per, d.flood_refused * per, 100.0 * d.flood_refused / maxf(1.0, d.flood_asked),
+						now[id].flood_asked, now[id].flood_refused])
+			continue
+		var n := instance_from_id(id)
+		var line := "WORLD_STEP %s frames=%d moves=%d physics_steps=%d ms_per_frame=%.3f ms_per_move=%.3f moved_aloft_per_move=%.0f aloft=%d lying=%d" % [n.get_class(), frames, d.moves, d.physics_steps,
+				d.usec * per / 1000.0, d.usec / 1000.0 / maxf(1.0, d.moves), d.aloft_moved / maxf(1.0, d.moves), d.aloft, d.lying]
+		if d.has("lanes"):
+			line += " lanes=%s together=%d groups=%d alone=%d" % [d.lanes, d.flown_together, d.flown_groups, d.flown_alone]
+		lines.append(line)
+	return lines
 
 static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i = Vector2i()) -> String:
 	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)
@@ -11911,3 +12294,14 @@ static func _dlss_presets(user_args: PackedStringArray) -> void:
 static func _bench_time(p_seconds: float) -> void:
 	if RenderingServer.has_method(&"set_shader_time"):
 		RenderingServer.call(&"set_shader_time", p_seconds)
+
+
+# The instances of a MultiMesh whose boxes a ray crosses, as text (--probe-ray); empty when it crosses none.
+func _probe_multimesh(p_mm: MultiMesh, p_xform: Transform3D, p_from: Vector3, p_to: Vector3) -> String:
+	var hits := ""
+	var lb := p_mm.mesh.get_aabb()
+	for k in p_mm.visible_instance_count if p_mm.visible_instance_count >= 0 else p_mm.instance_count:
+		var ib: AABB = p_xform * p_mm.get_instance_transform(k) * lb
+		if ib.intersects_segment(p_from, p_to):
+			hits += " [instance %d box %s%s]" % [k, ib, (" custom %s" % p_mm.get_instance_custom_data(k)) if p_mm.use_custom_data else ""]
+	return "" if hits == "" else "mesh %s %s%s" % [p_mm.mesh.resource_name, p_mm.mesh.resource_path, hits]

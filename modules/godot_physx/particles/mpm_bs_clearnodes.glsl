@@ -10,7 +10,7 @@ layout(local_size_x = BCELLS) in;
 // step's data is stale).
 void main() {
 	uint bslot = gl_WorkGroupID.x;
-	if (bslot >= bcounts[0]) {
+	if (bslot >= BCOUNT) {
 		return;
 	}
 	uint idx = bslot * uint(BCELLS) + gl_LocalInvocationID.x;

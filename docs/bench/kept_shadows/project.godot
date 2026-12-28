@@ -1,0 +1,11 @@
+; A changed object's kept shadows against those of an object built that way. See kept_shadows.gd.
+config_version=5
+
+[application]
+
+config/name="kept_shadows"
+run/main_scene="res://kept_shadows.tscn"
+
+[rendering]
+
+renderer/rendering_method="forward_plus"

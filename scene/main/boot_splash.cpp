@@ -139,6 +139,7 @@ void BootSplash::_intro_build() {
 	intro_viewport->set_use_own_world_3d(true);
 	intro_viewport->set_transparent_background(true);
 	intro_viewport->set_msaa_3d(Viewport::MSAA_4X);
+	intro_viewport->set_use_pathtracing(false);
 	intro_viewport->set_update_mode(SubViewport::UPDATE_ALWAYS);
 	add_child(intro_viewport, false, INTERNAL_MODE_FRONT);
 
@@ -315,11 +316,12 @@ void BootSplash::_step(double p_delta) {
 		case STATE_LOADING: {
 			float progress = 0.0;
 			ResourceLoader::ThreadLoadStatus status = ResourceLoader::load_threaded_get_status(scene_path, &progress);
-			if (status == ResourceLoader::THREAD_LOAD_IN_PROGRESS) {
+			if (status == ResourceLoader::THREAD_LOAD_IN_PROGRESS && !fixed_rate) {
 				target = MAX(target, _after_page(GAME_START * progress));
-			} else if (status == ResourceLoader::THREAD_LOAD_LOADED) {
+			} else if (status == ResourceLoader::THREAD_LOAD_LOADED || status == ResourceLoader::THREAD_LOAD_IN_PROGRESS) {
 				// Adding the scene runs its _ready(), which blocks the main thread: draw a frame naming the step first, so
 				// a long start reads as "Starting scene", not as a stuck load. On the Web the page still covers it.
+				// At a fixed rate _scene_loaded() also waits for the load.
 				if (page_share > 0.0 || phase == "Starting scene") {
 					_scene_loaded();
 				} else {

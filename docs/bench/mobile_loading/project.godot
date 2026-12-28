@@ -1,0 +1,12 @@
+; What a first launch on the Mobile renderer spends its time on (docs/ideas/mobile-loading.md).
+config_version=5
+
+[application]
+
+config/name="mobile_loading"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"

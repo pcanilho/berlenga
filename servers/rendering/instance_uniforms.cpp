@@ -56,6 +56,7 @@ void InstanceUniforms::materials_append(RID p_material) {
 	for (const RendererMaterialStorage::InstanceShaderParam &srcp : params) {
 		StringName name = srcp.info.name;
 		if (Item *ptr = _parameters.getptr(name); ptr) {
+			ptr->shapes_shadow = ptr->shapes_shadow || srcp.shapes_shadow;
 			if (!ptr->is_valid()) {
 				_init_param(*ptr, srcp);
 			} else if (ptr->index != srcp.index) {
@@ -68,6 +69,7 @@ void InstanceUniforms::materials_append(RID p_material) {
 		} else {
 			Item i;
 			_init_param(i, srcp);
+			i.shapes_shadow = srcp.shapes_shadow;
 			_parameters[name] = i;
 		}
 	}
@@ -120,20 +122,23 @@ Variant InstanceUniforms::get(const StringName &p_name) const {
 	return Variant();
 }
 
-void InstanceUniforms::set(RID p_self, const StringName &p_name, const Variant &p_value) {
-	ERR_FAIL_COND(p_self.is_null());
-	ERR_FAIL_COND(p_value.get_type() == Variant::OBJECT);
+bool InstanceUniforms::set(RID p_self, const StringName &p_name, const Variant &p_value) {
+	ERR_FAIL_COND_V(p_self.is_null(), false);
+	ERR_FAIL_COND_V(p_value.get_type() == Variant::OBJECT, false);
 
 	if (Item *ptr = _parameters.getptr(p_name); ptr) {
+		const bool changed = ptr->value.get_type() != p_value.get_type() || ptr->value != p_value;
 		ptr->value = p_value;
 		if (ptr->is_valid()) {
 			RSG::material_storage->global_shader_parameters_instance_update(p_self, ptr->index, ptr->value, ptr->flags);
+			return changed && ptr->shapes_shadow;
 		}
 	} else {
 		Item i; // Initialize in materials_finish.
 		i.value = p_value;
 		_parameters[p_name] = i;
 	}
+	return false;
 }
 
 Variant InstanceUniforms::get_default(const StringName &p_name) const {
@@ -195,5 +200,6 @@ void InstanceUniforms::_init_param(Item &r_item, const RendererMaterialStorage::
 void InstanceUniforms::_invalidate_items() {
 	for (KeyValue<StringName, Item> &kv : _parameters) {
 		kv.value.index = -1;
+		kv.value.shapes_shadow = false;
 	}
 }

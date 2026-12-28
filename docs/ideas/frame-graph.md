@@ -260,6 +260,25 @@ Barriers are not the serialiser: about 20 barrier calls per frame. Draw submissi
 
 `group_shadow_cache_copies` (setting `rendering/lights_and_shadows/group_shadow_cache_copies`, env `RD_SHADOW_COPIES_GROUPED`) reorders `_render_shadow_end`. Passes without a copy draw first, then every cached cascade copies, then the dynamic draws go on top. Before, each copy sat between two cascades' draw passes. Lavapipe: on, off and on again in one launch are byte-identical. This scene copies about 0.5 times per frame, so the barrier saving only shows on the 4090.
 
+## Structure builds with nothing beside them (24 Dec)
+
+On the 4090, the path traced bamboo meadow is 1.2 to 1.8 ms a frame faster with `RD_ASYNC_COMPUTE=0` than with async
+compute on: three interleaved pairs of launches (22 Dec), every on shot slower than every off shot, spreads 0.3 to
+0.6 ms. Which group costs was never measured.
+
+The structure batch is the likeliest. The trace needs its result at once, and what feeds it (the vertex captures, the
+instance records) runs just before it, so the main queue has nothing left to draw in between: the valley's
+`PERF_FEATURES` count 9 main queue commands beside the group in most shots. On the async queue the batch then only adds two
+semaphores, two more submissions, and whatever other async work shares the queue. NVIDIA, "Advanced API
+Performance: Async Compute and Overlap": "Don't use long async compute workloads unless they can finish comfortably
+before the dependency on the sync queue"; and a copy or a dispatch beside async compute waits for it, so those do
+not count as overlap.
+
+`async_compute_builds_beside_draws` (setting, env `RD_ASYNC_BUILDS_BESIDE_DRAWS`, on) keeps the batch on the main queue
+in a frame where no draw would run between its fork and its join (after the fill has moved draws there). A
+raster frame with ray traced effects still builds beside its pre-pass and shadows. The other groups are not touched.
+`RD_GRAPH_STATS=1` counts the frames kept.
+
 ## Quiet async windows (8 Dec, clean 4090 traces)
 
 Clean Nsight traces (no `--gpu-profile`, build 40c39c52, fork/pc-results/8dec/nsight).

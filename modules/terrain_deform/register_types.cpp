@@ -54,6 +54,9 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	GLOBAL_DEF("rendering/terrain/virtual_texture/reads", true);
 	// Read per frame: the pages the colour pass asks for (GPU feedback, Forward+) lead; off, pages by distance only.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/feedback", true);
+	// Read per frame: a pixel whose page is not in the cache reads the next coarser page if that one is, before it takes
+	// the blend per pixel. Off, the blend.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/next_coarser", true);
 	// Path-traced diffuse bounces read the next coarser resident page (down to the coarsest level) rather than the
 	// blend per pixel when their own level is not resident. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_coarser", true);
@@ -70,6 +73,15 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// Raster: ground whose pages serve every pixel is drawn with a second shader, without the blend per pixel's code and
 	// registers (Landscape3D picks it per tile from the page feedback).
 	GLOBAL_DEF("rendering/terrain/virtual_texture/page_shader", true);
+	// All of it, near the player too: every pixel in raster reads a page, a coarser one until its own is baked, and what no page
+	// holds (stones, prints, mud, water) is drawn on top. Off: the pixels a page does not fit take the blend, told apart as
+	// page_shader_split says.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/always_pages", true);
+	// The path tracer's short camera hit lays snow itself; off, a snowy hit is traced again with the longer shader. Read when the
+	// ground shader is built.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/short_hit_snow", true);
+	// It also reads a coarser page itself where its own is not ready; off, such a hit is traced again too. Read as that one.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/short_hit_coarser", true);
 	// The rest of the ground, with some pixels no page serves: that shader draws the pixels it can, the full one only the
 	// others, told apart by a depth-only draw and the stencil. Off: the full one draws all of such a tile.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/page_shader_split", true);
@@ -81,11 +93,24 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// Path-traced bounces read pages only (coarser ones down to the coarsest), never the blend per pixel: in the bounce
 	// hit groups (RAY_IS_PRIMARY false at compile time) the blend folds away. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_pages_only", true);
+	// The ground GroundSurface3D draws round a character reads pages too wherever nothing has marked it; off, all of it
+	// takes the blend per pixel. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/patch_pages", true);
+	// Read per frame, raster: that ground's unmarked pixels are drawn with the page shader too, picked as page_shader_split does.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/patch_page_shader", false); // Slower on an RTX 4090 (docs/ideas/terrain-virtual-texture.md).
 	// 30 x 30 = 900 slots, about 670 MB: the landscape bench's valley asks for about 490 pages at 1080p (99% of its pixels
 	// for 360 of them), up to 1.8 times that at 1440p (docs/ideas/terrain-virtual-texture.md, "Cache size").
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,60,1"), 30);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/bake_budget", PROPERTY_HINT_RANGE, "1,64,1"), 16);
-	// BC3 / BC5 pages compressed on the GPU as they bake (6 bytes a texel instead of 16).
+	// Read per frame, with always_pages: the bakes a frame once most of the view reads its page or the next coarser one.
+	// A page is 0.68 ms on an RTX 4090 (24 Dec 2026), so 3 are 2 ms; bake_budget holds after a cut. 0: bake_budget always.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/steady_bake_budget", PROPERTY_HINT_RANGE, "0,64,1"), 3);
+	// Phones: 16 x 16 = 256 slots, about 120 MB in the Mobile renderer's five atlases, for 720p of that valley (the pages go
+	// with the pixels: some 220, 99% of them for 160), and few enough bakes that a frame keeps its time.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/cache_pages.mobile", 16);
+	GLOBAL_DEF("rendering/terrain/virtual_texture/bake_budget.mobile", 4);
+	// Pages compressed on the GPU as they bake: BC3 / BC5, 6 bytes a texel instead of 16; with the Mobile renderer 5 bytes,
+	// ASTC and EAC where the GPU has no BC.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/compression", true);
 	// Debug tint, read when the ground shader is built (start-up): Reasons, the ground read from the pages green and
 	// why the rest keeps the blend per pixel; Slope, the steep faces kept per pixel by their slope band.

@@ -25,8 +25,9 @@ namespace RendererSceneRenderImplementation {
 
 // Persistent instance slots (rendering/pathtracing/persistent_instances).
 //
-// Every traced mesh instance whose TLAS entries follow from its own state alone (no deformation, capture, camera
-// billboard or mesh LOD) owns a slot, by rt_index, with fixed ranges of TLAS instances and geometry rows. So does a
+// Every traced mesh instance whose TLAS entries follow from its own state alone (no deformation or camera billboard; a
+// mesh LOD until the camera nears its switch, lod_keep; a vertex capture while it is kept, SLOT_CAPTURED) owns a slot,
+// by rt_index, with fixed ranges of TLAS instances and geometry rows. So does a
 // MultiMesh whose surfaces all expand to one TLAS entry per record, or to a GPU record job (multimesh_tlas_records.glsl,
 // stage C: the slot keeps the job and its rows, and the job is queued again each frame as stored); its records'
 // changes renew the instance's rt_generation (DEPENDENCY_CHANGED_MULTIMESH_DATA). The slot records the instance's rt_generation when written.
@@ -50,7 +51,7 @@ struct RTPersistentInstances {
 		SLOT_RESTS = 1 << 3, // Holds rested stand-ins (Slot::rest_mask): kept while they stay rested.
 		SLOT_VALIDATE = 1 << 4, // BERLENGA_PERSISTENT_VALIDATE: would have been kept this frame; compared when written.
 		SLOT_MERGED = 1 << 5, // Holds merged surfaces (Slot::merged): their BLASes are baked every frame while it is kept.
-		SLOT_CAPTURED = 1 << 6, // Some of those are captured: kept once their captures are planned (slot_captures_hold()).
+		SLOT_CAPTURED = 1 << 6, // Some of those are captured, or a mesh instance's surfaces are: kept once their captures are planned (slot_captures_hold()).
 		SLOT_PARTS = 1 << 7, // A mesh part under MultiMesh records, rested: kept while no record of it is captured (slot_parts_hold()).
 		SLOT_PLANES = 1 << 8, // Of those, the far planes or cards of an assembly: written again once its other parts are captured.
 		SLOT_PLAIN = 1 << 9, // Its TLAS entries all have the instance's own transform, or a place under it (SLOT_COPIES): one that only moved is moved in place.
@@ -85,6 +86,7 @@ struct RTPersistentInstances {
 		// slot holds only while each stays rested and uncaptured (RenderRaytracing::slot_rests_hold()).
 		uint32_t rest_mask = 0;
 		Range cage_jobs; // Tet cage jobs of its animated cages (stage C4).
+		Range cage_runs; // In cage_runs: those jobs by surface.
 		uint32_t cage_mask = 0; // Of rest_mask, the surfaces whose cage corners are captured (animated cages).
 		// Of rest_mask, the surfaces traced from a merged BLAS of their copies, which takes no cage (stage C3): whether
 		// their corners are captured doesn't matter.
@@ -95,6 +97,7 @@ struct RTPersistentInstances {
 		Range places; // In copy_places, one per TLAS entry (SLOT_COPIES).
 		Transform3D node; // The instance's when its entries were written or last moved, and its world box's centre.
 		Vector3 center;
+		uint64_t capture_stamps = 0; // Of a mesh instance: its captures when written (RenderRaytracing::mesh_captures_rest()).
 		uint32_t instances = 0; // Render info.
 		uint32_t primitives = 0;
 		bool emissive = false;
@@ -181,8 +184,10 @@ struct RTPersistentInstances {
 	LocalVector<uint8_t> job_live;
 	uint32_t jobs_end = 0;
 	uint64_t job_relocation_serial = 0;
-	// Tet cage jobs of the slots' animated cages (stage C4), queued again every frame by
-	// RenderRaytracing::_persistent_queue_jobs() with this frame's corner words, levels and record offsets. Their
+	// Tet cage jobs of the slots' animated cages (stage C4). They stay on the GPU (cage_job_buffer), where only the ones
+	// whose level changed or whose slot was written are sent again; what moves every frame (corner words, record offsets)
+	// is per run of them (CageRun). With partitioned TLASes RenderRaytracing::_persistent_queue_cage_jobs() queues them
+	// again every frame. Their
 	// entry_base is a persistent row: a kept cage holds every level's tet rows, so a level switch only changes the job.
 	struct CageJobInfo {
 		const void *surf = nullptr; // Its surface cache: the cage capture and level key.
@@ -193,12 +198,50 @@ struct RTPersistentInstances {
 		float scale = 1.0f; // Tolerance factor (tet_cage_lod_off_view_scale off view).
 		uint64_t record_address = 0; // Its MultiMesh's records, when it reads a shared row block (CageJob::persistent_rows).
 		uint32_t owner = 0;
+		uint32_t run = 0; // Its CageRun.
+		uint32_t record_offset = 0; // Its first record, from its run's.
 		bool live = false;
 		bool fixed_level = false; // Own entries of the picked level only (a moving copy): no level switch.
 	};
 	LocalVector<RenderRaytracing::CageJob> cage_jobs;
 	LocalVector<CageJobInfo> cage_infos;
 	uint32_t cage_jobs_end = 0;
+	// Neighbouring jobs of one slot and surface: one cage, one capture, one record address.
+	struct CageRun {
+		const void *surf = nullptr;
+		RenderRaytracing::RTCageSurface *cage = nullptr;
+		uint64_t record_address = 0;
+		AABB box; // Of its copies' boxes.
+		uint32_t begin = 0; // In cage_jobs.
+		uint32_t count = 0;
+		uint32_t owner = 0;
+		uint32_t records = 0; // Tet records of its jobs' levels.
+		bool live = false;
+		bool changed = false; // In changed_cage_runs.
+	};
+	LocalVector<CageRun> cage_runs;
+	uint32_t cage_runs_end = 0;
+	// Runs whose jobs' levels changed or were written: their record offsets are worked out again and their jobs sent.
+	LocalVector<uint32_t> changed_cage_runs;
+	void cage_run_changed(uint32_t p_run) {
+		if (!cage_runs[p_run].changed) {
+			cage_runs[p_run].changed = true;
+			changed_cage_runs.push_back(p_run);
+		}
+	}
+	// Per job its level key (0: not live) and tolerance factor, as the read-backs of its errors need them a few frames
+	// later. Copy on write: a pending read-back holds the ones it was asked with.
+	Vector<uint64_t> cage_keys;
+	Vector<float> cage_scales;
+	// The jobs as the cage pass reads them, and what every run's jobs share this frame (tet_cage_transforms.glsl).
+	LocalVector<RenderRaytracing::CageGroup> cage_groups;
+	LocalVector<Range> cage_job_ranges; // Of cage_jobs, to send again.
+	bool cage_jobs_upload_all = true;
+	LocalVector<RenderRaytracing::CageJob> cage_jobs_sent; // BERLENGA_CAGE_JOBS_VALIDATE: the GPU's copy.
+	RID cage_job_buffer;
+	RID cage_group_buffer;
+	uint32_t cage_job_capacity = 0;
+	uint32_t cage_group_capacity = 0;
 	HashMap<uint64_t, uint32_t> cage_job_by_key; // Live kept cage jobs by level key.
 	uint64_t cage_view_hash = 0; // The rest view the kept cage jobs' off-view scales were worked out for.
 	uint64_t cage_lod_cursor = 0; // RenderRaytracing::cage_lod_changed entries taken (absolute).
@@ -217,6 +260,8 @@ struct RTPersistentInstances {
 		float instance_alpha = 1.0f;
 		bool captured = false;
 		bool owns_velocity = false; // The capture keeps its last positions for motion vectors.
+		uint64_t split_hash = 0; // RTRecordSplit::hash of the copies its capture holds; 0: every copy.
+		bool caged = false; // Its cage's corners were captured when written: the other copies follow them.
 		uint32_t tlas = 0; // Its TLAS entry and row. While written: from the instance's first ones.
 		uint32_t row = 0;
 		RT_GeometryData geometry; // The row before its per-entry words (_push_tlas_entry()).
@@ -252,6 +297,7 @@ struct RTPersistentInstances {
 		uint32_t record = 0;
 		uint32_t plant = UINT32_MAX; // In plants, while that traces the part: the entry's mask is then 0, and
 		uint8_t mask = 0; // this is its own.
+		uint32_t plants = 0; // As group, also for the far planes and cards, which join no other part.
 	};
 	// A plant whose kept parts trace as one BLAS (RenderRaytracing::PlantBlas): one TLAS entry after the slots', and a copy
 	// of its parts' rows, one after another. The parts keep their entries, out of the build, and their rows, whose changes
@@ -266,6 +312,11 @@ struct RTPersistentInstances {
 	LocalVector<uint32_t> free_plants;
 	LocalVector<uint32_t> row_mirrors; // By row: its copy in a plant's, UINT32_MAX for none.
 	HashSet<uint32_t> plant_groups; // Groups with parts written or plants undone since they were last merged.
+	// Of the kept parts' entries (and the plants'), those whose record the GPU writes with their plant's pose
+	// (RenderRaytracing::_gather_plant_poses()), and the rows that name a pose. Worked out again once poses_dirty.
+	LocalVector<uint32_t> posed_tlas;
+	LocalVector<uint32_t> posed_rows;
+	bool poses_dirty = true;
 	LocalVector<PartMerge> part_merges;
 	LocalVector<uint32_t> free_part_merges;
 	HashMap<uint64_t, uint32_t> part_merge_by_key;
@@ -343,7 +394,7 @@ struct RTPersistentInstances {
 	// layers, uniforms, material) isn't the bake's, so only the words of the bake that changed are written.
 	void patch_merged(MergedInfo &r_info, const RT_GeometryData &p_geometry, RID p_blas) {
 		RD::AccelerationStructureInstance &entry = tlas[r_info.tlas];
-		if (entry.blas != p_blas) {
+		if (entry.mask != 0 && entry.blas != p_blas) {
 			unref_blas(entry.blas);
 			ref_blas(p_blas);
 			entry.blas = p_blas;
@@ -515,6 +566,11 @@ struct RTPersistentInstances {
 		if (part_records_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(part_records_buffer);
 		}
+		for (const RID &buffer : { cage_job_buffer, cage_group_buffer }) {
+			if (buffer.is_valid()) {
+				RD::get_singleton()->free_rid(buffer);
+			}
+		}
 	}
 
 	// The merge of p_key, added when it isn't there.
@@ -547,6 +603,7 @@ struct RTPersistentInstances {
 	}
 
 	void disable_parts(const Range &p_range) {
+		poses_dirty = poses_dirty || p_range.count > 0;
 		for (uint32_t i = p_range.begin; i < p_range.begin + p_range.count; i++) {
 			if (parts[i].merge != UINT32_MAX) {
 				plant_groups.insert(parts[i].group);
@@ -562,6 +619,7 @@ struct RTPersistentInstances {
 		if (plant.parts.is_empty()) {
 			return;
 		}
+		poses_dirty = true;
 		for (uint32_t i : plant.parts) {
 			PartEntry &part = parts[i];
 			tlas[part.tlas].mask = part.mask;
@@ -616,6 +674,7 @@ struct RTPersistentInstances {
 			}
 		}
 		plants[index].parts = p_parts;
+		poses_dirty = true;
 		return index;
 	}
 
@@ -627,7 +686,7 @@ struct RTPersistentInstances {
 			const uint32_t copy = row < row_mirrors.size() ? row_mirrors[row] : UINT32_MAX;
 			if (copy != UINT32_MAX) {
 				rows[copy] = rows[row];
-				motion[copy] = motion[row];
+				motion[copy] = motion[copy] <= -2 ? motion[copy] : motion[row]; // A pose is the plant's own.
 				material_slots[copy] = material_slots[row];
 				dirty_rows.push_back(copy);
 			}
@@ -640,14 +699,14 @@ struct RTPersistentInstances {
 			undo_plant(p_entry.plant);
 		}
 		RD::AccelerationStructureInstance &entry = tlas[p_entry.tlas];
-		if (entry.mask == 0) {
-			return; // Its BLAS was lost: written again next frame.
-		}
-		if (entry.blas != p_blas) {
+		// Mask 0: its BLAS was lost (written again next frame), or no ray meets it here (traced_blas()) and the transparent
+		// TLAS still reads the row.
+		if (entry.mask != 0 && entry.blas != p_blas) {
 			unref_blas(entry.blas);
 			ref_blas(p_blas);
 			entry.blas = p_blas;
 			changed_tlas.push_back(p_entry.tlas);
+			poses_dirty = true;
 		}
 		RT_GeometryData &row = rows[p_entry.row];
 		const uint32_t entry_flags = row.flags & ~p_before.flags;
@@ -847,7 +906,13 @@ struct RTPersistentInstances {
 		}
 	}
 
-	// Mask 0 and no BLAS: RenderingDevice leaves the entry out of the build. Live entries never have mask 0.
+	// The BLAS an entry holds: none with mask 0, which a blended surface that casts no shadow has in the scene's TLAS (its
+	// entry in the transparent TLAS holds the BLAS). disable_entry() takes mask 0 as holding no reference.
+	static RID traced_blas(RID p_blas, uint32_t p_mask) {
+		return p_mask != 0 ? p_blas : RID();
+	}
+
+	// Mask 0 and no BLAS: RenderingDevice leaves the entry out of the build.
 	void disable_entry(RD::AccelerationStructureInstance &r_entry, bool p_transparent) {
 		if (r_entry.mask == 0) {
 			return;
@@ -857,6 +922,7 @@ struct RTPersistentInstances {
 			changed_transparent.push_back(uint32_t(&r_entry - transparent.ptr()));
 		} else {
 			changed_tlas.push_back(uint32_t(&r_entry - tlas.ptr()));
+			poses_dirty = true; // The GPU may hold its BLAS address, about to go.
 		}
 		unref_blas(r_entry.blas);
 		r_entry.blas = RID();
@@ -881,9 +947,11 @@ struct RTPersistentInstances {
 	}
 
 	void disable_cage_jobs(const Range &p_range) {
+		uint64_t *keys = p_range.count > 0 ? cage_keys.ptrw() : nullptr;
 		for (uint32_t i = p_range.begin; i < p_range.begin + p_range.count; i++) {
 			if (cage_infos[i].live) {
 				cage_infos[i].live = false;
+				keys[i] = 0;
 				const uint32_t *index = cage_job_by_key.getptr(cage_infos[i].key);
 				if (index && *index == i) {
 					cage_job_by_key.erase(cage_infos[i].key);
@@ -899,6 +967,9 @@ struct RTPersistentInstances {
 		disable_entries(transparent, slot.transparent, true);
 		disable_jobs(slot.jobs);
 		disable_cage_jobs(slot.cage_jobs);
+		for (uint32_t i = slot.cage_runs.begin; i < slot.cage_runs.begin + slot.cage_runs.count; i++) {
+			cage_runs[i].live = false;
+		}
 		unref_row_blocks(slot.blocks);
 		disable_parts(slot.parts);
 		if (flags[p_rt_index] & SLOT_ENABLED) {
@@ -917,7 +988,7 @@ struct RTPersistentInstances {
 		}
 		disable_slot(p_rt_index);
 		Slot &slot = slots[p_rt_index];
-		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.merged.capacity + slot.blocks.capacity + slot.parts.capacity + slot.places.capacity;
+		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.cage_runs.capacity + slot.merged.capacity + slot.blocks.capacity + slot.parts.capacity + slot.places.capacity;
 		if (slot.emissive) {
 			emissive.erase(p_rt_index);
 		}
@@ -948,6 +1019,13 @@ struct RTPersistentInstances {
 		cage_jobs.clear();
 		cage_infos.clear();
 		cage_job_by_key.clear();
+		cage_runs.clear();
+		cage_runs_end = 0;
+		changed_cage_runs.clear();
+		cage_job_ranges.clear();
+		cage_keys.clear();
+		cage_scales.clear();
+		cage_jobs_upload_all = true;
 		merged.clear();
 		part_merges.clear();
 		free_part_merges.clear();
@@ -959,6 +1037,9 @@ struct RTPersistentInstances {
 		free_plants.clear();
 		row_mirrors.clear();
 		plant_groups.clear();
+		posed_tlas.clear();
+		posed_rows.clear();
+		poses_dirty = true;
 		parts_end = 0;
 		copy_places.clear();
 		copy_places_end = 0;

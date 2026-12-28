@@ -30,7 +30,12 @@
 
 #pragma once
 
+#include "core/templates/local_vector.h"
 #include "servers/physics_3d/physics_server_3d.h"
+
+#include <foundation/PxBounds3.h>
+#include <foundation/PxTransform.h>
+#include <geometry/PxGeometryHelpers.h>
 
 class GodotPhysXBody3D;
 class GodotPhysXSpace3D;
@@ -48,6 +53,23 @@ public:
 	virtual bool collide_shape(const ShapeParameters &p_parameters, Vector3 *r_results, int p_result_max, int &r_result_count) override;
 	virtual bool rest_info(const ShapeParameters &p_parameters, ShapeRestInfo *r_info) override;
 	virtual Vector3 get_closest_point_to_object_volume(RID p_object, const Vector3 p_point) const override;
+
+	// Many small spheres against the same few colliders (a soft body's points): the colliders that reach a box are
+	// looked up once, then each sphere is tested against those alone. After Jolt's
+	// SoftBodyMotionProperties::DetermineCollidingShapes().
+	struct NearShapes {
+		struct Entry {
+			physx::PxGeometryHolder geometry;
+			physx::PxTransform pose;
+			physx::PxBounds3 bounds;
+		};
+		LocalVector<Entry> entries;
+
+		// The collider the sphere is deepest in: the way out (r_normal) and how far (r_depth). False if it is in none.
+		// Reads nothing but the entries.
+		bool sphere_contact(const Vector3 &p_center, real_t p_radius, Vector3 &r_normal, real_t &r_depth) const;
+	};
+	void find_near_shapes(const AABB &p_box, uint32_t p_mask, const HashSet<RID> &p_exclude, NearShapes &r_shapes);
 };
 
 class GodotPhysXDirectBodyState3D : public PhysicsDirectBodyState3D {

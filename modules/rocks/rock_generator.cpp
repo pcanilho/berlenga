@@ -3595,7 +3595,8 @@ void fragment() {
 	}
 
 	if (dot(facet, facet) > 0.0) {
-		vec3 fw = normalize((MODEL_MATRIX * vec4(facet, 0.0)).xyz) * length(facet);
+		// By the stone's own axes, as above (in a MultiMesh fragment()'s MODEL_MATRIX is the node's alone).
+		vec3 fw = normalize(v_ax * facet.x + v_ay * facet.y + v_az * facet.z) * length(facet);
 		fw -= wn * dot(fw, wn);
 		wn = normalize(wn + fw);
 	}

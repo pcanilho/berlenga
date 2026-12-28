@@ -504,6 +504,45 @@ builds, vertex capture and solving are what shrink; tracing costs the same.
 
 Bench: `--scene=strands_sim --raster --hair=wind_wavy_far[_nolod]`.
 
+### One ribbon a strand in raster
+
+The render mesh had two crossed ribbons a strand, as rays need. The rasterizer turns the first to the camera and
+collapses the second to a line, but its vertices still ran in every pass, shadow maps included, and its triangles were
+still culled one by one. On phones that counts for more: "the vertex shading must be executed even if the primitive is
+eventually culled" ([Arm GPU Best Practices, revision 3.4, 2025](https://documentation-service.arm.com/static/67a62b17091bfc3e0a947695),
+section 3.3), and with deferred vertex shading (Immortalis-G720 on) a small triangle's positions may be worked out up to
+three times ([Arm on the G925](https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/immortalis-g925-the-fragment-prepass)).
+
+The mesh now has one ribbon where only the rasterizer draws it, and two in Forward+ while a view that shows the hair is
+path traced, while ray traced GI is on, and under a shader of the user's own. It is asked every frame, paused or not, so
+a photo mode that turns path tracing on gets the crossed ribbons. With one ribbon a change of level rebuilds no ray
+tracing structure, so the levels halve instead of quartering and fewer empty slots run.
+
+Hair of 6,400 strands of 13 points and its shadows under a sun, Mobile: 1.25 M triangles a frame to 635 k up close, 164 k
+to 87 k five times farther. The pictures are the same bit for bit.
+
+### Fewer strands on phones
+
+`physics/physx_3d/hair/strands_per_pixel_scale` multiplies `lod_strands_per_pixel` of every hair: 1, and 0.5 on phones,
+so 8 strands cross a pixel instead of 16. Strands are blended, so each one is shaded: on a GPU that draws in tiles the
+hidden surface removal that spares opaque layers skips them ("for compatible, transparent primitives, it simply skips
+them", [Arm on the G925](https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/immortalis-g925-the-fragment-prepass)).
+Indiana Jones and the Great Circle allows about half a segment a pixel on consoles (above). A phone's pixel is also about
+a third of a monitor's across.
+
+The same 6,400 strands, 107 pixels across, Mobile, against every strand, over the hair's own pixels (lavapipe, so the
+time only ranks them):
+
+| strands a pixel | drawn | against every strand | average colour | frame |
+|---|---|---|---|---|
+| 16 | 6,400 | same | same | 1 |
+| 8 | 3,288 | 31.2 dB | within 0.3 levels | 0.7 |
+| 5 | 2,055 | 28.4 dB | within 0.2 | 0.6 |
+| 3 | 1,233 | 27.0 dB | within 0.5 | 0.45 |
+
+At 8 the outline, the mass and the locks are the same and the thin strands over the brow are fewer. At 3 they clump into
+bars. The guides solve in full at any count, so the hair moves the same.
+
 ## Stage 2g: body collision (signed distance field)
 
 Spheres fit a skull well and shoulders, collars and backs badly. What engines do:

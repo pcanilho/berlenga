@@ -60,6 +60,7 @@ private:
 	int instance_count = 0;
 	int visible_instance_count = -1;
 	int bones_per_instance = 1;
+	uint32_t records_version = 0; // get_records_version().
 	PhysicsInterpolationQuality _physics_interpolation_quality = INTERP_QUALITY_FAST;
 
 	// Animated crowds (docs/ideas/mobile-animated-crowds.md): each animated instance is bone_count records, written
@@ -118,6 +119,10 @@ public:
 
 	void set_bones_per_instance(int p_bones);
 	int get_bones_per_instance() const;
+
+	// Changes whenever an instance's transform or custom data is set through this resource. Reading one back waits for the
+	// render thread, so whoever keeps a copy compares this instead.
+	uint32_t get_records_version() const { return records_version; }
 
 	void set_physics_interpolation_quality(PhysicsInterpolationQuality p_quality);
 	PhysicsInterpolationQuality get_physics_interpolation_quality() const { return _physics_interpolation_quality; }

@@ -31,6 +31,7 @@
 #pragma once
 
 #include "../cloth/xpbd_cloth_solver.h"
+#include "../spaces/godot_physx_direct_state_3d.h"
 #include "godot_physx_soft_volume_3d.h"
 
 #include "core/math/aabb.h"
@@ -56,6 +57,18 @@ class PhysicsServer3DRenderingServerHandler;
 // Mode is Auto by default; forced by the "physx_soft_mode" node metadata or the
 // physics/physx_3d/soft_body/mode project setting.
 class GodotPhysXSoftBody3D {
+public:
+	// What the CPU path has done since the start (PhysX.get_soft_body_counts()).
+	struct StepCounts {
+		uint64_t bodies = 0; // steps of one body
+		uint64_t on_workers = 0; // of those, solved on worker threads
+		uint64_t points = 0;
+		uint64_t points_tested = 0; // of those, tested against colliders
+		uint64_t colliders = 0; // found by the one query a body makes
+	};
+	static StepCounts step_counts;
+
+private:
 	RID self;
 	ObjectID instance_id;
 	GodotPhysXSpace3D *space = nullptr;
@@ -98,7 +111,7 @@ class GodotPhysXSoftBody3D {
 	real_t damping_coefficient = 0.01;
 	real_t drag_coefficient = 0.0;
 
-	RID collision_sphere; // lazily created shape for the per-vertex query
+	GodotPhysXDirectSpaceState3D::NearShapes near_shapes; // kept for its memory
 	// Per-vertex world-contact cache, refreshed once per frame and re-projected
 	// against every substep (anti-tunnelling).
 	LocalVector<Vector3> contact_n;
@@ -181,10 +194,15 @@ public:
 
 	bool is_gpu() const { return using_gpu; }
 
-	// Driven by the space each step: step() advances the CPU path (no-op on
-	// GPU); read_back() pulls the GPU volume's deformed state after
+	// Driven by the space each step, for the bodies on the CPU path that
+	// can_step(). solve() touches this body only and may run on a worker;
+	// finish_step() is the collision pass against the rigid bodies' new poses.
+	// read_back() pulls the GPU volume's deformed state after
 	// fetchResults() (no-op on CPU).
-	void step(double p_delta, const Vector3 &p_gravity);
+	bool can_step() const;
+	void solve(double p_delta, const Vector3 &p_gravity);
+	void finish_step();
+	int get_point_count() const { return solver.vertex_count(); }
 	void read_back();
 	// Feed deformed positions/normals to the render mesh.
 	void update_rendering_server(PhysicsServer3DRenderingServerHandler *p_handler);

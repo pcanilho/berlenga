@@ -137,6 +137,11 @@ their stills would not hold it.
   viewport textures, stills and Movie Maker never hold it, so benches no longer opt out: they show the splash until
   rendering is ready. The Compatibility renderer presents each window once, after the last viewport that draws to
   it, and blends a transparent one over the earlier blits as the RD blit does, so the splash runs there too.
+- **Fixed rate (`--fixed-fps`).** The frame that adds the scene waits for its load, as Godot's own start and Movie Maker
+  do. Before (24 Dec), the splash drew two or three frames while a small scene loaded, by how fast the thread was, and
+  shader `TIME`, physics and the frame count ran on in them: a still at frame N of a bench in the wind was one of two
+  pictures from launch to launch, a frame apart (`docs/bench/mobile_parity --subject=grass`). Of 26
+  launches, 3 started a frame off before and none do now. The line stands still while such a run loads its scene.
 - **Slow frames.** Ready also when two clear frames span half a second, so a path traced bench at seconds per frame
   is not held for 30 frames.
 

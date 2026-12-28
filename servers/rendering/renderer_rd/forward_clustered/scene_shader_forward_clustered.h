@@ -31,8 +31,9 @@
 #pragma once
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
+#include "servers/rendering/renderer_rd/instance_state_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
-#include "servers/rendering/renderer_rd/shaders/forward_clustered/instance_state.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/scene_compute_raster.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_billboard.h"
@@ -44,6 +45,9 @@ class SceneShaderForwardClustered {
 private:
 	static SceneShaderForwardClustered *singleton;
 	static Mutex singleton_mutex;
+	// The compilers', apart from the one above: a worker can hold it for as long as a big shader takes to translate,
+	// and frames take the other one.
+	static Mutex compiler_mutex;
 
 public:
 	enum ShaderGroup {
@@ -56,6 +60,8 @@ public:
 		SHADER_GROUP_OIT_UNUSED, // OIT combos that are never requested; never enabled.
 		SHADER_GROUP_RT_CAPTURE, // Path tracer vertex capture; compiled on first capture.
 		SHADER_GROUP_VISIBILITY_IDS, // Normal-roughness prepass with triangle IDs; compiled when the IDs are first wanted.
+		SHADER_GROUP_DEPTH_VISIBILITY_IDS, // Depth prepass with triangle IDs and no normals; compiled when first wanted.
+		SHADER_GROUP_DEPTH_VISIBILITY_IDS_MOTION, // The same writing motion vectors too.
 		SHADER_GROUP_PREPASS_MOTION, // Prepass versions writing motion vectors (step 3h); compiled when first wanted.
 		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
 		SHADER_GROUP_MESH_PAGES, // Mesh shading from streamed geometry pages (geometry-streaming-pool.md step 4); on first use.
@@ -98,7 +104,11 @@ public:
 	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_MOTION = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER + 1;
 	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MOTION = SHADER_VERSION_DEPTH_PASS_MOTION + 2;
 	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION = SHADER_VERSION_DEPTH_PASS_MOTION + 4;
-	static constexpr uint16_t SHADER_VERSION_LAST = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION + 1;
+	// Depth and triangle IDs only, for a view whose normals nothing reads: the material runs no further than its discard
+	// (docs/ideas/visibility-buffer.md, "What the prepass costs"). Then its ubershader, and both with motion vectors.
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION + 2;
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS_MOTION = SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS + 2;
+	static constexpr uint16_t SHADER_VERSION_LAST = SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS_MOTION + 1;
 	// Task and mesh stages instead of the vertex stage (docs/ideas/raster-mesh-shader-clusters.md); no ubershader.
 	// Depth, depth with normal and roughness (and voxel GI), then opaque colour by separate specular (bit 0) and motion
 	// vectors (bit 1).
@@ -130,6 +140,7 @@ public:
 		PIPELINE_VERSION_COLOR_PASS,
 		PIPELINE_VERSION_RT_CAPTURE,
 		PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS,
+		PIPELINE_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS,
 		PIPELINE_VERSION_MAX
 	};
 
@@ -182,7 +193,7 @@ public:
 				uint32_t volumetric_fog_sampling : 2; // RSE::EnvironmentVolumetricFogSampling.
 				uint32_t material_feedback : 1; // Texture streaming: write the sampled mips (TextureStreaming).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
-				uint32_t visibility_ids : 1; // The normal-roughness prepass also writes triangle IDs (docs/ideas/visibility-buffer.md).
+				uint32_t visibility_ids : 1; // The prepass also writes triangle IDs (docs/ideas/visibility-buffer.md).
 				uint32_t shadow_views : 1; // A light's cascades in one pass (ShadowViews; docs/ideas/shadow-caching.md).
 				uint32_t dither_fade : 1; // A visibility-range fade drawn opaque, dithered (rendering/visibility_range/dithered_fade).
 				uint32_t color_after_prepass : 1; // Colour pass of a surface the depth prepass cut out already: no alpha-test or crossfade discard.
@@ -362,6 +373,8 @@ public:
 		// render_mode rt_thin_caster: BACKLIGHT passes only a small part of the light (a grass blade, a leaf), so the path
 		// tracer flags the uncut surface opaque and filters a share of the shadow rays through it.
 		bool rt_thin_caster = false;
+		// render_mode thin_shadow_caster: its pixels are marked for the screen-space sun shadows (ScreenSpaceShadows).
+		bool thin_shadow_caster = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
 		bool discard_only_camera_cutout = false;
@@ -452,20 +465,8 @@ public:
 		};
 		RTClassification *rt = nullptr;
 
-		// Instance state (docs/ideas/gpu-driven-plants.md): the shader's instance_state(), compiled for the compute pass
-		// that runs it once per MultiMesh record per frame. Not valid when the shader has none.
-		struct InstanceState {
-			bool valid = false;
-			RID version;
-			RID pipeline;
-			RID pipeline_batched; // INSTANCE_STATE_BATCHED: every MultiMesh of the material in one dispatch.
-			uint32_t per = 0; // STATE_n written: vec4s per record
-			bool cull = false; // writes CULL
-			uint32_t ubo_size = 0;
-			Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
-		} instance_state;
-		void _compile_instance_state();
-		void _free_instance_state();
+		// The shader's instance_state() (docs/ideas/gpu-driven-plants.md), for instance_state_pass.
+		RendererRD::InstanceStateRD::Program instance_state;
 
 		// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): the same code compiled a second time with the
 		// vertex function run inside the fragment stage (varyings as plain globals), into the resolve shader's versions.
@@ -474,12 +475,55 @@ public:
 			bool tried = false;
 			RID version;
 			HashMap<uint64_t, RID> pipelines; // framebuffer format, separate specular and specialization -> pipeline
+			struct Request { // A pipeline a worker thread makes.
+				ShaderData *shader = nullptr;
+				RD::FramebufferFormatID framebuffer_format = 0;
+				int variant = 0; // VISIBILITY_RESOLVE_VARIANT_*
+				ShaderSpecialization specialization = {};
+				WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+				RID pipeline;
+			};
+			HashMap<uint64_t, Request *> requests;
+			HashSet<uint64_t> ready; // RenderForwardClustered::_visibility_resolve_ready_key() of the elements whose pipelines are made
 		} visibility_resolve;
-		bool visibility_resolve_compile();
+		// p_wait false: no wait for its compile, which the first call starts on the worker threads; false until it is done.
+		bool visibility_resolve_compile(bool p_wait = true);
+		static void _visibility_resolve_request_task(void *p_request);
+		RID _visibility_resolve_pipeline_create(RD::FramebufferFormatID p_framebuffer_format, int p_variant, const ShaderSpecialization &p_specialization) const;
+		// An element of this ready key was drawn forward: has a worker make the pipeline its resolve needs, then lets it in (ready).
+		void visibility_resolve_request(uint64_t p_ready_key, RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
 		void _free_visibility_resolve();
 		RID get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
+		// Has a worker make a pipeline; true once it has one, which may be null when it failed.
+		bool _visibility_resolve_pipeline_request(uint64_t p_key, RD::FramebufferFormatID p_framebuffer_format, int p_variant, const ShaderSpecialization &p_specialization, RID &r_pipeline);
+		// The same for get_visibility_resolve_normal_roughness_pipeline(): true when it is there to draw with.
+		bool visibility_resolve_normal_roughness_request(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization);
 		// The normal-roughness target alone: the prepass's outputs for the pixels the software rasterizer drew.
 		RID get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization);
+
+		// The compute rasterizer (docs/ideas/software-raster.md, "Moving plants"): the same code compiled once more with
+		// vertex() alone, into scene_compute_raster.glsl. The compile and its pipelines run on workers, from the first
+		// draw that asks; the hardware draws the material until they are done, or for good when they fail.
+		struct ComputeRasterKey {
+			ShaderSpecialization specialization = {};
+			bool visibility = false; // The camera's prepass: depth and name in 64 bits a pixel.
+			uint32_t hash() const {
+				return hash_fmix32(hash_murmur3_one_32(visibility, hash_murmur3_one_32(specialization.packed_1, hash_murmur3_one_32(specialization.packed_0))));
+			}
+		};
+		struct ComputeRaster {
+			Mutex mutex; // The version, between the workers that ask for its first pipelines.
+			bool tried = false;
+			RID version;
+		} compute_raster;
+		PipelineHashMapRD<ComputeRasterKey, ShaderData, void (ShaderData::*)(ComputeRasterKey)> compute_raster_pipelines;
+		RID _compute_raster_compile(bool p_visibility);
+		void _create_compute_raster_pipeline(ComputeRasterKey p_key);
+		void _free_compute_raster();
+		// Depth-only draws whose every covered pixel is written at the vertices' own depth.
+		bool compute_raster_ok() const {
+			return !uses_alpha && !uses_alpha_clip && !uses_alpha_antialiasing && !uses_depth_prepass_alpha && (!uses_discard || discard_only_camera_cutout) && !writes_depth && !uses_point_size && !uses_particle_trails && !wireframe && !uses_position && depth_draw != DEPTH_DRAW_DISABLED && depth_test == DEPTH_TEST_ENABLED;
+		}
 
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
@@ -626,7 +670,6 @@ public:
 		virtual bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty);
 		// The material's uniforms and textures for the instance state pass (its set 3), made on first use.
 		RID instance_state_uniform_set;
-		RID get_instance_state_uniform_set();
 		// The same uniforms and textures for the visibility resolve version (stage visibility differs), made on first use.
 		RID visibility_resolve_uniform_set;
 		RID get_visibility_resolve_uniform_set();
@@ -657,22 +700,17 @@ public:
 	String visibility_resolve_defines;
 	RID visibility_resolve_default_shader_rd; // the default material's resolve version: the render pass set's layout
 	bool visibility_resolve_supported() const;
+
+	// The compute rasterizer's versions (ShaderData::compute_raster).
+	SceneComputeRasterShaderRD compute_raster_shader;
+	ShaderCompiler compute_raster_compiler;
+	bool compute_raster_initialized = false;
+	bool compute_raster_supported = false;
+	bool compute_raster_initialize(); // false: unsupported; call on the render thread.
 	bool visibility_resolve_initialize(); // false: unsupported or failed; call on the render thread.
 
-	// Instance state pass (docs/ideas/gpu-driven-plants.md).
-	enum {
-		INSTANCE_STATE_SET_BASE = 0, // samplers, global shader uniforms
-		INSTANCE_STATE_SET_MULTIMESH = 1, // records, state
-		INSTANCE_STATE_SET_FRAME = 2, // dispatch parameters, frame
-		INSTANCE_STATE_SET_MATERIAL = 3,
-		INSTANCE_STATE_SAMPLERS_BINDING_FIRST_INDEX = 3,
-	};
-	InstanceStateShaderRD instance_state_shader;
-	ShaderCompiler instance_state_compiler;
-	RID instance_state_default_version;
-	RID instance_state_default_shader_rd;
-	RID instance_state_base_uniform_set;
-	RID get_instance_state_base_uniform_set();
+	RendererRD::InstanceStateRD instance_state_pass; // docs/ideas/gpu-driven-plants.md
+	static RendererRD::InstanceStateRD::Material _instance_state_material(RID p_material);
 	bool emulate_point_size = false;
 	bool depth_prepass_enabled = false;
 
@@ -716,6 +754,7 @@ public:
 	void enable_multiview_shader_group();
 	void enable_advanced_shader_group(bool p_needs_multiview = false);
 	void enable_visibility_ids_shader_group();
+	void enable_depth_visibility_ids_shader_group(bool p_motion);
 	void enable_prepass_motion_shader_group();
 	void enable_oit_shader_group(bool p_needs_multiview = false);
 	// rendering/oit/extinction_revealage (restart): the revealage target sums optical depth -ln(1 - alpha) with

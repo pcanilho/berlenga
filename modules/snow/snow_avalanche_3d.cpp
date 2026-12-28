@@ -128,7 +128,7 @@ float SnowAvalanche3D::_slope_at(const SnowCover3D *p_cover, int p_x, int p_z) c
 	return Math::atan(Math::sqrt(dx * dx + dz * dz));
 }
 
-void SnowAvalanche3D::_track_recent(SnowCover3D *p_cover) {
+void SnowAvalanche3D::_track_recent(SnowCover3D *p_cover, bool p_bare) {
 	// The new snow since it last bonded, per cell: new snow adds to it (its age the mass-weighted mean), it ages
 	// with the cover's hours, a week bonds it, and it is never more than the pack. The cover calls this at the end
 	// of every update (main thread, its cells finished), so no update's snow or hours are missed.
@@ -143,7 +143,10 @@ void SnowAvalanche3D::_track_recent(SnowCover3D *p_cover) {
 		recent_age.fill(0.0f);
 		recent_pack.resize(n * n);
 		recent_pack.fill(0.0f);
+		recent_none = false;
 		recent_res = n;
+		recent_origin = p_cover->origin_cell;
+	} else if (recent_origin != p_cover->origin_cell && recent_none) {
 		recent_origin = p_cover->origin_cell;
 	} else if (recent_origin != p_cover->origin_cell) {
 		const Vector2i d = p_cover->origin_cell - recent_origin;
@@ -169,7 +172,9 @@ void SnowAvalanche3D::_track_recent(SnowCover3D *p_cover) {
 	}
 	const float hours = p_cover->last_step_hours;
 	const bool has_new = p_cover->cell_new_depth.size() == n * n;
-	for (int i = 0; i < n * n; i++) {
+	const bool rest = recent_none && p_bare; // none before and none now: the age of no snow is not read
+	bool none = true;
+	for (int i = 0; i < (rest ? 0 : n * n); i++) {
 		const float add = has_new ? MAX(p_cover->cell_new_depth[i], 0.0f) : 0.0f;
 		float r = recent[i];
 		float a = recent_age[i] + hours;
@@ -197,7 +202,9 @@ void SnowAvalanche3D::_track_recent(SnowCover3D *p_cover) {
 		}
 		recent.write[i] = r;
 		recent_age.write[i] = a;
+		none = none && r <= 0.0f && depth <= 0.0f;
 	}
+	recent_none = none;
 	_glide_advance(p_cover, hours);
 	_bury_crowns(p_cover);
 }

@@ -103,6 +103,7 @@ layout(push_constant, std430) uniform Params {
 	float uv_scale_x;
 	float uv_scale_y;
 	uint pad;
+	ivec4 region; // the pixels to filter: from (xy), to (zw, not included)
 }
 params;
 
@@ -111,14 +112,14 @@ layout(rgba16f, set = 1, binding = 0) uniform restrict writeonly image2D dest_im
 layout(set = 2, binding = 0) uniform sampler2D source_depth;
 
 void do_filter(inout vec3 color_accum, inout vec3 divisor, vec2 uv, vec2 step, bool p_skin) {
+	vec2 texel = 1.0 / vec2(textureSize(source_image, 0));
+	vec2 region_min = (vec2(params.region.xy) + 0.5) * texel;
+	vec2 region_max = (vec2(params.region.zw) - 0.5) * texel;
 	// Accumulate the other samples:
 	for (int i = 1; i < kernel_size; i++) {
 		// Fetch color and depth for current sample:
-		vec2 offset = uv + kernel[i].y * step;
-		if (any(lessThan(vec2(params.uv_scale_x, params.uv_scale_y), vec2(1.0)))) {
-			// Kept inside the rendered part (half a texel in), as the sampler keeps a whole-screen read inside.
-			offset = min(offset, vec2(params.uv_scale_x, params.uv_scale_y) - 0.5 / vec2(textureSize(source_image, 0)));
-		}
+		// Kept inside the region (half a texel in), as the sampler keeps a whole-screen read inside.
+		vec2 offset = clamp(uv + kernel[i].y * step, region_min, region_max);
 		vec4 color = texture(source_image, offset);
 
 		if (abs(color.a) < 0.001) {
@@ -140,9 +141,9 @@ void do_filter(inout vec3 color_accum, inout vec3 divisor, vec2 uv, vec2 step, b
 
 void main() {
 	// Pixel being shaded
-	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy) + params.region.xy;
 
-	if (any(greaterThanEqual(ssC, params.screen_size))) { //too large, do nothing
+	if (any(greaterThanEqual(ssC, params.region.zw))) { //too large, do nothing
 		return;
 	}
 

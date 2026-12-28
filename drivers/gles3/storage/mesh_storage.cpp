@@ -601,6 +601,17 @@ void MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p_surface, in
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
+void MeshStorage::mesh_surface_set_index_count(RID p_mesh, int p_surface, int p_count) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	ERR_FAIL_COND_MSG(s->index_buffer == 0 || s->lod_count > 0, "Only a surface with indices and without levels of detail can draw a part of them.");
+	const bool index_16 = s->vertex_count <= 65536 && s->vertex_count > 0;
+	ERR_FAIL_COND_MSG(p_count < 1 || uint32_t(p_count) > s->index_buffer_size / (index_16 ? 2 : 4), "The index count is outside the surface's index buffer.");
+	s->index_count = p_count;
+}
+
 void MeshStorage::mesh_surface_set_material(RID p_mesh, int p_surface, RID p_material) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);

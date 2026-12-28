@@ -114,6 +114,98 @@ their drip rate and from eaves it finds by casting down a grid round the camera 
 above and drop below), the eaves draining a roof store over `roof_drain_time`. The drips keep falling
 after the rain stops, as under real trees.
 
+## The shelter while nothing falls (24 Dec)
+
+The shelter height field is the scene under it drawn from above. While its camera stands still the renderer keeps what
+does not move; a camera that walks sees another field every frame, so every plant under the 32 m of the rain's and the
+16 m of the snow's was drawn whole again, twice a frame, in dry weather too. OpenMW's precipitation occlusion map is drawn
+only while a weather particle system is active (its merge request 1328), and so is this one now: with nothing in the air
+the field stays where it was, hidden from other particles, and moves to the camera and is drawn before the particles of the
+first frame that has any. `docs/bench/rain/shelter_test.gd` starts rain and snow after a dry walk to a roof the field never
+saw. PERF_FEATURES counts `height_field_draws`, `height_field_ktris` and `shelter_idle`.
+
+## The shelter while it rains (24 Dec)
+
+On the RTX 4090 (raster, valley, on foot, dry, before the section above) this height field took 151 to 405 ms of card time
+a frame, 278 on average, of about 320. Two reasons, and both held in rain after that fix:
+
+- Its pass set up no view for the GPU cull, so every copy of every plant tile it touches was drawn whole, at full detail.
+- It moved with the camera, and what stands still in it is kept only while it stands still.
+
+What it does now is what engines do for the sun's shadow, the same picture from another direction:
+
+- **Copies culled one by one, detail by the texel**, as a cascade's kept layer. A field of 20 m over 2,000 copies keeps 43.
+- **Steps instead of sliding.** The field snaps to 4 m in the world (`ShelterPlace`), larger by a step than what it covers.
+  Cascades snap to texels for steadiness, clipmaps (Unreal's virtual shadow maps) to pages to keep them. The first
+  update after a step draws straight into the kept layer when the last layer had been of use.
+- **What sways where it stands is kept** when it declares how far (`vertex_motion_bound`): grass and trees. Unreal stops such
+  materials from invalidating its shadow pages past a distance (`r.Shadow.Virtual.Cache.MaxMaterialPositionInvalidationRange`).
+  Drops land on a crown as it stood at the last step. What moves its vertices by an undeclared amount (waves, the
+  ground patch with its prints) and what goes places is drawn on every frame, over the layer.
+- **New plant tiles wait.** A walk brings and drops about a hundred grass tiles a second. A new one is drawn over the layer, and
+  one that has gone stays in it, until the layer is 30 frames old. Anything else that goes or changes has the layer
+  drawn again at once.
+
+Counted in the valley, 80 m on foot in rain, 400 frames, on lavapipe with the draws skipped: the whole field was drawn 62 times
+(`height_field_whole`), once in 1.3 m of way, where it was drawn in every frame. The render thread's preparation of the field went
+from 17 to 29 ms a frame to about 0.5. No plant tiles had arrived in that cloud run, only the grass, so it says nothing about the triangles saved,
+and there is no 4090 time yet.
+
+Counted again at 60 fps steps (`--fixed-fps 60`), 4 m/s, 4 to 23 plant tiles there:
+
+| | frames | draws a frame | drawn whole |
+|---|---|---|---|
+| rain, standing | 300 | 1.0 | 2 |
+| rain, walking | 300, 500 | 1.1 | 32, 30 |
+| snow after rain, standing (drips and flakes, a field each) | 300 | 2.0 | 4 |
+| snow after rain, walking | 300, 500 | 2.1 | 43, 61 |
+
+Most draws are only what moves, about 1.1 million triangles, nearly all of them the ground patch. The 4090 drew the old
+field's 780 million in about 180 ms, so by that rate a patch is a quarter of a millisecond (an estimate).
+
+**Plants that arrive.** VegetationField3D keeps the plants of several tiles in one MultiMesh, written when a tile comes or
+goes, and what was written counted as moving for 90 frames, as a shadow's casters do: up to 50 of them were drawn on every
+frame over a layer that could have held them. A MultiMesh now counts as moving for 8 frames, then waits for the layer's next
+drawing like a new one, unless it had been written in the 90 frames before: one written again and again stays among the
+moving ones. `docs/bench/rain/arrivals_test.gd`: one written once was drawn 91 times, now 31. The layer is
+still drawn again for tiles at most once in 30 frames.
+
+`docs/bench/rain/shelter_test.gd`: rain and snow each draw it 8 times in 30 m, and stop on the same roofs.
+`docs/bench/heightfield_cache` compares the field itself, texel for texel: kept against drawn whole (`--cache=0`), and copies
+culled against a node each (`--single`).
+
+Left: the ground patch round the player, a million triangles, is still drawn on every frame. A scrolling field (only the new
+strip drawn, as clipmaps do) would save more of each step.
+
+## What a splash costs (24 Dec)
+
+At 8 mm/h the box holds its 200,000 drops, 23,000 of them in view at 1080p. A streak is 1.5 pixels wide, and all of them
+together shade under a million pixels. The splashes, 3,000 in view, shaded 2.6 million, more than the picture has: a
+splash's quad spanned everything its droplets would ever reach (0.4 by 0.08 m), and one pixel in several thousand held
+one of its eight droplets (a millimetre across, a sixteenth of a pixel at the median distance).
+
+Particle trimming is the known cure for quads that are mostly empty: Persson's
+[particle trimmer](https://www.humus.name/index.php?ID=266) (2009) hugs the sprite's opaque part with a polygon, and Unreal's Niagara
+does it from the texture ([sprite cutouts](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/NiagaraSpriteRendererProperties)),
+frame by frame of a flipbook. A splash has no texture, but its droplets are ballistic, so the particle step knows where
+all eight are: `rain_splash_box()` puts the quad round them, the crown or the jet, half a pixel wider, and hands the
+rectangle to the material in the particle's colour. That is 0.3 million pixels, with the same picture: over
+ten moments on the software renderer 15 to 33 pixels of two million differ, by 1 or 2 of 255 but for a single dot.
+
+Four faults hid in the old one, and the comparison showed them:
+
+- A splash started under the ground. The engine tells a particle where it touched something at the place it had before this step;
+  the step was taken first, so the push out of the ground fell 10 cm short.
+- It then climbed. The quad's centre was read back as the impact on the next step, half the splash's height higher each
+  time, out of the ground and up to half a metre into the air.
+- Its last contact counted for the drop that took its place at the top of the box, which splashed in the sky.
+- Its seed was interpolated over the quad, and a rounding of a seed is another seed: every pixel drew another splash, so the
+  droplets were noise. It is `flat` now.
+
+`docs/bench/rain/splash_test.gd` paints every splash's rectangle: 28% of an open floor, none over the horizon; before, 88%
+and some in the sky. In the raster valley (640x360 at 0.75, rain in 24 of 24 timed frames, 200,000 drops) the transparent
+pass went from 224 to 194 ms on the software renderer; in the dry under the same clouds it is 29.
+
 ## Step 4b: rain and drips on moving bodies (built 23 Nov; Paulo: PhysX for rain)
 
 Gap: drops land on the shelter heightfield (the topmost surface, rendered once round the camera) and a height map

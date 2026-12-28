@@ -57,16 +57,18 @@ public:
 	// three half-axes, each scaled to its half extent), then this frame's.
 	static constexpr int MAX_BOXES = 32;
 
-	// The compute shader is made once, not per solver (= per cloth build): glslang's compile and the driver's shader
-	// creation took ~25 ms a build. The SPIR-V is shared; on the main device so are the shader and pipeline, freed by
-	// free_shared(). A solver on a local device makes its own from the shared SPIR-V (owns_shader).
+	// On the main device these are made once for every solver (= every cloth build), and free_shared() frees them. A
+	// solver on a local device makes its own (owns_shader).
 	RID shader, pipeline;
 	bool owns_shader = false;
-	RID buf_params, buf_rest, buf_skin_idx, buf_skin_w, buf_bones, buf_target, buf_target_prev;
-	RID buf_pos, buf_prev, buf_constraints, buf_tethers, buf_capsules, buf_adj_offsets, buf_adj_pairs;
+	RID buf_params;
+	// The shader's arrays live in three buffers: phones may bind few of them (see skinned_cloth.glsl).
+	RID buf_garment, buf_particles, buf_cells;
 	RID tex_pos, tex_nrm;
-	RID buf_rest_normal, buf_target_normal;
-	RID buf_cell_head, buf_cell_next, buf_self_delta;
+	static constexpr int PARTICLE_ARRAYS = 6; // position, previous, target, previous target, target normal, self collision
+	static constexpr int START_COLLIDERS = 7;
+	static constexpr int START_BONES = 8;
+	int32_t starts[12] = {}; // where each array starts in buf_garment, in vec4: the shader's starts, starts2 and starts3
 	int hash_size = 1; // self-collision hash table, power of two
 	RID uniform_set;
 
@@ -86,6 +88,7 @@ public:
 	void rt_free_buffers();
 	void rt_free(Ref<SkinnedClothSolverGPU> p_self);
 
+	static void prepare(); // starts compiling its shader, on a worker thread
 	static void free_shared();
 
 	~SkinnedClothSolverGPU();

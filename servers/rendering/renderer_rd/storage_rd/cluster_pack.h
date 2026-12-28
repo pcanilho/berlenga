@@ -42,6 +42,7 @@
 // The first-named bits and references back are the reuse coding of Kuth et al., "Towards Practical Meshlet Compression"
 // (2024), kept per corner rather than per strip triangle, so leaves of a few triangles need no strips.
 struct ClusterPack {
+	static constexpr uint32_t VERSION = 1; // Of the layout above: packs are kept on disk (mesh_storage_levels.cpp).
 	static constexpr uint32_t HEADER_WORDS = 4;
 	static constexpr uint32_t ROW_WORDS = 10;
 	static constexpr uint32_t GROUP_WORDS = 5;

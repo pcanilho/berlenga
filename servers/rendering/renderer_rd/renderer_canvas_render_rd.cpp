@@ -754,6 +754,22 @@ void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p
 				if (md->shader_data->uses_time) {
 					time_used = true;
 				}
+				if (md->shader_data->uses_vertex_id) {
+					// Before any draw list: these meshes' vertices keep the numbers they were given.
+					for (const Item::Command *c = ci->commands; c; c = c->next) {
+						if (c->type == Item::Command::TYPE_MESH) {
+							mesh_storage->mesh_keep_whole(static_cast<const Item::CommandMesh *>(c)->mesh);
+						} else if (c->type == Item::Command::TYPE_MULTIMESH) {
+							mesh_storage->mesh_keep_whole(mesh_storage->multimesh_get_mesh(static_cast<const Item::CommandMultiMesh *>(c)->multimesh));
+						} else if (c->type == Item::Command::TYPE_PARTICLES) {
+							RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+							const RID particles = static_cast<const Item::CommandParticles *>(c)->particles;
+							for (int pass = 0; pass < particles_storage->particles_get_draw_passes(particles); pass++) {
+								mesh_storage->mesh_keep_whole(particles_storage->particles_get_draw_pass_mesh(particles, pass));
+							}
+						}
+					}
+				}
 			}
 		}
 
@@ -1516,6 +1532,7 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	uses_screen_texture_mipmaps = false;
 	uses_sdf = false;
 	uses_time = false;
+	uses_vertex_id = false;
 	_clear_vertex_input_mask_cache();
 
 	if (code.is_empty()) {
@@ -1541,6 +1558,7 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["texture_sdf"] = &uses_sdf;
 	actions.usage_flag_pointers["texture_sdf_normal"] = &uses_sdf;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
+	actions.usage_flag_pointers["VERTEX_ID"] = &uses_vertex_id;
 
 	actions.uniforms = &uniforms;
 

@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "water_fft_rows.h"
+
 #include "core/math/vector2.h"
 #include "core/object/ref_counted.h"
 #include "core/os/mutex.h"
@@ -62,7 +64,8 @@ public:
 	// Dispersive mode (eWave): the field goes through a complex FFT (the
 	// ocean's shared-memory row FFT), the mode step, and back.
 	bool dispersive = false;
-	RID shader_fft, pipeline_fft, shader_modes, pipeline_modes;
+	RID shader_modes, pipeline_modes;
+	WaterFFTRows fft_rows;
 	RID buf_spec_a, buf_spec_b, buf_spec_c, buf_fft_rows_params, buf_fft_cols_params, buf_dummy_in, buf_dummy_out;
 	RID uset_post, uset_rows, uset_cols, uset_modes;
 
@@ -70,6 +73,7 @@ public:
 	// of cell 0's corner) they were computed at.
 	Mutex cache_mtx;
 	Vector<float> height_cache;
+	float height_top = 0.0f; // the highest of them
 	Vector2 cache_origin;
 
 	void rt_compile(Ref<WaterWakeSolverGPU> p_self);
@@ -129,6 +133,8 @@ public:
 	// Height (m) at world xz from the last readback (a few frames behind); 0
 	// outside the grid. The weight fades to 0 toward the grid's edge.
 	float sample_height(const Vector2 &p_world_xz) const;
+	// The highest the wake stands (m, 0 or more), from the same readback.
+	float get_highest() const;
 
 	WaterWakeSolver();
 	~WaterWakeSolver();

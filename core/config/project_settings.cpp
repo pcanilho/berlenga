@@ -1780,6 +1780,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("display/window/frame_pacing/android/enable_frame_pacing", true);
 	GLOBAL_DEF("display/window/frame_pacing/android/performance_hints", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "display/window/frame_pacing/android/swappy_mode", PROPERTY_HINT_ENUM, "pipeline_forced_on,auto_fps_pipeline_forced_on,auto_fps_auto_pipeline"), 2);
+	GLOBAL_DEF("display/window/frame_pacing/ios/steady_frame_rate", true);
 
 #ifdef DISABLE_DEPRECATED
 	custom_prop_info["rendering/driver/threads/thread_model"] = PropertyInfo(Variant::INT, "rendering/driver/threads/thread_model", PROPERTY_HINT_ENUM, "Safe:1,Separate");
@@ -1811,7 +1812,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("debug/settings/crash_handler/message",
 			String("Please include this when reporting the bug to the project developer."));
 	GLOBAL_DEF("debug/settings/crash_handler/message.editor",
-			String("Please include this when reporting the bug on: https://github.com/godotengine/godot/issues"));
+			String("Please include this when reporting the bug on: https://github.com/pcanilho/berlenga/issues"));
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/occlusion_culling/bvh_build_quality", PROPERTY_HINT_ENUM, "Low,Medium,High"), 2);
 	GLOBAL_DEF_RST("rendering/occlusion_culling/jitter_projection", true);
 
@@ -1843,13 +1844,16 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_RST("rendering/rendering_device/parallel_command_recording", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/async_compute", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_fill", true);
+	GLOBAL_DEF("rendering/rendering_device/async_compute_builds_beside_draws", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_quiet_main_queue", false);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_frame_overlap", true);
 	GLOBAL_DEF("rendering/rendering_device/engine_order", true);
+	GLOBAL_DEF("rendering/rendering_device/pass_overlap", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_lighting", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_sky_screen", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/forward_clustered/debug/motion_pass_diagnostic", PROPERTY_HINT_ENUM, "Off,Vertex Only,Skip"), 0);
 	GLOBAL_DEF("rendering/forward_clustered/visibility_resolve", false);
+	GLOBAL_DEF("rendering/forward_clustered/visibility_resolve_multimesh", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::BOOL, "rendering/rendering_device/pipeline_cache/enable"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/rendering_device/pipeline_cache/save_chunk_size_mb", PROPERTY_HINT_RANGE, "0.000001,64.0,0.001,or_greater"), 3.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/rendering_device/pipeline_cache/max_size_mb", PROPERTY_HINT_RANGE, "1,2047,1"), 1024);

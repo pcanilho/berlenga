@@ -167,9 +167,22 @@ cluster-based acceleration structures.
     step at all its levels' bytes); the view's first step always runs, so a grove's tens-of-MB level still lands one a
     view. It matches the geometry pool's pace (`rendering/streaming/max_page_uploads`, 64 pages of 128 KB = 8 MB a frame,
     geometry-streaming-pool.md). 0 restores one step a view.
-  - Next, if the 4090 shows the uploads matter: weld piece vertices that sit on a source vertex or source edge (now
-    one per piece corner per triangle, about 3 times the source's vertices), which cuts the upload and the cage
-    memory.
+  - The first frames (24 Dec): since the near plants' triangle budget (vertex_capture_triangle_budget) every plant group
+    near the camera is captured whole until its cages are there, so how soon they come is a cost a player sees: at a
+    start, and at every new kind of plant walked up to. A bamboo meadow asks for 97 at once. Counted there, 90 of them:
+    29 ms of worker time and 2.75 MB each on average, the largest 320 ms and 23.5 MB. Three things held them up, none of
+    them the work itself:
+    - Eight builds under way at most, two of them on workers, started once a view, and each takes several frames to read
+      its mesh back: two a frame at best. Now as many as 32 MB of source meshes allow, 32 at most, on up to half
+      of the threads the worker pool gives to low priority tasks (2 to 8), which terrain and plant tiles share.
+    - Three vertices a triangle. Pieces now share the vertices they have on the mesh's own vertices and edges, where
+      every attribute is the same from both sides: 2 to 3 times fewer bytes to upload and to keep, the same picture.
+    - First come, first served. Now the nearest plants' go first, and those the camera left
+      behind last.
+    - Counted again, default settings, 32 worker threads: all 97 there by frame 40, before by frame 95.
+    - Not done: the finished cages on disk. The paper cuts them in a preprocessing step, and the world cache could hold
+      them, but it would save only the worker time: about a frame for a plant walked up to, about a second and a half of
+      two threads at a start.
 
 ## Step 3 design (4 Dec)
 
@@ -192,3 +205,29 @@ What the code has, and how cage animation fits it:
 - **Shading.** Normals already follow the instance transform's inverse transpose; the hit's vertex() re-run sees the
   rest attributes of the piece mesh, as it does for the plain rest mesh today.
 
+## Corners take the plant's motion, not one leaf's (24 Dec)
+
+A dump of the grass bench's cages in a 7 m/s wind (captured corners, jobs, tables) showed corners up to 2 m away from
+where the plant's bend puts them, on plants 1.8 m wide. The cause is the plant shader's leaf card block, not the wind. A
+card scales about its own pivot: past a few metres some cards shrink to nothing and the rest grow up to 2.8 times
+(card reduction). A cage corner stands up to a cell off the mesh with the inputs of its nearest vertex, so it ran the
+same code and was pulled onto that leaf's pivot, or thrown out from it, and took every leaf in the tets around it along. The
+card's swing about its base did the same at a smaller scale.
+
+Two costs came of it: far plants were traced torn, and the cage's level pick (cage-lod.md) read the tearing as sway,
+so those plants never left L0. In that dump 1,000 of 13,131 copies would sit at L0 at 1080p, with 88 % of the records.
+
+`IN_RT_CAGE` is a built-in, true only while a cage's corners are captured (a flag of the capture's draw, so no shader
+version is added). The plant shader leaves its card block out there. The bend, the trample, snow, fire and the far scale
+stay, and the cage's leaves keep their full size, all of them, as a rested or rigid copy's do. The paper's cages carry
+bones alone, which have no such term; it lists small motion and sharp deformations as what cages do not suit.
+
+Checked in the cages bench (`--plant=18 --face-grove --mode=cage --budget=1 --near=20 --far=36 --fov=14 --wind=7`, bramble
+leaves 20 to 28 m away): the corners' largest distance from the best affine fit of the plant's pose falls from 1.34 m
+to 0.21 m, which is the canes' own sway, and the mean difference to a full capture of every vertex from 7.3 to 6.1 levels of 255 (one
+frame, 2 samples). Bracken 2 to 14 m away: 5,030 records at frame 60 instead of 7,957.
+
+The meadow of `docs/bench/grass --undergrowth=bracken --wind=7,0` (13,131 caged copies, frame 75), its corners read back
+and put through the level pick at the 1 px tolerance of a 1920x1080 picture: 74,128 records before, 17,312 after, of
+which 13,131 are the one record every copy needs. Copies at the finest level: 454 before, 35 after. A level for each
+block of a cage instead of each copy would have left 54,424 before; after, it leaves 16,792, so it isn't built.

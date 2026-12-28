@@ -92,6 +92,10 @@ private:
 	bool carried_on = false;
 	double _after_page(double p_fraction) const { return page_share + (1.0 - page_share) * p_fraction; }
 
+	// --fixed-fps: the frame that adds the scene waits for its load, so every launch draws as many frames before the
+	// scene's first one, and TIME, physics and the frame count stand alike there however fast it loaded.
+	bool fixed_rate = false;
+
 	uint64_t start_usec = 0;
 	uint64_t last_step_usec = 0;
 	uint64_t minimum_usec = 0;
@@ -131,6 +135,7 @@ public:
 	static constexpr double INTRO_LENGTH = 2.3;
 
 	void setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::SplashStretchMode p_stretch_mode, bool p_use_filter, bool p_default_image, uint64_t p_minimum_display_msec);
+	void set_fixed_rate(bool p_fixed) { fixed_rate = p_fixed; } // Before start_scene_load().
 	Error start_scene_load(const String &p_path);
 
 	void release(bool p_fade = true);

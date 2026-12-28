@@ -174,4 +174,35 @@ TEST_CASE("[HashMap] Sort") {
 	}
 }
 
+TEST_CASE("[HashMap] Small maps have a small table, and keep their elements and order as it grows") {
+	HashMap<int, int> map;
+	const uint32_t first = map.get_capacity();
+	CHECK(first < 23);
+	for (int i = 0; i < 100; i++) {
+		map.insert(i * 7, i);
+		CHECK(map.size() == uint32_t(i + 1));
+		CHECK(map.size() <= map.get_capacity());
+		int expected = 0;
+		for (const KeyValue<int, int> &E : map) {
+			CHECK(E.key == expected * 7);
+			CHECK(E.value == expected);
+			expected++;
+		}
+		CHECK(expected == i + 1);
+	}
+	HashMap<int, int> few;
+	few.insert(1, 1);
+	few.insert(2, 2);
+	few.insert(3, 3);
+	CHECK(few.get_capacity() == first);
+	HashMap<int, int> copy(few);
+	CHECK(copy.size() == 3);
+	CHECK(copy[3] == 3);
+	CHECK(few.erase(2));
+	few.insert(4, 4);
+	CHECK(few.get_capacity() == first);
+	CHECK(few.has(4));
+	CHECK_FALSE(few.has(2));
+}
+
 } // namespace TestHashMap

@@ -136,7 +136,8 @@ module. Two changes from the plan above, both measured:
 What it does:
 
 - Blades on a jittered world grid seeded by position hash, grouped into clumps
-  (`clump_size`) that share height, facing, lean and dryness, as in Ghost of Tsushima. The same
+  (`clump_size`) that share height, lean and dryness, as in Ghost of Tsushima (each blade faces its
+  own way, see "Which way blades face"). The same
   ground always grows the same blades.
 - Rules from a `PlantSpecies` over a `TerrainDataMap3D` (slope, wetness, water depth, distance
   to water), the same rules as placement. No blades under water by default.
@@ -447,6 +448,48 @@ What stays on the CPU per tile: the candidate list, the rules grid and the Multi
 Moving candidates to the GPU would need compaction and a count the CPU does not have; not worth
 it until the PC shows the remaining cost matters. GPU time per tile needs the PC.
 
+### Tiles filled on workers (24 Dec 2026)
+
+What stays on the CPU per tile was still done in the frame that asked for the tile: about 2,900 near and far tiles in
+100 m of the valley. A tile is now a job: the main thread copies what the scene knows (stones, wear, the undergrowth's shade), a
+worker works out the candidates and the rules grid, and the main thread makes the MultiMesh and starts the GPU fill. The
+old tile is drawn until its successor takes its place, four updates after its start. When the workers are behind, a tile
+comes when it is ready (after 60 updates more the frame does wait): in the first version every late tile held its frame
+up, 725 of 2,939 on a walk with four busy cores; now none did of 2,940.
+
+Still filled at once: a field's first tiles, `still_shot`, the editor, `max_tiles_per_frame` 0, and tiles that a hole, a
+crop field or a keep-out area cuts, whose shapes only the main thread may read. What changes only part of the ground (a burn, a
+keep-out area, a hole, a mound) starts the tiles on their way there again (`_fill_outdate()`): they read the ground as it was,
+and once in place they would keep those blades for good. `docs/bench/grass/tile_fill_test.gd` holds
+the two ways against each other blade for blade, with a burn, a keep-out area, stones and a path that come and go while
+tiles are on their way. PERF_FEATURES counts `grass_tiles`, `grass_tiles_worker` and
+`grass_tiles_waited`.
+
+### The undergrowth's shade, kept per tile (24 Dec 2026)
+
+A tile is filled again each time the camera has come a quarter of its size nearer, with more blades on the same ground. Each
+fill asked the undergrowth field (`undergrowth_field`) for its shade on up to 33 x 33 points, and each point read some twenty
+fields of the ground map for the species' rules. Over a 1,200 frame walk through the valley 1,428 of 1,830 fills of far
+tiles, and two of three near ones, asked about a tile that had been asked about before.
+
+Unreal's landscape does not ask twice either: each landscape component bakes the density of its grass types once into grass
+data of its own (`FLandscapeComponentGrassData`), and the instances are built from that as often as the view wants them; it
+is thrown away when the ground or its layers change. Here `VegetationField3D::sward_grid()` keeps, per tile
+(`VegetationSwardGround`), how well the ground suits each species that shades the sward: what the map and the rules alone
+decide. What changes in play is asked again at every fill: the crowns' shade, root pits, the stand, burn and sand context, and
+the species' density. What is kept says what it was made for: the map and its bake (`TerrainDataMap3D::get_bake_count()`), a
+hash of the rules (`PlantSpecies::hash_site_rules()`) and the points, and is made anew when one differs. Species the ground
+suits nowhere in the tile take no room. A field keeps at most 2 million values (8 MB).
+
+The blades are the same: a walk that compared every value with a fresh one found no difference (2,223,141 points; 5,120 of 7,453 fills used what was kept).
+`tile_fill_test.gd` (case 6) compares refilled tiles with a new field's after the undergrowth's patches, slopes, density or the
+ground changed; a unit test (`test_sward_rules.h`) changes every property of PlantSpecies and wants the hash to follow
+whatever changes the suitability. That test found that a field kept the ground heights of its first bake: blades stood at the
+old heights after the ground was baked again. They are read again after each bake now.
+
+PERF_FEATURES counts `grass_shade_grids` and `grass_shade_grids_kept`; and `grass_flood_maps` and `grass_flood_maps_dry` for
+the flood marks ([water.md](water.md), "High-water marks").
+
 ### GPU grass per frame, checked again (6 Dec 2026)
 
 Asked whether to switch to Ghost of Tsushima's scheme (no stored blades, regenerated every frame). Newest sources:
@@ -666,6 +709,29 @@ Built:
   up and the tint 50% towards the large-scale drift (Ghost of Tsushima's common normal). Done in vertex() from the
   fade band, so the shadow pass and the path tracer see the same.
 - Cost: a few ALU per vertex; no new data.
+
+## Which way blades face (built 23 Dec)
+
+A terrain picture showed hard-edged light and dark patches with straight sides in short turf, in raster and path
+tracing alike. The blades of a clump shared one direction (within 46 degrees, after Ghost of Tsushima) and leaned that
+way, so each 1.2 m Voronoi cell caught the sun as one tilted sheet and met the next along a straight line.
+
+What real swards do:
+
+- Sonohat et al. 2002 (Plant, Cell & Environment 25, 529) digitised tall fescue with white clover in 3D: the fescue's
+  leaves stand at 66 degrees on average, and although it was sown in rows its leaves lay at random between the clover's.
+- Combes et al. 2011 (Annals of Botany 108, 1203) digitised four clover swards: leaflet azimuths are uniform over the
+  whole sward, in every layer and in every slice of it.
+- Evers 2006 (Wageningen thesis, spring wheat, 281 shoots): most successive leaves on a shoot stand near 180 degrees
+  apart, so even one tiller has no common side.
+
+We found no measured azimuths for a pure grass sward, so an even spread is read from the three together.
+
+So a blade's yaw is its own hash, even all round (`blade_yaw()`), and a clump keeps what neighbours do share: height,
+how far they lean and dryness. The clump is looked up from a spot up to 0.35 clump sizes away (`blade_clump()`), so
+neighbouring tussocks grow into each other over about two thirds of a clump instead of meeting along an edge. The same
+in the processor's fill, the GPU's fill and the far colour's bake. Wind, mowing, lodging and trampling still give the
+sward a direction where something laid it over.
 
 ## Grass on burnt ground (built 19 Nov)
 
@@ -887,3 +953,39 @@ Interface (render mode `rt_vertex_rest_variants` on the meadow material, the pat
   other passes both are throwaway locals.
 - Check: grass bench `GRASS_REST=ab --wind=0,0 --out=X.png` saves X_rest.png (rest pose) and X_restvar.png (each
   blade as its variant through its transform); the pair shows the binning's error.
+
+### A hit reads what its blade kept
+
+(24 Dec 2026)
+
+A path traced hit runs vertex() for the varyings. For the blade that was the largest hit shader of the meadow and the
+valley: of its 38,353 instructions 15,859 read the grazing, flood, snow, fire, hay, burn, salt, tint and ground maps
+again, for values that are the same all over the blade.
+
+What others do: Unreal evaluates a material's vertex interpolators at the hit and asks for as little as possible there;
+NVIDIA's path tracing work on Indiana Jones (2025) and Capcom's on RE Engine (GDC 2026) both name the live state and
+size of the hit shaders as the cost to cut, by moving work out of them. A blade already has a pass that runs vertex()
+once a copy, the capture or the rest record, so that is where its values are worked out.
+
+- `RT_KEEP_0` to `RT_KEEP_2` (uvec4, vertex() outs of any spatial shader). In a capture or a rest record pass vertex()
+  writes them; vertex 0's values are kept once a copy, 48 bytes, instead of the capture's copy of vertex()'s inputs, or
+  after a rested tile's records. At a hit (`IN_RAY_TRACING`) they hold what was kept. In other passes they are
+  throwaway locals. Such a shader has no vertex() inputs at a hit: `VERTEX` is the hit itself, on the shaped blade.
+  With `rt_vertex_far_rest` they are kept with a tetrahedral cage's corners alone, for hits on the caged copies and on their
+  mesh parts ([plant-generator.md](plant-generator.md), "The twist's wind is kept with the plant's pose"); a captured copy's
+  hits read zeros.
+- `grass_keep()` packs the blade's pose, bites, snow, melt, salt, regrowth, tint and ground normal; `grass_kept()`
+  unpacks them. The place along the blade is its UV. What changes along the blade (snow height, width, normal) is still
+  worked out at the hit, and so are wetness, frost and wet contact, which weather changes on a blade that rests.
+- A resting tile's records are rewritten when vertex() may answer differently (a map, the camera). When the blades did
+  not move, their joined patch BLAS stays and only the kept values are replaced: the change test leaves them out.
+
+Hit shader (RADV, offline, instructions / registers / spilled / memory reads):
+
+| | Before | After |
+|---|---|---|
+| Camera hit | 38,353 / 221 / 3,047 / 6,729 | 24,076 / 201 / 1,729 / 3,868 |
+| Bounce hit | 32,179 / 191 / 2,065 / 4,786 | 18,650 / 169 / 583 / 1,637 |
+
+Check: `docs/bench/persistent_mm --scene=rest|walk|cut|views --keep=off|on`: the blades' colour comes from a map that is
+rewritten in place, kept with the blade or read at each hit; no pixel may differ (Precheck runs the first).

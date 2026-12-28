@@ -734,6 +734,21 @@ with the grid; a glitter path toward the sun in both. All snow and ground checks
 **Cost.** One hash and a GGX sample per snow hit, the same BRDF work; GPU time and the look with Ray
 Reconstruction on the PC queue before it can be on by default.
 
+**In generated shaders (24 Dec 2026).** The code BaseMaterial3D hands to shader materials (tree leaves and bark are built
+from it) still called stage 5's grid at a hit, so every such hit shader carried the coat lobe and the grid's facet
+counting, in summer too. It now calls `snow_glint_apply_specular()`, which no longer reads `snow_exact_glints`: a grid the
+setting could still reach would keep the coat lobe compiled in. The setting still picks for StandardMaterial3D and
+`SnowSurface3D`. Raster is unchanged.
+
+| RADV, Ray Reconstruction on, before / after | Instructions | VGPRs | Scratch (bytes) | Memory reads |
+|---|---|---|---|---|
+| Tree leaf, camera (with the flutter out, trees.md) | 34499 / 24813 (-28%) | 212 / 204 | 21248 / 19456 | 5490 / 2908 (-47%) |
+| Tree leaf, bounces | 30415 / 21331 (-30%) | 212 / 204 | 20992 / 19200 | 4492 / 2209 (-51%) |
+| Tree bark, camera | 29636 / 27465 (-7%) | 205 / 195 | 19456 / 16896 | 4516 / 4040 (-11%) |
+
+Snowy spruces as shader materials, 16 samples: mean luminance 159.6 against StandardMaterial3D's 159.5, the grid's was
+158.7, and the same facets glint. Image: fork/pt-plant-hits/snowy-spruce-grid-exact-native.png.
+
 Sources: Jakob, Hasan, Yan, Lawrence, Ramamoorthi and Marschner, Discrete stochastic microfacet models,
 SIGGRAPH 2014. Yan, Hasan, Jakob, Lawrence, Marschner and Ramamoorthi, Rendering glints on
 high-resolution normal-mapped specular surfaces, SIGGRAPH 2014. Chermain, Sauvage, Dischler and
@@ -2548,3 +2563,25 @@ threshold and smoothing 0.22 m peak to peak in long gentle swells, mean at 10.9 
 
 Not covered: edges with no finer source than the cells (a melt-out along a shadow line held per cell) keep the
 cubic reconstruction of the cells; the world tier (16 m cells) does not take edits.
+
+## Asleep in summer (24 December 2026)
+
+A valley in July paid for its snow: in a recording of the walk (cloud, main thread) SnowFall3D took 1.0% and SnowCover3D
+2.2%, with no snow anywhere. Both now rest until there is some, as a physics engine lets a body at rest sleep and wakes it
+by what touches it.
+
+- **SnowFall3D** reads the weather each frame (rate, temperature, wind) and ends there when no flake falls or blows, after
+  the one update that told the shaders and the haze so, and after its shelter's 10 seconds. The update that brings the
+  next flake is a whole one: ground, shaders and shelter are of that frame.
+- What counts as none is half a particle: particle i shows from a share of (i + 0.5) / amount. The rain and snow split
+  (Jennings et al. 2018) never ends: at 12 C it leaves a ten millionth of the rain as snow. That kept the shelter map, the
+  whole scene from above, drawn for snow all through such a rain.
+- **SnowCover3D** still steps its cells twice a second, on a worker. On the main thread it leaves out what only a pack or
+  ice reads: salt, a fire's heat and soot for every cell, and the avalanches' record of new snow. It does so when the
+  last update left no snow, no load in the crowns and no ice, and the air over the square's highest cell is above 10 C
+  (half of what falls is snow at 1 C in damp air, at 6 C in the driest). Long steps (10 minutes of weather and more) read
+  everything.
+- Salt that falls while the cover rests belongs to the ground, not to the next pack.
+
+Counters: `snow_fall_asleep`, `snow_cover_asleep`. Test: `docs/bench/snow/asleep_test.gd`, a year of six spells; its YEAR
+lines are the same before and after.

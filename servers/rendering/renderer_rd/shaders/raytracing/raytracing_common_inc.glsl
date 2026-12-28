@@ -298,7 +298,7 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // the light grid no emissive section (RenderRaytracing::update_scene_ubo()), so choosing among them folds away.
 #define RT_FLAG_SCENE_NO_LOCAL_LIGHTS (1u << 12)
 #define RT_FLAG_SCENE_NO_GROUND (1u << 13)
-#define RT_FLAG_SCENE_NO_MUD (1u << 14)
+#define RT_FLAG_SCENE_NO_BLENDED_LAYERS (1u << 14) // No blended surface in the paths' reach: no layers to walk through.
 #define RT_FLAG_SCENE_NO_CANOPY_WET (1u << 15)
 #define RT_FLAG_SCENE_NO_MOVING_WET (1u << 16)
 #define RT_FLAG_SCENE_NO_HAIR (1u << 17) // Neither Hair nor subsurface scattering: rt_sss_walk() folds away as well.
@@ -331,16 +331,19 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_FLAG_SCENE_NO_MEDIA (1u << 22)
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
-// Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
-// lane, bits 2-7 = shadow-caster groups.
+// Scene TLAS masks: bit 0 = opaque camera lane, bit 1 = bounce lane (opaque surfaces the camera sees or that cast
+// shadows), bits 2-7 = shadow-caster groups. The transparent TLAS holds the blended surfaces the camera sees, on bit 1.
 // rendering/pathtracing/tiny_far_cull takes the last group's bit as a camera-only lane (rt_tiny_bit(), 0 when off): tiny far
 // instances sit on it alone, so camera rays meet them and shadow and bounce rays do not.
 #define RT_VIS_MASK (0x01u | rt_tiny_bit())
 #define RT_TMASK_TRANSPARENT 0x02u
 #define RT_SHADOW_GROUPS_MASK 0xFCu
 // Bounce rays also meet shadow-only instances (hidden from the camera, as in raster), so
-// a hidden wall or ceiling still bounces light back into the room.
-#define RT_BOUNCE_MASK ((0x01u | RT_SHADOW_GROUPS_MASK) & ~rt_tiny_bit())
+// a hidden wall or ceiling still bounces light back into the room. They pass blended surfaces, whether these cast
+// shadows or not: raygen peels those from the transparent TLAS (max_transparency_layers_indirect and _reflection).
+#define RT_BOUNCE_MASK 0x02u
+// Every opaque surface and every caster but those of the self-shadowing or tiny lanes the caller takes out.
+#define RT_ANY_CASTER_MASK (0x01u | RT_SHADOW_GROUPS_MASK)
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
 // Ray generation only: hit stages are specialized with these bits cleared (RT_HIT_STAGE_FLAGS_MASK in
@@ -378,11 +381,14 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_INDIRECT_RAY_FLAGS RT_RAY_FLAGS
 #endif
 
-// The sky's visibility ray (rt_sky_visibility(), rt_wf_sky_blocked()) asks whether the bounce ray from the same point
+// The sky's visibility ray (rt_sky_visibility(), rt_wf_sky_visibility()) asks whether the bounce ray from the same point
 // would leave the scene, and the sky's sample is weighed by MIS against that bounce finding the sky. With
 // rendering/pathtracing/opacity_micromap_2state_sky_visibility it reads the micromaps as that bounce ray does
 // (two-state: no any-hit on micromapped cut-outs, the same leaves for both estimators); off, the four-state form and
 // the exact alpha test. docs/ideas/pt-light-ray-cost.md.
+// Where bounces peel blended surfaces it also meets the ones that cast shadows and keeps the light they let through,
+// as the peeled bounce does; where they don't, both pass them.
+#define RT_SKY_VISIBILITY_MASK (get_rt_param(RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT) > 0.0 && get_rt_param(RT_PARAM_TRANSPARENT_COUNT) > 0.0 ? RT_BOUNCE_MASK | (RT_SHADOW_GROUPS_MASK & ~rt_tiny_bit()) : RT_BOUNCE_MASK)
 #ifdef RT_OMM_2STATE_INDIRECT
 #define RT_SKY_VISIBILITY_RAY_FLAGS (rt_material_feature(RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE) ? RT_INDIRECT_RAY_FLAGS : RT_RAY_FLAGS)
 #else
@@ -441,7 +447,8 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 	uvec4 rt_cage_records;
 	// The rest tile table's address (x low, y high): per slot 8 words, the tile's instance data address (2), its
 	// layout, its rest records' address (2), the cage record table index of its first row and its live list's first
-	// word in the rest records. FLAG_REST_VARIANT entries read it.
+	// word in the rest records. FLAG_REST_VARIANT entries read it. z: the word of the cage record table where each record's
+	// plant pose starts (plant_poses.glsl; plus one, 0: none), 0 without a table.
 	uvec4 rt_rest_tiles;
 };
 
@@ -466,10 +473,17 @@ vec3 rt_shadow_payload_round(vec3 p_transmittance) {
 // hardware). The draw hashes the ray and the candidate (instance, geometry, primitive), never a running state, so the
 // any-hit, its shadow callable and the inline query decide each candidate alike in any traversal order, and a frame
 // repeats exactly. Off: filtered down to 1e-3, as before.
-bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, vec3 p_direction, uint p_instance, uint p_geometry, uint p_primitive) {
-	const float threshold = get_rt_param(RT_PARAM_SHADOW_ROULETTE);
+// p_thin_share: above 0 once the ray has passed a thin caster, the share of the rays that filter through those. Its light
+// will be divided by that share (rt_thin_shadow_weight()), so the share is the threshold too: light T under it then
+// arrives as share / share = 1 with chance share * T / share = T, whatever the share, and fewer rays can filter without
+// more noise (docs/ideas/thin-shadow-casters.md, "One roulette, not two").
+bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, vec3 p_direction, uint p_instance, uint p_geometry, uint p_primitive, float p_thin_share) {
+	float threshold = get_rt_param(RT_PARAM_SHADOW_ROULETTE);
 	if (!(threshold > 0.0)) {
 		return max(r_transmittance.r, max(r_transmittance.g, r_transmittance.b)) > 1e-3;
+	}
+	if (p_thin_share > 0.0) {
+		threshold = min(threshold, p_thin_share);
 	}
 	r_transmittance = rt_shadow_payload_round(r_transmittance);
 	const float light = max(r_transmittance.r, max(r_transmittance.g, r_transmittance.b));
@@ -515,6 +529,21 @@ uint rt_thin_shadow_choice = 0u;
 // The share that draw was made with. Read only where the choice is 1 or 2.
 float rt_thin_shadow_choice_share = 1.0;
 
+// The share the ray at hand is drawn with.
+float rt_thin_shadow_share() {
+	return rt_thin_shadow_choice != 0u ? rt_thin_shadow_choice_share : get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
+}
+
+// The share a ray carries to its any-hits and shadow callables, for rt_shadow_transmittance_goes_on(): 0 for a ray that
+// does not filter. In 16 bits, which is what a callable has room for, so that a traced ray and its inline query compare
+// against one value.
+uint rt_thin_shadow_share_code(bool p_filters) {
+	return p_filters ? clamp(uint(rt_thin_shadow_share() * 65535.0 + 0.5), 1u, 65535u) : 0u;
+}
+float rt_thin_shadow_share_decode(uint p_code) {
+	return float(p_code) * (1.0 / 65535.0);
+}
+
 bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
 	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
 	if (rt_shadow_clear_only || !(share > 0.0)) {
@@ -532,7 +561,7 @@ bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
 
 // The weight of the light a ray that rt_thin_shadow_filters() chose found, p_passed: past at least one thin caster.
 float rt_thin_shadow_weight(bool p_filters, bool p_passed) {
-	return p_filters && p_passed ? 1.0 / (rt_thin_shadow_choice != 0u ? rt_thin_shadow_choice_share : get_rt_param(RT_PARAM_THIN_SHADOW_SHARE)) : 1.0;
+	return p_filters && p_passed ? 1.0 / rt_thin_shadow_share() : 1.0;
 }
 
 // RT_PARAM_SELF_SHADOW_MASK: low byte = the SELF_SHADOWING group bit, next byte = the tiny far lane's bit.
@@ -593,10 +622,19 @@ float rt_ndc_depth(vec3 p_world_pos) {
 }
 
 #ifdef DLSS_RR_ENABLED
-layout(set = 0, binding = 9, rgba16f) uniform image2D dlss_rr_diffuse_albedo;
-layout(set = 0, binding = 10, rgba16f) uniform image2D dlss_rr_specular_albedo;
-layout(set = 0, binding = 11, rgba8_snorm) uniform image2D dlss_rr_normal_roughness; // Created R8G8B8A8_SNORM (render_raytracing.cpp).
-layout(set = 0, binding = 12, rg16f) uniform image2D dlss_rr_specular_motion_vectors;
+// Coherent, and rt_velocity_image too: the camera's hit leaves values here that a later hit and raygen act on
+// (dlss_rr_hand_over_specular_motion()), and a reorder between them may move the path to another shader core, whose own
+// cache would still hold the old ones. The hit ends its writes with memoryBarrierImage().
+// Without RT_REFLECTION_MOTION_LATE (rendering/pathtracing/reflection_motion_after_paths) nothing reads them back.
+#ifdef RT_REFLECTION_MOTION_LATE
+#define RT_GUIDE_ACCESS coherent
+#else
+#define RT_GUIDE_ACCESS
+#endif
+layout(set = 0, binding = 9, rgba16f) RT_GUIDE_ACCESS uniform image2D dlss_rr_diffuse_albedo;
+layout(set = 0, binding = 10, rgba16f) RT_GUIDE_ACCESS uniform image2D dlss_rr_specular_albedo;
+layout(set = 0, binding = 11, rgba8_snorm) RT_GUIDE_ACCESS uniform image2D dlss_rr_normal_roughness; // Created R8G8B8A8_SNORM (render_raytracing.cpp).
+layout(set = 0, binding = 12, rg16f) RT_GUIDE_ACCESS uniform image2D dlss_rr_specular_motion_vectors;
 
 // Share of a surface's reflectance leaving through the specular lobe, by Rec. 709 luminance.
 float dlss_rr_specular_share(vec3 p_diffuse, vec3 p_specular) {
@@ -612,22 +650,33 @@ void dlss_rr_write_specular_motion_vector(vec2 p_mv) {
 // DLSS-RR handles near-black albedo; unlike NRD's 0.04 floor, a metal's diffuse must stay ~0 or RR
 // filters part of its reflection as diffuse. Only both guides at zero is invalid (RTXPT floor).
 #define DLSS_RR_MIN_ALBEDO 0.0001
-void dlss_rr_write_albedo_guides(vec3 p_diffuse, vec3 p_specular) {
+void dlss_rr_write_albedo_guides_alpha(vec3 p_diffuse, vec3 p_specular, float p_diffuse_alpha, float p_specular_alpha) {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	vec3 diffuse = clamp(p_diffuse, vec3(0.0), vec3(1.0));
 	vec3 specular = clamp(p_specular, vec3(0.0), vec3(1.0));
 	if (dot(diffuse + specular, vec3(1.0 / 3.0)) < DLSS_RR_MIN_ALBEDO) {
 		diffuse += DLSS_RR_MIN_ALBEDO;
 	}
-	imageStore(dlss_rr_diffuse_albedo, pixel, vec4(diffuse, 1.0));
-	imageStore(dlss_rr_specular_albedo, pixel, vec4(specular, 1.0));
+	imageStore(dlss_rr_diffuse_albedo, pixel, vec4(diffuse, p_diffuse_alpha));
+	imageStore(dlss_rr_specular_albedo, pixel, vec4(specular, p_specular_alpha));
 }
+void dlss_rr_write_albedo_guides(vec3 p_diffuse, vec3 p_specular) {
+	dlss_rr_write_albedo_guides_alpha(p_diffuse, p_specular, 1.0, 1.0);
+}
+
+// The velocity of a sharp metal waits for its reflection's motion with this in y, far past any motion, and the surface's
+// largest curvature in x (dlss_rr_hand_over_specular_motion()).
+#define DLSS_RR_VELOCITY_OWED 4096.0
 #endif
 
 // Binding 14 is reserved for GlobalShaderUniformData (declared above).
 // Samplers occupy 16-27 (see raytracing_samplers_inc.glsl); velocity sits at
 // the first free slot past them so we do not collide with either.
+#ifdef DLSS_RR_ENABLED
+layout(set = 0, binding = 28, rg16f) RT_GUIDE_ACCESS uniform image2D rt_velocity_image;
+#else
 layout(set = 0, binding = 28, rg16f) uniform image2D rt_velocity_image;
+#endif
 layout(set = 0, binding = 15, r32f) uniform image2D rt_depth_image;
 // A shader medium's scattering (RT_MEDIUM_CODE_SCATTER), from the hit that entered it to raygen.
 layout(set = 0, binding = 50, r32ui) uniform uimage2D rt_medium_image;

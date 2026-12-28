@@ -1288,6 +1288,9 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
 		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant";
 		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
+		actions.renames["RT_KEEP_0"] = "rt_keep_0";
+		actions.renames["RT_KEEP_1"] = "rt_keep_1";
+		actions.renames["RT_KEEP_2"] = "rt_keep_2";
 
 		actions.renames["ALPHA_SCISSOR_THRESHOLD"] = "alpha_scissor_threshold";
 		actions.renames["ALPHA_HASH_SCALE"] = "alpha_hash_scale";
@@ -1337,8 +1340,10 @@ MaterialStorage::MaterialStorage() {
 			actions.renames["REGION_REACH" + itos(i)] = "true";
 		}
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_SHAPED_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
 		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
+		actions.renames["IN_RT_CAGE"] = "false"; // Set only by the path tracer's cage corner captures.
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "scene_data_block.data.viewport_size";
@@ -1401,6 +1406,9 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["sun_direction"] = "sun_direction";
 		actions.renames["relief_sun_direction"] = "relief_sun_direction";
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
+		actions.renames["GROUND_BOUNCE"] = "ground_bounce";
+		actions.renames["GROUND_SUN"] = "ground_sun";
+		actions.renames["SKY_VISIBILITY"] = "sky_visibility";
 		actions.renames["POSITIONAL_SHADOW_OFFSET"] = "positional_shadow_offset";
 
 		actions.renames["NODE_POSITION_WORLD"] = "model_matrix[3].xyz";
@@ -1462,6 +1470,9 @@ MaterialStorage::MaterialStorage() {
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
 		actions.usage_defines["RT_REST_VARIANT"] = "#define RT_REST_VARIANT_USED\n";
 		actions.usage_defines["RT_REST_TRANSFORM"] = "#define RT_REST_TRANSFORM_USED\n";
+		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
+		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
@@ -2691,6 +2702,7 @@ bool MaterialStorage::material_casts_shadows(RID p_material) {
 		} else if (material->next_pass.is_valid()) {
 			return material_casts_shadows(material->next_pass);
 		}
+		return false;
 	}
 	return true; //by default everything casts shadows
 }
@@ -3267,7 +3279,7 @@ void SceneShaderData::set_code(const String &p_code) {
 	}
 
 	if (uses_sss) {
-		WARN_PRINT_ONCE_ED("Subsurface scattering is only available when using the Forward+ renderer.");
+		WARN_PRINT_ONCE_ED("Subsurface scattering is only available when using the Forward+ or Mobile renderer.");
 	}
 
 	if (uses_transmittance) {
@@ -3338,7 +3350,9 @@ bool SceneShaderData::casts_shadows() const {
 	bool has_base_alpha = (uses_alpha && !uses_alpha_clip) || has_read_screen_alpha;
 	bool has_alpha = has_base_alpha || uses_blend_alpha;
 
-	return !has_alpha || (uses_depth_prepass_alpha && !(depth_draw == DEPTH_DRAW_DISABLED || depth_test != DEPTH_TEST_ENABLED));
+	// What the shadow passes draw: the surfaces _geometry_instance_add_surface_with_material() gives FLAG_PASS_SHADOW.
+	const bool no_depth = depth_draw == DEPTH_DRAW_DISABLED || depth_test != DEPTH_TEST_ENABLED;
+	return !no_depth && (!has_alpha || uses_depth_prepass_alpha);
 }
 
 RenderingServerTypes::ShaderNativeSourceCode SceneShaderData::get_native_source_code() const {

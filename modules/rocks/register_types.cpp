@@ -33,6 +33,9 @@ void initialize_rocks_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(RockGenerator);
 	GDREGISTER_CLASS(RockField3D);
 	GDREGISTER_CLASS(CaveNetwork3D);
+#ifndef NAVIGATION_3D_DISABLED
+	RockField3D::navmesh_parse_init();
+#endif
 	// The rock shader's ground blend reads the generator's geology map: declared so it compiles before a
 	// TerrainGenerator3D publishes it (rect width 0 = none), whichever module registers first.
 	// The contact map the terrain material reads (ground_contact), likewise.

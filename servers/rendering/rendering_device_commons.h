@@ -655,6 +655,9 @@ public:
 		ShaderStage shader_stage = SHADER_STAGE_MAX;
 		Vector<uint8_t> spirv;
 		Vector<uint64_t> dynamic_buffers;
+		// A compute stage whose uniform sets are laid out as the raster stages' (vertex and fragment visibility), so that
+		// it binds the sets made for a raster shader with the same uniforms (SUPPORTS_RASTER_SETS_IN_COMPUTE).
+		bool raster_set_layouts = false;
 	};
 
 	/*********************/
@@ -1267,6 +1270,8 @@ public:
 		// 64-bit integer atomics on storage buffers (Vulkan 1.2 shaderBufferInt64Atomics): the software rasterizer's
 		// depth and ID test (docs/ideas/software-raster.md).
 		SUPPORTS_BUFFER_INT64_ATOMICS,
+		// Uniform sets of raster shaders are visible to compute stages too (ShaderStageSPIRVData::raster_set_layouts).
+		SUPPORTS_RASTER_SETS_IN_COMPUTE,
 		// Indirect draws whose commands start past instance 0 (Vulkan drawIndirectFirstInstance): the Mobile
 		// MultiMesh cull's LOD bands (docs/ideas/mobile-multimesh-culling.md). Missing on Adreno 5xx.
 		SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE,
@@ -1278,7 +1283,18 @@ public:
 		// 16-bit floats and ints in shaders that need them. SUPPORTS_HALF_FLOAT is the same, except on a driver that
 		// miscompiles the scene's half-precision variants (Mesa lavapipe), where it is off and this is on.
 		SUPPORTS_SHADER_16_BIT_TYPES,
+		// Storage buffers and images written by fragment shaders (Vulkan fragmentStoresAndAtomics).
+		SUPPORTS_FRAGMENT_PIPELINE_STORES,
+		// Copies of a part of a depth texture. Direct3D 12 has them only with programmable sample positions.
+		SUPPORTS_PARTIAL_DEPTH_COPIES,
+		// Buffers that are parts of another (RenderingDevice::index_buffer_create_range()).
+		SUPPORTS_BUFFER_RANGES,
+		// Several indirect draws in one command (Vulkan multiDrawIndirect).
+		SUPPORTS_MULTI_DRAW_INDIRECT,
 	};
+
+	// Where a part of a buffer can start: no device asks more of a storage buffer, nor a structure build of its input.
+	static constexpr uint32_t BUFFER_RANGE_ALIGNMENT = 256;
 
 	enum SubgroupOperations {
 		SUBGROUP_BASIC_BIT = 1,
@@ -1363,6 +1379,9 @@ public:
 		uint32_t length = 0; // Size of arrays (in total elements), or ubos (in bytes * total elements). 0 if unbounded.
 		TextureType texture_type = TEXTURE_TYPE_MAX;
 		DataFormat texture_format = DATA_FORMAT_MAX;
+		// Whether the vertex work names it (vertex, tessellation, task or mesh stage). Not a part of the format: "stages" is what
+		// the layout shows it to, which is every raster stage.
+		bool pre_raster = true;
 
 		bool operator!=(const ShaderUniform &p_other) const {
 			return binding != p_other.binding || type != p_other.type || writable != p_other.writable || unbounded != p_other.unbounded || stages != p_other.stages || length != p_other.length;

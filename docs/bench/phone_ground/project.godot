@@ -1,0 +1,12 @@
+; The virtual textured ground on phones (tools/phone_test.sh, SCENE=phone_ground).
+config_version=5
+
+[application]
+
+config/name="phone_ground"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"

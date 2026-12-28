@@ -31,3 +31,5 @@ inline SafeFlag rendering_defer_compiles;
 // Path tracing variants being built or queued for a precompile; raster pipelines count in
 // pipeline_hash_map_rd_compilations_in_flight.
 inline SafeNumeric<uint32_t> rendering_rt_compiles_in_flight;
+// Shader replacements being prepared (ShaderReplacement): the picture still shows the shaders they will replace.
+inline SafeNumeric<uint32_t> rendering_shader_replacements_pending;

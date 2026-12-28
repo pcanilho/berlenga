@@ -65,8 +65,10 @@
 #include "scene/resources/3d/cylinder_shape_3d.h"
 #include "scene/resources/3d/sphere_shape_3d.h"
 #include "scene/resources/multimesh.h"
+#include "scene/scene_string_names.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -108,6 +110,20 @@ uint32_t clump_hash(float p_x, float p_z, float p_size) {
 		}
 	}
 	return hash_fmix32(best_h ^ 0x27D4EB2Fu);
+}
+
+// The clump of one blade: looked up from a spot up to a third of a clump away, so neighbouring clumps grow into each
+// other instead of meeting along a straight edge. grass_fill.glsl has the same.
+uint32_t blade_clump(float p_x, float p_z, float p_size, uint32_t p_blade) {
+	const uint32_t h = hash_fmix32(p_blade ^ 0x165667B1u);
+	return clump_hash(p_x + (unit(h, 0) - 0.5f) * 0.7f * p_size, p_z + (unit(h, 8) - 0.5f) * 0.7f * p_size, p_size);
+}
+
+// The way a blade faces: any way, whatever its clump. A tiller's leaves stand opposite each other and a sward's
+// leaves face evenly all round (docs/ideas/grass.md, "Which way blades face"); blades of a clump facing one way lit
+// it as one sheet. grass_fill.glsl has the same.
+float blade_yaw(uint32_t p_blade) {
+	return unit(p_blade, 24) * float(Math::TAU);
 }
 
 // Blue-noise rank mask (void and cluster, Ulichney 1993): 64 x 64 cells ranked so that every
@@ -400,19 +416,27 @@ vec2 grass_rot(vec2 p, float a) {
 	return vec2(c * p.x - s * p.y, s * p.x + c * p.y);
 }
 
-vec3 grass_patch_tint(vec2 xz, float blade, float value, float variation) {
+// The field's drift at a place, -1 (cool) to 1 (warm): the noise, the same for a whole blade.
+float grass_patch_drift(vec2 xz) {
 	vec2 warp = vec2(grass_noise(grass_rot(xz, 0.6) * 0.021 + 5.2), grass_noise(grass_rot(xz, 2.1) * 0.021 - 7.9)) - 0.5;
 	vec2 q = xz + warp * 30.0;
 	float drift = grass_noise(grass_rot(q, 0.37) * 0.0143) * 0.65 + grass_noise(grass_rot(q, 1.91) * 0.04 + 3.7) * 0.35;
 	// Soft response: tanh-like, so the extremes ease off instead of saturating to one flat tint.
 	float d = (drift - 0.5) * 2.2;
-	d = d / (1.0 + abs(d));
+	return d / (1.0 + abs(d));
+}
+
+vec3 grass_drift_tint(float d, float blade, float value, float variation) {
 	float hue = d * 0.55 + (blade - 0.5) * 0.6;
 	vec3 warm = vec3(1.14, 1.06, 0.7); // yellower, drier
 	vec3 cool = vec3(0.86, 0.97, 1.02); // bluer, lusher
 	vec3 tint = hue > 0.0 ? mix(vec3(1.0), warm, min(hue, 1.0)) : mix(vec3(1.0), cool, min(-hue, 1.0));
 	tint *= 0.8 + 0.4 * value;
 	return mix(vec3(1.0), tint, variation);
+}
+
+vec3 grass_patch_tint(vec2 xz, float blade, float value, float variation) {
+	return grass_drift_tint(grass_patch_drift(xz), blade, value, variation);
 }
 )";
 
@@ -632,6 +656,7 @@ global uniform vec4 ground_deform_rect;
 global uniform sampler2D ground_deform_near_map;
 global uniform vec4 ground_deform_near_rect;
 global uniform sampler2D ground_wet_map;
+global uniform bool plant_mud_lies; // GroundSurface3D: some plant has mud on it (EmptyEffectMaps)
 #ifndef GROUND_WEAR_CODE
 #define GROUND_WEAR_CODE
 global uniform sampler2D ground_wear_map : filter_linear, repeat_disable;
@@ -655,6 +680,9 @@ float grass_ground_worn(vec2 p_xz, float p_resistance) {
 // Mud thrown or splashed onto the sward and the plants at p_xz (mud round 7): the share of their faces spattered and
 // the clay's linear colour, from the ground's wet map (its block tagged 6.5; GroundSurface3D::_wet_publish()).
 vec4 grass_ground_mud(vec2 p_xz) {
+	if (!plant_mud_lies) {
+		return vec4(0.0);
+	}
 	ivec2 ts = textureSize(ground_wet_map, 0);
 	if (ts.x < 5 || ts.y < 2) {
 		return vec4(0.0);
@@ -740,9 +768,10 @@ float grass_mud_apply(vec4 p_mud, vec3 p_w, float p_up, inout vec3 r_albedo) {
 void GrassField3D::_build_material() {
 	// Meadow blades: past the path tracer's rest distance each blade may be traced as one of a few shared rest shapes
 	// (get_rest_variant_custom()), not a capture of its own (docs/ideas/grass.md, "Rest variants").
-	String code = crop == CROP_NONE ? "shader_type spatial;\nrender_mode cull_disabled, rt_thin_caster, rt_vertex_rest_variants;\n\n" : "shader_type spatial;\nrender_mode cull_disabled, rt_thin_caster;\n\n";
+	String code = crop == CROP_NONE ? "shader_type spatial;\nrender_mode cull_disabled, thin_shadow_caster, rt_thin_caster, rt_vertex_rest_variants;\n\n" : "shader_type spatial;\nrender_mode cull_disabled, thin_shadow_caster, rt_thin_caster;\n\n";
 	code += "// GrassField3D blades (docs/ideas/grass.md): quadratic Bezier bent by the wind, after Ghost of Tsushima.\n";
 	code += "uniform vec3 base_color : source_color;\nuniform vec3 tip_color : source_color;\nuniform vec3 dry_color : source_color;\n";
+	code += "uniform vec3 rt_thin_caster_light; // _update_thin_light(); declared so that copied materials keep it.\n";
 	code += "uniform vec2 fallback_wind;\nuniform float wind_response;\nuniform float view_facing;\nuniform vec4 fade_band;\n";
 	// The sward's mean height (a crop's at heading): the size of its coherent gust structures (grass_wind_fronts()).
 	code += "uniform float canopy_height = 0.5;\n";
@@ -811,13 +840,14 @@ float grass_terracette_lift(vec3 root) {
 	return wc_terracette_step(p, grad, 0.5, share).x;
 }
 )";
-	code += "global uniform sampler2D weather_state_map;\nglobal uniform sampler2D weather_contact_map;\nglobal uniform vec4 weather_contact_rect;\nglobal uniform sampler2D weather_frost_map;\nglobal uniform sampler2D weather_spray_map;\nglobal uniform vec4 weather_spray_rect;\n";
+	code += "global uniform sampler2D weather_state_map;\nglobal uniform sampler2D weather_contact_map;\nglobal uniform vec4 weather_contact_rect;\nglobal uniform sampler2D weather_frost_map;\nglobal uniform sampler2D weather_spray_map;\nglobal uniform vec4 weather_spray_rect;\n"
+			"global uniform bool weather_wet_lies;\nglobal uniform bool weather_contact_lies;\nglobal uniform bool weather_frost_lies;\nglobal uniform bool weather_spray_lies;\n";
 	// The weather module declares its globals, so this compiles with or without a WeatherMap3D.
 	// Sea salt on the blades (WeatherMap3D sea_spray, G: 1 - exp(-salt / 10 g/m2)): salt spray burns leaf tips brown
 	// on the windward shore (Boyce 1954; foliar chloride necrosis), from a couple of grams per square metre.
 	code += R"(
 float grass_salt_burn(vec2 p_xz) {
-	if (weather_spray_rect.z <= 0.0) {
+	if (weather_spray_rect.z <= 0.0 || !weather_spray_lies) {
 		return 0.0;
 	}
 	vec2 uv = (p_xz - weather_spray_rect.xy) / weather_spray_rect.zw;
@@ -1336,9 +1366,9 @@ void vertex() {
 	if (weather_map_rect.z > 0.0) {
 		vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
 		vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-		v_wet = textureLod(weather_state_map, uv, 0.0).g;
+		v_wet = weather_wet_lies ? textureLod(weather_state_map, uv, 0.0).g : 0.0;
 		// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
-		v_frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
+		v_frost = weather_frost_lies ? smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r) : 0.0;
 	}
 }
 
@@ -1477,6 +1507,47 @@ float grass_unpack_salt(float v) {
 }
 float grass_unpack_half(float v) {
 	return clamp((fract(v) - 0.05) / 0.9, 0.0, 1.0) * GRASS_HALF_MAX;
+}
+
+// How far a blade eases towards the sward's own look at p_d metres from the fade band's centre (v_soft).
+float grass_soft(float p_d) {
+	return smoothstep(6.0, 35.0, p_d);
+}
+
+// What vertex() works out once for the whole blade, in RT_KEEP_0 to 2: a path traced hit reads it from the blade's
+// capture or rest record (docs/ideas/grass.md, "A hit reads what its blade kept"). Wetness and frost, which weather can
+// change faster than far tiles are recorded, stay live.
+void grass_keep(vec4 pose0, vec4 pose1, vec4 pose2, float graze, float crop, float hay, vec3 cut, float fairy_dead, vec3 melt, vec2 wash, vec2 snow_pk, float salt, float flush, vec3 tint, vec3 ground_n, out uvec4 r_0, out uvec4 r_1, out uvec4 r_2) {
+	// The lifts along the world's up, in one: terracette step, opened ground, heaped hay.
+	float lift = pose2.w - pose1.w + (hay >= 0.0 ? pose2.z : 0.0);
+	vec2 oct = ground_n.xz / (abs(ground_n.x) + ground_n.y + abs(ground_n.z)); // Always faces up.
+	r_0 = uvec4(packHalf2x16(pose0.xy), packHalf2x16(pose0.zw), packHalf2x16(vec2(pose1.y, lift)), packHalf2x16(pose2.xy));
+	r_1 = uvec4(packHalf2x16(tint.rg), packHalf2x16(vec2(tint.b, hay)), packHalf2x16(snow_pk), packHalf2x16(vec2(melt.z, 0.0)) | uint(clamp(salt, 0.0, 1.0) * 255.0 + 0.5) << 16u | uint(pose1.z + 0.5) << 24u);
+	r_2 = uvec4(packUnorm4x8(vec4(graze, crop, fairy_dead, flush)), packUnorm4x8(vec4(wash, melt.xy)), packUnorm2x16(vec2(cut.y, 0.0)) | packUnorm4x8(vec4(0.0, 0.0, cut.x, cut.z)), packSnorm2x16(oct));
+}
+
+void grass_kept(uvec4 k0, uvec4 k1, uvec4 k2, out vec4 r_pose0, out vec4 r_pose1, out vec4 r_pose2, out float graze, out float crop, out float hay, out vec3 cut, out float fairy_dead, out vec3 melt, out vec2 wash, out vec2 snow_pk, out float salt, out float flush, out vec3 tint, out vec3 ground_n) {
+	vec2 b_hay = unpackHalf2x16(k1.y);
+	vec2 scale_lift = unpackHalf2x16(k0.z);
+	vec4 u0 = unpackUnorm4x8(k2.x);
+	vec4 u1 = unpackUnorm4x8(k2.y);
+	vec4 u2 = unpackUnorm4x8(k2.z);
+	graze = u0.x;
+	crop = u0.y;
+	fairy_dead = u0.z;
+	flush = u0.w;
+	hay = b_hay.y;
+	r_pose0 = vec4(unpackHalf2x16(k0.x), unpackHalf2x16(k0.y));
+	r_pose1 = vec4(crop, scale_lift.x, float(k1.w >> 24u), 0.0);
+	r_pose2 = vec4(unpackHalf2x16(k0.w), 0.0, scale_lift.y);
+	tint = vec3(unpackHalf2x16(k1.x), b_hay.x);
+	snow_pk = unpackHalf2x16(k1.z);
+	melt = vec3(u1.zw, unpackHalf2x16(k1.w).x);
+	salt = float((k1.w >> 16u) & 0xFFu) / 255.0;
+	wash = u1.xy;
+	cut = vec3(u2.z, unpackUnorm2x16(k2.z).x, u2.w);
+	vec2 oct = unpackSnorm2x16(k2.w);
+	ground_n = normalize(vec3(oct.x, 1.0 - abs(oct.x) - abs(oct.y), oct.y));
 }
 
 uniform float color_variation;
@@ -1691,7 +1762,7 @@ void grass_blade_stand(vec3 base_w, mat3 to_local, float rnd, inout float h, ino
 // 2: the hay's gathering shift (x, z) and lift, the terracette step. wind_given: the wind (xyz) and the terracette step
 // (w) come from wind_lift (step 3d's state, when only those are kept per blade). The other outs are what the fragment needs
 // (vertex() passes them on as varyings; a pass that reads none of them leaves their work out).
-void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool wind_given, vec4 wind_lift, out vec4 r_pose0, out vec4 r_pose1, out vec4 r_pose2, out float graze, out float crop, out float hay, out vec3 cut, out float fairy_dead, out vec3 fairy, out vec3 melt, out vec2 wash, out vec2 snow_pk) {
+void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, vec4 band, float time, bool wind_given, vec4 wind_lift, out vec4 r_pose0, out vec4 r_pose1, out vec4 r_pose2, out float graze, out float crop, out float hay, out vec3 cut, out float fairy_dead, out vec3 fairy, out vec3 melt, out vec2 wash, out vec2 snow_pk) {
 	// The season's standing height (GrassField3D.season_height_for): short in winter, regrown by early summer.
 	float h = custom.x * season_height;
 	float w = custom.y;
@@ -1703,7 +1774,7 @@ void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool 
 	grass_blade_stand(base_w, to_local, rnd, h, w, graze, crop, hay, cut, hay_shift, hay_lift, hay_lay, fairy, fairy_dead);
 	bool ring_blade = w < 0.0;
 	// x: the width's factor, y: the blade's scale in the bands (grass_band_scale(), shared with the rest records).
-	vec2 band_s = grass_band_scale(custom.y, custom.w, base_w.xz, fade_band, ring_band);
+	vec2 band_s = grass_band_scale(custom.y, custom.w, base_w.xz, band, ring_band);
 	w = abs(w) * band_s.x;
 
 	snow_pk = snow_pack_at(base_w);
@@ -1963,10 +2034,140 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	return p;
 }
 
-// Once per blade per frame in compute (docs/ideas/gpu-driven-plants.md, steps 3d and 3f): the blade's pose
+// The blade's wetness and frost: they change with the weather, so a path traced hit reads them itself too.
+void grass_blade_weather(vec3 base_w, out float wet, out float frost) {
+	wet = 0.0;
+	frost = 0.0;
+	if (weather_map_rect.z > 0.0) {
+		vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
+		vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
+		wet = weather_wet_lies ? textureLod(weather_state_map, uv, 0.0).g : 0.0;
+		// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
+		frost = weather_frost_lies ? smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r) : 0.0;
+	}
+	if (weather_contact_rect.z > 0.0 && weather_contact_lies) {
+		// Wet where water has been (WeatherMap3D contact wetness), easing out at its square's edge.
+		vec2 cuv = (base_w.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
+		vec2 ce = min(cuv, 1.0 - cuv);
+		float edge = smoothstep(0.0, 0.1, min(ce.x, ce.y));
+		if (edge > 0.0) {
+			wet = max(wet, textureLod(weather_contact_map, cuv, 0.0).r * edge);
+		}
+	}
+}
+
+// What the fragment needs of a blade past its pose, the same for all its vertices: the colour field's drift, the ground's
+// normal the far blades ease towards (ground: false leaves it up), salt burn, the regrowth's flush, wetness and frost.
+void grass_blade_shade(vec3 base_w, bool ground, out float drift, out vec3 ground_n, out float salt, out float flush, out float wet, out float frost) {
+	drift = grass_patch_drift(base_w.xz);
+	ground_n = vec3(0.0, 1.0, 0.0);
+	if (ground && ground_data_rect.z > 0.0) {
+		vec2 ts = vec2(textureSize(ground_data_map, 0));
+		vec2 uv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
+		vec2 du = vec2(1.0 / ts.x, 0.0);
+		vec2 dv = vec2(0.0, 1.0 / ts.y);
+		float hx = textureLod(ground_data_map, uv + du, 0.0).r - textureLod(ground_data_map, uv - du, 0.0).r;
+		float hz = textureLod(ground_data_map, uv + dv, 0.0).r - textureLod(ground_data_map, uv - dv, 0.0).r;
+		vec2 cell = 2.0 * ground_data_rect.zw / ts;
+		ground_n = normalize(vec3(-hx / cell.x, 1.0, -hz / cell.y));
+	}
+	salt = grass_salt_burn(base_w.xz);
+	flush = 0.0;
+	if (burn_flush_rect.z > 0.0) {
+		vec2 fuv = (base_w.xz - burn_flush_rect.xy) / burn_flush_rect.zw;
+		if (all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThanEqual(fuv, vec2(1.0)))) {
+			flush = textureLod(burn_flush_map, fuv, 0.0).r;
+		}
+	}
+	grass_blade_weather(base_w, wet, frost);
+}
+
+#ifdef GRASS_BLADE_POSE
+// The state's packed words: 30 bits in a float, its exponent's top two bits held at 10, so every word is an ordinary
+// number (never a NaN, an infinity or a denormal, which a GPU may change on the way through a buffer).
+float grass_word(uint bits) {
+	return uintBitsToFloat((bits & 0x1FFFFFFFu) | 0x40000000u | ((bits & 0x20000000u) << 2u));
+}
+uint grass_word_bits(float word) {
+	uint u = floatBitsToUint(word);
+	return (u & 0x1FFFFFFFu) | ((u >> 2u) & 0x20000000u);
+}
+// v, 0 to 1, in `bits` bits at `shift`.
+uint grass_put(float v, uint shift, uint bits) {
+	return uint(clamp(v, 0.0, 1.0) * float((1u << bits) - 1u) + 0.5) << shift;
+}
+float grass_get(uint word, uint shift, uint bits) {
+	uint top = (1u << bits) - 1u;
+	return float((word >> shift) & top) / float(top);
+}
+
+const float GRASS_SHIFT_MAX = 2.5; // m, the hay's gathering shift (2.4 at most: half a windrow's pitch less its half width)
+const float GRASS_LIFT_MAX = 0.32; // m, its lift (heaps of 0.3)
+const float GRASS_HAY_DAYS = 4.0; // it is carted after 3.5
+const float GRASS_MELT_DAYS = 64.0; // the marks of the snow are gone after 40
+const float GRASS_SNOW_MAX = 8.0; // m
+const float GRASS_SNOW_DENSITY = 1000.0; // kg/m3
+
+// The pose's flags and hay shift, packed to make room for the fragment's values (grass_state_unpack()).
+void grass_state_pack(inout vec4 pose1, inout vec4 pose2, out vec4 shade, float graze, float hay, vec3 cut, float fairy_dead, vec3 fairy, vec3 melt, vec2 wash, vec2 snow_pk, float drift, vec3 ground_n, float salt, float flush, float wet, float frost) {
+	pose1.z = grass_word(uint(pose1.z + 0.5) | grass_put(melt.x, 2u, 8u) | grass_put(melt.y, 10u, 8u) | grass_put(melt.z / GRASS_MELT_DAYS, 18u, 8u) | (fairy_dead > 0.5 ? 1u << 26u : 0u));
+	vec2 hs = pose2.xy / (2.0 * GRASS_SHIFT_MAX) + 0.5;
+	// Hay: 0 none, else its days + 1.
+	uint hay_q = hay < 0.0 ? 0u : 1u + uint(clamp(hay / GRASS_HAY_DAYS, 0.0, 1.0) * 1022.0 + 0.5);
+	float lift = pose2.z;
+	pose2.x = grass_word(grass_put(hs.x, 0u, 15u) | grass_put(hs.y, 15u, 15u));
+	pose2.y = grass_word(grass_put(lift / GRASS_LIFT_MAX, 0u, 10u) | (hay_q << 10u) | grass_put(cut.y, 20u, 10u));
+	pose2.z = grass_word(grass_put(cut.z, 0u, 10u) | grass_put(wash.x, 10u, 10u) | grass_put(wash.y, 20u, 10u));
+	shade.x = grass_word(grass_put(drift * 0.5 + 0.5, 0u, 14u) | grass_put(snow_pk.x / GRASS_SNOW_MAX, 14u, 16u));
+	shade.y = grass_word(grass_put(ground_n.x * 0.5 + 0.5, 0u, 10u) | grass_put(ground_n.z * 0.5 + 0.5, 10u, 10u) | grass_put(snow_pk.y / GRASS_SNOW_DENSITY, 20u, 10u));
+	shade.z = grass_word(grass_put(graze, 0u, 8u) | grass_put(salt, 8u, 8u) | grass_put(flush, 16u, 8u) | grass_put(fairy.x + fairy.z, 24u, 6u));
+	shade.w = grass_word(grass_put(wet, 0u, 10u) | grass_put(frost, 10u, 10u) | grass_put(cut.x, 20u, 10u));
+}
+
+// The pose as grass_blade_point() takes it, from the state's words.
+void grass_state_unpack_pose(inout vec4 pose1, inout vec4 pose2, out float hay) {
+	pose1.z = float(grass_word_bits(pose1.z) & 3u);
+	uint w1 = grass_word_bits(pose2.y);
+	uint hay_q = (w1 >> 10u) & 1023u;
+	hay = hay_q == 0u ? -1.0 : float(hay_q - 1u) / 1022.0 * GRASS_HAY_DAYS;
+	vec3 shift = vec3(0.0);
+	if (hay_q != 0u) {
+		uint w0 = grass_word_bits(pose2.x);
+		shift = vec3((vec2(grass_get(w0, 0u, 15u), grass_get(w0, 15u, 15u)) - 0.5) * 2.0 * GRASS_SHIFT_MAX, grass_get(w1, 0u, 10u) * GRASS_LIFT_MAX);
+	}
+	pose2.xyz = shift;
+}
+
+// The fragment's values from the state's words (pose1 and pose2 as read, before grass_state_unpack_pose()).
+void grass_state_unpack_shade(vec4 pose1, vec4 pose2, vec4 shade, out float graze, out vec3 cut, out float fairy_dead, out vec3 fairy, out vec3 melt, out vec2 wash, out vec2 snow_pk, out float drift, out vec3 ground_n, out float salt, out float flush, out float wet, out float frost) {
+	uint a = grass_word_bits(pose1.z);
+	melt = vec3(grass_get(a, 2u, 8u), grass_get(a, 10u, 8u), grass_get(a, 18u, 8u) * GRASS_MELT_DAYS);
+	fairy_dead = float((a >> 26u) & 1u);
+	uint b = grass_word_bits(pose2.y);
+	uint c = grass_word_bits(pose2.z);
+	wash = vec2(grass_get(c, 10u, 10u), grass_get(c, 20u, 10u));
+	uint d = grass_word_bits(shade.x);
+	drift = grass_get(d, 0u, 14u) * 2.0 - 1.0;
+	uint e = grass_word_bits(shade.y);
+	snow_pk = vec2(grass_get(d, 14u, 16u) * GRASS_SNOW_MAX, grass_get(e, 20u, 10u) * GRASS_SNOW_DENSITY);
+	vec2 n = vec2(grass_get(e, 0u, 10u), grass_get(e, 10u, 10u)) * 2.0 - 1.0;
+	ground_n = vec3(n.x, sqrt(max(1.0 - dot(n, n), 0.0)), n.y);
+	uint f = grass_word_bits(shade.z);
+	graze = grass_get(f, 0u, 8u);
+	salt = grass_get(f, 8u, 8u);
+	flush = grass_get(f, 16u, 8u);
+	fairy = vec3(grass_get(f, 24u, 6u), 0.0, 0.0); // The lush bands together: only their sum is drawn.
+	uint g = grass_word_bits(shade.w);
+	wet = grass_get(g, 0u, 10u);
+	frost = grass_get(g, 10u, 10u);
+	cut = vec3(grass_get(g, 20u, 10u), grass_get(b, 20u, 10u), grass_get(c, 0u, 10u));
+}
+#endif
+
+// Once per blade per frame in compute (docs/ideas/gpu-driven-plants.md, steps 3d, 3f and 3h): the blade's pose
 // (grass_blade_pose(): its stand, the wind through its oscillator, trampling, snow, lodging and the rest) is per
 // blade, yet vertex() would work it out for each of its vertices in every pass (twice in the motion pass). STATE_0 to
-// STATE_2: the pose. Blades certain to be gone are culled and get no state.
+// STATE_2: the pose; STATE_3 and the pose's spare bits: what the fragment needs of the blade (step 3h). Blades certain to be gone are culled and get no state.
 void instance_state() {
 	bool gone = grass_blade_gone(MODEL_MATRIX[3].xyz, INSTANCE_CUSTOM);
 	CULL = gone;
@@ -1974,6 +2175,7 @@ void instance_state() {
 #ifdef GRASS_BLADE_POSE
 	STATE_1 = vec4(0.0);
 	STATE_2 = vec4(0.0);
+	STATE_3 = vec4(0.0);
 #endif
 	if (!gone && blade_state) {
 		// As vertex() works them out, so the values are the same to the bit.
@@ -1984,10 +2186,18 @@ void instance_state() {
 		float graze, crop, hay, fairy_dead;
 		vec3 cut, fairy, melt;
 		vec2 wash, snow_pk;
-		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), s0, s1, s2, graze, crop, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, fade_band, TIME, false, vec4(0.0), s0, s1, s2, graze, crop, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+		float drift = 0.0, salt = 0.0, flush = 0.0, wet = 0.0, frost = 0.0;
+		vec3 ground_n = vec3(0.0, 1.0, 0.0);
+		vec4 s3;
+		if (!PREVIOUS_FRAME) { // Last frame's half gives the motion pass its pose, nothing else.
+			grass_blade_shade(base_w, true, drift, ground_n, salt, flush, wet, frost);
+		}
+		grass_state_pack(s1, s2, s3, graze, hay, cut, fairy_dead, fairy, melt, wash, snow_pk, drift, ground_n, salt, flush, wet, frost);
 		STATE_0 = s0;
 		STATE_1 = s1;
 		STATE_2 = s2;
+		STATE_3 = s3;
 #else
 		// Step 3d: the wind and the terracette step only (one vec4 a blade).
 		float h = INSTANCE_CUSTOM.x * season_height;
@@ -2004,7 +2214,7 @@ void instance_state() {
 }
 
 void vertex() {
-	if (IN_RT_REST && INSTANCE_CUSTOM.x < 0.0) {
+	if (!IN_RAY_TRACING && IN_RT_REST && INSTANCE_CUSTOM.x < 0.0) {
 		// A rest variant's capture (GrassField3D.get_rest_variant_custom(), at identity): the canonical blade at its
 		// bins, which each resting copy's RT_REST_TRANSFORM maps onto that copy (docs/ideas/grass.md, "Rest variants").
 		vec3 n_c;
@@ -2023,31 +2233,70 @@ void vertex() {
 		v_trod = smoothstep(1.1, 2.2, rest_lean);
 		v_light = light_q / 100.0 * 1.5;
 		float rnd = fract(INSTANCE_CUSTOM.w);
-		float t = VERTEX.y;
-		float side = VERTEX.x;
+		// At a path traced hit VERTEX is the hit on the shaped blade; the strip's coordinates are its UV's.
+		float t = IN_RAY_TRACING ? UV.y : VERTEX.y;
+		float side = IN_RAY_TRACING ? UV.x - 0.5 : VERTEX.x;
 		vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
 		mat3 to_local = inverse(mat3(MODEL_MATRIX));
-		// The blade's pose from the instance state when it is there (once per blade per frame), else worked out here.
-		// The fragment's values come from the same function either way: in the state's branch only they are kept.
+		// The blade's pose and what the fragment needs of it from the instance state when it is there (once per blade per
+		// frame), else worked out here by the same functions.
 		// Not in the path tracer's rest pass (IN_RT_REST): the state's pose holds this frame's wind.
 		bool st = INSTANCE_STATE_VALID && blade_state && !IN_RT_REST;
 		vec4 pose0, pose1, pose2;
 		float graze, crop_f, hay, fairy_dead;
 		vec3 cut, fairy, melt;
 		vec2 wash, snow_pk;
-#ifdef GRASS_BLADE_POSE
-		if (st) {
-			vec4 unused0, unused1, unused2;
-			grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), unused0, unused1, unused2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
-			pose0 = INSTANCE_STATE_0;
-			pose1 = INSTANCE_STATE_1;
-			pose2 = INSTANCE_STATE_2;
+		// What the maps say of the blade: its salt burn, regrowth, tint near and far, the ground's normal, wetness and frost.
+		float salt, flush, wet, frost;
+		vec3 tint, ground_n;
+		if (IN_RAY_TRACING) {
+			// Kept by its capture or its rest record (docs/ideas/grass.md, "A hit reads what its blade kept").
+			grass_kept(RT_KEEP_0, RT_KEEP_1, RT_KEEP_2, pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, melt, wash, snow_pk, salt, flush, tint, ground_n);
+			grass_blade_weather(base_w, wet, frost);
+			fairy = vec3(0.0); // In the tint kept.
 		} else {
-			grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
-		}
+			float drift;
+			bool ground = fade_band.w > 0.0; // The normal eased towards the ground's.
+			// The path tracer's rest records keep the camera they were made from until it moved by a share of its distance
+			// (RT_REST_VIEW_ERROR), and the bands go with it: following the field's centre at every step they gave every far
+			// ring blade a new width, and its whole tile a new BLAS. Not for a camera the field isn't centred on.
+			// 0.06: seen from the record's camera its move is at most 0.05 / (1 - 0.05) = 0.053 of a blade's distance, so the
+			// test always holds for the camera the field follows. Raise it with RT_REST_VIEW_ERROR.
+			vec4 band = fade_band;
+			if (IN_RT_REST) {
+				vec3 band_cam = MAIN_CAM_INV_VIEW_MATRIX[3].xyz;
+				band.xy = distance(band_cam.xz, fade_band.xy) < 0.06 * distance(band_cam, base_w) ? band_cam.xz : fade_band.xy;
+			}
+#ifdef GRASS_BLADE_POSE
+			if (st) {
+				pose0 = INSTANCE_STATE_0;
+				pose1 = INSTANCE_STATE_1;
+				pose2 = INSTANCE_STATE_2;
+				grass_state_unpack_shade(pose1, pose2, INSTANCE_STATE_3, graze, cut, fairy_dead, fairy, melt, wash, snow_pk, drift, ground_n, salt, flush, wet, frost);
+				grass_state_unpack_pose(pose1, pose2, hay);
+				crop_f = pose1.x;
+			} else {
+				grass_blade_shade(base_w, ground, drift, ground_n, salt, flush, wet, frost);
+				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, band, TIME, false, vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+			}
 #else
-		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, st, st ? INSTANCE_STATE_0 : vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+			grass_blade_shade(base_w, ground, drift, ground_n, salt, flush, wet, frost);
+			grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, band, TIME, st, st ? INSTANCE_STATE_0 : vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
 #endif
+			tint = grass_drift_tint(drift, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
+			if (fade_band.w > 0.0) {
+				// Towards the large-scale drift with distance (v_soft below).
+				tint = mix(tint, grass_drift_tint(drift, 0.5, 0.5, color_variation), 0.5 * grass_soft(length(base_w.xz - fade_band.xy)));
+			}
+			// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
+			// post-fire green flush), fading over a year and a half; the plants' shader does the same.
+			tint *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), flush);
+			// Grazed turf is all young leaf: a brighter, fresher green than the standing sward.
+			tint *= mix(vec3(1.0), vec3(1.06, 1.16, 0.88), graze);
+			// A fairy ring's lush bands: a deeper, bluer green (nitrogen).
+			tint *= mix(vec3(1.0), vec3(0.6, 0.86, 0.5), clamp(fairy.x + fairy.z, 0.0, 1.0));
+			grass_keep(pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, melt, wash, snow_pk, salt, flush, tint, ground_n, RT_KEEP_0, RT_KEEP_1, RT_KEEP_2);
+		}
 		v_graze = graze;
 		v_hay = hay;
 		v_cut = cut;
@@ -2092,11 +2341,12 @@ void vertex() {
 					q0 = INSTANCE_STATE_PREVIOUS_0;
 					q1 = INSTANCE_STATE_PREVIOUS_1;
 					q2 = INSTANCE_STATE_PREVIOUS_2;
+					grass_state_unpack_pose(q1, q2, q_hay);
 				} else {
-					grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, false, vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
+					grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, fade_band, PREV_TIME, false, vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
 				}
 #else
-				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, stp, stp ? INSTANCE_STATE_PREVIOUS_0 : vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
+				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, fade_band, PREV_TIME, stp, stp ? INSTANCE_STATE_PREVIOUS_0 : vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
 #endif
 				vec3 q_tangent, q_across;
 				float q_half;
@@ -2144,11 +2394,12 @@ void vertex() {
 
 		v_t = t;
 		v_dry = rnd;
-		v_wet = 0.0;
-		v_frost = 0.0;
-		v_salt = grass_pack_salt_half(grass_salt_burn(base_w.xz), blade_half);
+		v_wet = wet;
+		v_frost = frost;
+		v_salt = grass_pack_salt_half(salt, blade_half);
 		v_snow = max(snow_pk.x > 0.01 ? clamp((snow_pk.x - p.y) / 0.01 + 0.5, 0.0, 1.0) : 0.0, grass_snow_coat(snow_pk, rnd, t, h));
-		v_tint = grass_patch_tint(base_w.xz, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
+		v_tint = tint;
+		v_flush = flush;
 		v_soft = 0.0;
 		// Softness with distance (docs/ideas/grass.md, "Colour without blotches"; Ghost of Tsushima, GDC 2021: normals
 		// blended towards a common normal with distance): past a few metres each blade's own facing and value flicker
@@ -2157,22 +2408,11 @@ void vertex() {
 		// fade band's centre, so the shadow pass and the path tracer agree.
 		if (fade_band.w > 0.0) {
 			float soft_d = length(base_w.xz - fade_band.xy);
-			float soft = smoothstep(6.0, 35.0, soft_d);
+			float soft = grass_soft(soft_d);
 			v_soft = soft;
 			// Towards the ground's own normal, not straight up (Ghost of Tsushima; Pesce 2024, "Making a greener grass"),
 			// so a far hillside's blades take the slope's light as the ground and the far shell under them do, and further
 			// over the far rings, where a blade is a pixel or less and its own facing only flickers.
-			vec3 ground_n = vec3(0.0, 1.0, 0.0);
-			if (shape && ground_data_rect.z > 0.0) {
-				vec2 ts = vec2(textureSize(ground_data_map, 0));
-				vec2 uv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
-				vec2 du = vec2(1.0 / ts.x, 0.0);
-				vec2 dv = vec2(0.0, 1.0 / ts.y);
-				float hx = textureLod(ground_data_map, uv + du, 0.0).r - textureLod(ground_data_map, uv - du, 0.0).r;
-				float hz = textureLod(ground_data_map, uv + dv, 0.0).r - textureLod(ground_data_map, uv - dv, 0.0).r;
-				vec2 cell = 2.0 * ground_data_rect.zw / ts;
-				ground_n = normalize(vec3(-hx / cell.x, 1.0, -hz / cell.y));
-			}
 			float soft_mix = 0.55 * soft;
 			if (ring_blade) {
 				soft_mix = mix(0.55, 0.85, smoothstep(ring_band.x, mix(ring_band.x, ring_band.y, 0.5), soft_d));
@@ -2182,7 +2422,6 @@ void vertex() {
 			// light the front faces take. It blends its own flipped normal instead, stored negated for the flip.
 			float face = dot(NORMAL, to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w) - p) < 0.0 ? -1.0 : 1.0;
 			NORMAL = face * normalize(mix(face * NORMAL, normalize(to_local * ground_n), soft_mix));
-			v_tint = mix(v_tint, grass_patch_tint(base_w.xz, 0.5, 0.5, color_variation), 0.5 * soft);
 		}
 		// Fibre shading (docs/ideas/grass.md): the blade's normals spread across its width, not along it, so its
 		// specular lobe widens across the strand (ANISOTROPY along TANGENT) and the sward's highlight runs as a sheen
@@ -2192,36 +2431,6 @@ void vertex() {
 			vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
 			TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
 			BINORMAL = normalize(cross(NORMAL, TANGENT));
-		}
-		// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
-		// post-fire green flush), fading over a year and a half; the plants' shader does the same.
-		v_flush = 0.0;
-		if (burn_flush_rect.z > 0.0) {
-			vec2 fuv = (base_w.xz - burn_flush_rect.xy) / burn_flush_rect.zw;
-			if (all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThanEqual(fuv, vec2(1.0)))) {
-				v_flush = textureLod(burn_flush_map, fuv, 0.0).r;
-				v_tint *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), v_flush);
-			}
-		}
-		// Grazed turf is all young leaf: a brighter, fresher green than the standing sward.
-		v_tint *= mix(vec3(1.0), vec3(1.06, 1.16, 0.88), v_graze);
-		// A fairy ring's lush bands: a deeper, bluer green (nitrogen).
-		v_tint *= mix(vec3(1.0), vec3(0.6, 0.86, 0.5), clamp(fairy.x + fairy.z, 0.0, 1.0));
-		if (weather_map_rect.z > 0.0) {
-			vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
-			vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-			v_wet = textureLod(weather_state_map, uv, 0.0).g;
-			// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
-			v_frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
-		}
-		if (weather_contact_rect.z > 0.0) {
-			// Wet where water has been (WeatherMap3D contact wetness), easing out at its square's edge.
-			vec2 cuv = (base_w.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
-			vec2 ce = min(cuv, 1.0 - cuv);
-			float edge = smoothstep(0.0, 0.1, min(ce.x, ce.y));
-			if (edge > 0.0) {
-				v_wet = max(v_wet, textureLod(weather_contact_map, cuv, 0.0).r * edge);
-			}
 		}
 		v_graze += 2.0 * round(crop * 255.0);
 	}
@@ -2432,6 +2641,7 @@ void fragment() {
 	material->set_shader_parameter("dry_color", dry_color);
 	material->set_shader_parameter("dryness", _dryness());
 	material->set_shader_parameter("dormant", _dormant());
+	_update_thin_light();
 	material->set_shader_parameter("season_height", season_height);
 	material->set_shader_parameter("color_variation", color_variation);
 	material->set_shader_parameter("fallback_wind", fallback_wind);
@@ -3825,40 +4035,23 @@ void GrassField3D::_crop_uniforms(const Ref<ShaderMaterial> &p_material) const {
 	p_material->set_shader_parameter("crop_lai", density * 4.0f * cs.leaf_length * leaf_scale * 2.0f * cs.leaf_width * 0.75f);
 }
 
-// BERLENGA_GRASS_TILE_PROF=1: where a near tile's build spends its CPU time (diagnostics, stage sums printed every
-// 32 tiles): light grid, undergrowth and wear grids, candidates, rules grid, heights, MultiMesh setup, fill dispatch
-// queued, node.
-static void tile_prof_mark(int p_stage) {
-	static int enabled = -1;
-	if (enabled < 0) {
-		enabled = OS::get_singleton()->get_environment("BERLENGA_GRASS_TILE_PROF") == "1" ? 1 : 0;
-	}
-	if (!enabled) {
+// The quality levels' grass (rendering/vegetation/grass_density): the share of the blades each tile keeps, the first ones
+// by the same blue-noise rank its distance levels thin by, each wider so the sward covers as much ground. Tiles built at
+// another share are replaced nearest first, a few a frame. Crops keep their stand: their ears are not widened up close.
+void GrassField3D::_follow_quality_density() {
+	const float share = crop == CROP_NONE ? CLAMP(float(GLOBAL_GET_CACHED(float, "rendering/vegetation/grass_density")), 0.05f, 1.0f) : 1.0f;
+	if (share == quality_density) {
 		return;
 	}
-	static uint64_t last = 0;
-	static double sums[8] = {};
-	static int tiles_seen = 0;
-	const uint64_t now = OS::get_singleton()->get_ticks_usec();
-	if (p_stage == -1) {
-		last = now;
-		return;
-	}
-	if (p_stage == -2) {
-		if (++tiles_seen % 32 == 0) {
-			print_line(vformat("GRASS_TILE_PROF tiles=%d ms_per_tile light=%.2f grids=%.2f cand=%.2f rules=%.2f heights=%.2f setup=%.2f fill=%.2f node=%.2f", tiles_seen, sums[0] / 32000.0, sums[1] / 32000.0, sums[2] / 32000.0, sums[3] / 32000.0, sums[4] / 32000.0, sums[5] / 32000.0, sums[6] / 32000.0, sums[7] / 32000.0));
-			for (double &v : sums) {
-				v = 0.0;
-			}
-		}
-		return;
-	}
-	sums[p_stage] += double(now - last);
-	last = now;
+	print_verbose(vformat("GrassField3D \"%s\": quality density %.2f -> %.2f.", get_name(), quality_density, share));
+	quality_density = share;
+	generation++;
+	ring_mesh_near.unref(); // Their bounds hold the widest blade.
+	ring_mesh_far.unref();
+	_ray_shells_changed(Rect2(-1e7f, -1e7f, 2e7f, 2e7f));
 }
 
 void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map) {
-	tile_prof_mark(-1);
 	const float keep = 1.0f / float(1 << p_lod);
 	const float cell = 1.0f / Math::sqrt(MAX(density, 0.01f));
 	const float x0 = p_tile.x * tile_size;
@@ -3887,7 +4080,6 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 			light_grid[gz * lg + gx] = (1.0f - sh) * (p_map ? VegetationLight::exposure(p_map, sun_mean, q.x, q.z) : 1.0f);
 		}
 	}
-	tile_prof_mark(0);
 	// The undergrowth's shade on the sward (bracken, bramble), on the same grid: the blades thin
 	// out under their stands.
 	const VegetationField3D *under = _get_undergrowth();
@@ -3900,28 +4092,12 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 			}
 		}
 	}
-	// Worn paths: the walkers a year each blade gets (GPU fill: on a fine grid), which thin the
-	// blades and shorten and lay over the ones left.
+	// Worn paths: the walkers a year each blade gets, which thin the blades and shorten and lay over the ones left.
 	const bool trodden = !path_grid.is_empty() && trample_resistance > 0.0f && path_grid.any_in(Rect2(x0, z0, tile_size, tile_size).grow(path_grid.max_reach));
-	LocalVector<float> wear_grid;
-	if (trodden) {
-		const int wn = int(Math::ceil(tile_size / FILL_WEAR_STEP)) + 1;
-		wear_grid.resize(wn * wn);
-		for (int j = 0; j < wn; j++) {
-			for (int i = 0; i < wn; i++) {
-				wear_grid[j * wn + i] = path_grid.passes_at(Vector2(x0 + i * FILL_WEAR_STEP, z0 + j * FILL_WEAR_STEP));
-			}
-		}
-	}
 	// Wider blades where fewer remain, so the field keeps its coverage at a distance.
-	const float width = blade_width / Math::sqrt(keep);
+	const float width = blade_width / Math::sqrt(keep * quality_density);
 	// Crops are CPU-built for now (farmland stage 1).
 	const bool tile_excluded = !exclusions.is_empty() && exclusions.any_in(Rect2(x0, z0, tile_size, tile_size));
-	tile_prof_mark(1);
-	if (gpu_fill && crop == CROP_NONE && !tile_excluded && is_gpu_fill_available()) {
-		_build_tile_gpu(p_tile, p_lod, p_map, r.ptr(), canopy, light_grid, sward_grid, wear_grid, lg, width);
-		return;
-	}
 	LocalVector<Transform3D> xforms;
 	LocalVector<Color> customs;
 	const bool rocks = _tile_has_obstacles(x0, z0);
@@ -4003,7 +4179,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 				// The rank decides which blades a coarser level keeps: the same ones, so nothing
 				// pops. A blue-noise mask instead of a hash: every threshold keeps an even spread,
 				// so thinned grass has no clumps and gaps.
-				const float rank = blue_rank(ix, iz);
+				const float rank = blue_rank(ix, iz) / quality_density;
 				if (rank >= keep) {
 					continue;
 				}
@@ -4015,13 +4191,12 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 				if (!accept(x, z, rank, sp)) {
 					continue;
 				}
-				// Clumps (Ghost of Tsushima): blades of a clump share height, facing and dryness.
-				const uint32_t hc = clump_hash(x, z, clump_size);
+				// Clumps (Ghost of Tsushima): blades of a clump share height, lean and dryness.
+				const uint32_t hc = blade_clump(x, z, clump_size, hj);
 				const float clump_h = unit(hc, 0);
-				const float clump_yaw = unit(hc, 8) * Math::TAU;
 				const float rnd = unit(hb, 16);
 				const float height = Math::lerp(float(blade_height.x), float(blade_height.y), 0.65f * clump_h + 0.35f * unit(hj, 16)) * (1.0f + 0.35f * sp.shade_t - 0.15f * sp.sun_t) * _trample_scale(sp.passes) * sp.edge;
-				const float yaw = clump_yaw + (unit(hj, 24) - 0.5f) * 1.6f;
+				const float yaw = blade_yaw(hj);
 				const Transform3D world(Basis(Vector3(0, 1, 0), yaw), Vector3(x, sp.y, z));
 				xforms.push_back(to_local * world);
 				// w: the outer band's drop order in the integer part (the rank within the coarsest
@@ -4145,13 +4320,222 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 	tiles.insert(p_tile, tile);
 }
 
-// The tile's blades on the GPU (stage 3a). The CPU lists the candidate cells (those the rank keeps at
-// this level, in a fixed order), bakes the rules into a 0.5 m suitability grid and hands over the
-// light grid and the patch of map heights under the tile; the compute shader makes each blade from
-// the same hashes as the CPU loop and writes the records in place. Rejected candidates are written
-// as zero (degenerate) records.
-void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map, const PlantSpecies *p_rules, const VegetationField3D *p_canopy, const LocalVector<float> &p_light, const LocalVector<float> &p_sward, const LocalVector<float> &p_wear, int p_lg, float p_width) {
+// A tile of blades for the GPU (stage 3a), split so that most of it runs on a worker while its old tile stays drawn:
+// _fill_begin() reads on the main thread what a worker may not (other nodes, the stones, holes, worn paths), _fill_run()
+// lists the blades, bakes their rules, light and heights and packs the shader's input, and the commit makes the
+// MultiMesh. As Ghost of Tsushima's and Horizon's tiles of grass and plants, made aside from the frame that wants them.
+GrassField3D::TileFill *GrassField3D::_fill_begin(TerrainDataMap3D *p_map) {
+	TileFill *job = memnew(TileFill);
+	job->field = this;
+	job->generation = generation;
+	job->share = quality_density;
+	job->map = p_map;
+	job->rules = rules;
+	if (job->rules.is_null()) {
+		job->rules.instantiate(); // Defaults: dry land only.
+	}
+	job->canopy = _get_canopy(job->rules.ptr());
+	job->crowns = canopy_field.is_empty() || !is_inside_tree() ? nullptr : Object::cast_to<VegetationField3D>(get_node_or_null(canopy_field));
+	job->ground_y = get_global_position().y;
+	job->to_local = get_global_transform().affine_inverse();
+	if (p_map) {
+		const Rect2 map_rect = p_map->get_map_rect();
+		if (height_image.is_null() || height_rect != map_rect || height_bake != p_map->get_bake_count()) {
+			height_bake = p_map->get_bake_count();
+			height_image = p_map->get_channel_image(TerrainDataMap3D::CHANNEL_HEIGHT);
+			height_rect = map_rect;
+		}
+		job->heights = height_image;
+	}
+	return job;
+}
+
+void GrassField3D::_fill_run(void *p_job) {
+	TileFill *job = static_cast<TileFill *>(p_job);
+	if (job->ring) {
+		job->field->_fill_ring(*job);
+	} else {
+		job->field->_fill_near(*job);
+	}
+}
+
+namespace {
+constexpr uint32_t FILL_JOBS = 32; // Tiles on their way at once, a field.
+constexpr uint64_t FILL_KEEP = 30; // Updates a tile nobody asked for is kept: a frame out of time leaves some unasked.
+constexpr uint64_t FILL_DUE = 4; // Updates from a tile's start to its place, however fast the workers are, so a run repeats.
+constexpr uint64_t FILL_LATE = 60; // Updates more that a tile may take when the workers are behind, before the frame waits.
+} // namespace
+
+GrassField3D::TileFill *GrassField3D::_fill_find_near(const Vector2i &p_tile, int p_lod) {
+	for (TileFill *job : fills) {
+		if (!job->ring && job->tile == p_tile && job->lod == p_lod && job->generation == generation) {
+			return job;
+		}
+	}
+	return nullptr;
+}
+
+GrassField3D::TileFill *GrassField3D::_fill_find_ring(const Vector3i &p_key) {
+	for (TileFill *job : fills) {
+		if (job->ring && job->key == p_key && job->generation == generation) {
+			return job;
+		}
+	}
+	return nullptr;
+}
+
+// Fills a tile at once (true: ready to commit) or starts it on a worker.
+bool GrassField3D::_fill_start(TileFill *p_job, bool p_at_once) {
+	perf_feature_add(PERF_GRASS_TILES, 1);
+	if (p_at_once || p_job->holed || p_job->fielded || p_job->excluded) {
+		_fill_run(p_job);
+		return true;
+	}
+	perf_feature_add(PERF_GRASS_TILES_WORKER, 1);
+	// Its nodes may leave the tree before it is done.
+	const Callable drop = callable_mp(this, &GrassField3D::_fill_drop);
+	const Node *read[] = { p_job->map, p_job->canopy, p_job->crowns };
+	for (const Node *n : read) {
+		if (n && !n->is_connected(SceneStringName(tree_exiting), drop)) {
+			const_cast<Node *>(n)->connect(SceneStringName(tree_exiting), drop);
+		}
+	}
+	// Nor may the map's data be replaced under it.
+	if (p_job->map && !p_job->map->is_connected(SNAME("bake_applying"), drop)) {
+		p_job->map->connect(SNAME("bake_applying"), drop);
+	}
+	p_job->due = fill_clock + FILL_DUE;
+	p_job->wanted = fill_clock;
+	p_job->task = WorkerThreadPool::get_singleton()->add_native_task(&GrassField3D::_fill_run, p_job, true, "GrassField3D tile");
+	fills.push_back(p_job);
+	return false;
+}
+
+// Whether a tile takes its place in this update. One the workers have not finished when it is due comes when it is ready,
+// the old tile drawn until then: a frame that waited here for busy workers gained nothing from them.
+bool GrassField3D::_fill_ready(const TileFill *p_job) const {
+	return p_job->due <= fill_clock && (p_job->due + FILL_LATE <= fill_clock || WorkerThreadPool::get_singleton()->is_task_completed(p_job->task));
+}
+
+// Joins a tile's task; the caller commits it and frees it.
+void GrassField3D::_fill_end(TileFill *p_job) {
+	perf_feature_add(PERF_GRASS_TILES_WAITED, !WorkerThreadPool::get_singleton()->is_task_completed(p_job->task));
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(p_job->task);
+	p_job->task = WorkerThreadPool::INVALID_TASK_ID;
+	fills.erase(p_job);
+}
+
+// Tiles that came due with nobody wanting them any more (the camera turned back, the field was rebuilt).
+void GrassField3D::_fill_sweep() {
+	for (uint32_t i = 0; i < fills.size();) {
+		TileFill *job = fills[i];
+		const bool outdated = job->generation != generation;
+		if ((!outdated && (job->wanted + FILL_KEEP > fill_clock || job->due > fill_clock)) || !WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
+			i++;
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		memdelete(job);
+		fills.remove_at(i);
+	}
+}
+
+// Before anything a fill reads changes or goes: none is left running.
+void GrassField3D::_fill_drop() {
+	for (TileFill *job : fills) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		memdelete(job);
+	}
+	fills.clear();
+}
+
+// What a near tile's fill needs from the main thread.
+// The undergrowth's shade on the sward (VegetationField3D::sward_grid()) over a tile; r_shade stays empty without an
+// undergrowth.
+void GrassField3D::_sward_shade(const Vector3i &p_key, const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade) {
+	const VegetationField3D *under = _get_undergrowth();
+	if (!under) {
+		return;
+	}
+	if (sward_kept_size > SWARD_KEPT_MAX) {
+		LocalVector<uint64_t> uses;
+		for (const KeyValue<Vector3i, SwardKept> &kv : sward_kept) {
+			uses.push_back(kv.value.used);
+		}
+		uses.sort();
+		const uint64_t oldest = uses[uses.size() / 2];
+		LocalVector<Vector3i> drop;
+		for (const KeyValue<Vector3i, SwardKept> &kv : sward_kept) {
+			if (kv.value.used <= oldest) {
+				drop.push_back(kv.key);
+				sward_kept_size -= kv.value.ground.size();
+			}
+		}
+		for (const Vector3i &k : drop) {
+			sward_kept.erase(k);
+		}
+	}
+	SwardKept &kept = sward_kept[p_key];
+	kept.used = fill_clock;
+	sward_kept_size -= kept.ground.size();
+	const bool known = under->sward_grid(p_origin, p_step, p_side, r_shade, kept.ground);
+	sward_kept_size += kept.ground.size();
+	perf_feature_add(PERF_GRASS_SHADE_GRIDS, 1);
+	perf_feature_add(PERF_GRASS_SHADE_GRIDS_KEPT, known);
+}
+
+GrassField3D::TileFill *GrassField3D::_begin_near(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map) {
+	TileFill *job = _fill_begin(p_map);
+	job->tile = p_tile;
+	job->lod = p_lod;
 	const float keep = 1.0f / float(1 << p_lod);
+	// Wider blades where fewer remain, so the field keeps its coverage at a distance.
+	job->width = blade_width / Math::sqrt(keep * job->share);
+	const float cell = 1.0f / Math::sqrt(MAX(density, 0.01f));
+	const float x0 = p_tile.x * tile_size;
+	const float z0 = p_tile.y * tile_size;
+	const Rect2 rect(x0, z0, tile_size, tile_size);
+	// The undergrowth's shade on the sward (bracken, bramble), on a 1 m grid: the blades thin out under their stands.
+	const int lg = int(Math::ceil(tile_size)) + 1;
+	_sward_shade(Vector3i(p_tile.x, p_tile.y, -1), Vector3(x0, 0.0f, z0), 1.0f, lg, job->sward);
+	// Worn paths: the walkers a year each blade gets, on a fine grid, which thin the blades and shorten and lay over the
+	// ones left.
+	if (!path_grid.is_empty() && trample_resistance > 0.0f && path_grid.any_in(rect.grow(path_grid.max_reach))) {
+		const int wn = int(Math::ceil(tile_size / FILL_WEAR_STEP)) + 1;
+		job->wear.resize(wn * wn);
+		for (int j = 0; j < wn; j++) {
+			for (int i = 0; i < wn; i++) {
+				job->wear[j * wn + i] = path_grid.passes_at(Vector2(x0 + i * FILL_WEAR_STEP, z0 + j * FILL_WEAR_STEP));
+			}
+		}
+	}
+	// The rocks over the tile's blade cells on a 1 m grid (VegetationObstaclePatch): the same answers as
+	// obstacle_grid.blocks() without its hashed buckets per blade, and the blue-noise block's symmetry taken once a
+	// block. Together they were most of a tile's CPU time (the whole bench field's candidates 153 -> 53 ms).
+	job->rocks = _tile_has_obstacles(x0, z0);
+	if (job->rocks) {
+		const int ix0 = int(Math::floor(x0 / cell));
+		const int iz0 = int(Math::floor(z0 / cell));
+		const int ix1 = int(Math::floor((x0 + tile_size) / cell));
+		const int iz1 = int(Math::floor((z0 + tile_size) / cell));
+		job->rock_patch.build(obstacle_grid, Rect2((ix0 - 1) * cell, (iz0 - 1) * cell, (ix1 - ix0 + 3) * cell, (iz1 - iz0 + 3) * cell), OBSTACLE_MARGIN);
+	}
+	job->holed = !holes.is_empty() && holes.any_in(rect.grow(OBSTACLE_MARGIN));
+	job->fielded = crop_mask.any_in(rect.grow(1.0f));
+	return job;
+}
+
+// The tile's blades. The CPU lists the candidate cells (those the rank keeps at this level, in a fixed order), bakes
+// the rules into a 0.5 m suitability grid and hands over the light grid and the patch of map heights under the tile;
+// the compute shader makes each blade from the same hashes as the CPU loop and writes the records in place. Rejected
+// candidates are written as zero (degenerate) records. On a worker: only the job, the map and this field's own
+// settings are read (_fill_join() before any of its grids change).
+void GrassField3D::_fill_near(TileFill &r_job) const {
+	const Vector2i p_tile = r_job.tile;
+	const TerrainDataMap3D *p_map = r_job.map;
+	const PlantSpecies *rules_now = r_job.rules.ptr();
+	const VegetationField3D *canopy = r_job.canopy;
+	const float keep = 1.0f / float(1 << r_job.lod);
 	const float cell = 1.0f / Math::sqrt(MAX(density, 0.01f));
 	const float x0 = p_tile.x * tile_size;
 	const float z0 = p_tile.y * tile_size;
@@ -4159,19 +4543,23 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	const int iz0 = int(Math::floor(z0 / cell));
 	const int ix1 = int(Math::floor((x0 + tile_size) / cell));
 	const int iz1 = int(Math::floor((z0 + tile_size) / cell));
-	const float ground_y = get_global_position().y;
-	const Transform3D to_local = get_global_transform().affine_inverse();
+	const float ground_y = r_job.ground_y;
+	const Transform3D &to_local = r_job.to_local;
+	// The light the blades grew in (VegetationLight), on a 1 m grid over the tile: the crowns'
+	// shade from the canopy field (even when the rules ignore shade) and the slope's sun.
+	const int lg = int(Math::ceil(tile_size)) + 1;
+	LocalVector<float> light;
+	light.resize(lg * lg);
+	for (int gz = 0; gz < lg; gz++) {
+		for (int gx = 0; gx < lg; gx++) {
+			const Vector3 q(x0 + gx, 0.0f, z0 + gz);
+			const float sh = r_job.crowns ? r_job.crowns->get_shade_at(q) : 0.0f;
+			light[gz * lg + gx] = (1.0f - sh) * (p_map ? VegetationLight::exposure(p_map, sun_mean, q.x, q.z) : 1.0f);
+		}
+	}
 
 	LocalVector<float> cand;
-	const bool rocks = _tile_has_obstacles(x0, z0);
-	const bool holed = !holes.is_empty() && holes.any_in(Rect2(x0, z0, tile_size, tile_size).grow(OBSTACLE_MARGIN));
-	// The rocks over the tile's blade cells on a 1 m grid (VegetationObstaclePatch): the same answers as
-	// obstacle_grid.blocks() without its hashed buckets per blade, and the blue-noise block's symmetry taken once a
-	// block. Together they were most of a tile's CPU time (the whole bench field's candidates 153 -> 53 ms).
-	VegetationObstaclePatch rock_patch;
-	if (rocks) {
-		rock_patch.build(obstacle_grid, Rect2(ix0 * cell, iz0 * cell, (ix1 - ix0 + 1) * cell, (iz1 - iz0 + 1) * cell), OBSTACLE_MARGIN);
-	}
+	const bool rocks = r_job.rocks;
 	const uint16_t *ranks = blue_ranks();
 	for (int iz = iz0; iz < iz1; iz++) {
 		int sym_block = INT32_MIN;
@@ -4181,18 +4569,18 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 				sym_block = ix >> 6;
 				sym = blue_block_sym(ix, iz);
 			}
-			const float rank = blue_rank_sym(ranks, ix, iz, sym);
+			const float rank = blue_rank_sym(ranks, ix, iz, sym) / r_job.share;
 			if (rank >= keep) {
 				continue;
 			}
 			if (rocks) {
 				// The blade's root as the shader places it (the same hash), kept out of the rocks.
 				const uint32_t hj = cell_hash(ix, iz, 0x85EBCA6Bu);
-				if (rock_patch.blocks(Vector2((ix + unit(hj, 0)) * cell, (iz + unit(hj, 8)) * cell))) {
+				if (r_job.rock_patch.blocks(Vector2((ix + unit(hj, 0)) * cell, (iz + unit(hj, 8)) * cell))) {
 					continue;
 				}
 			}
-			if (holed) {
+			if (r_job.holed) {
 				const uint32_t hj = cell_hash(ix, iz, 0x85EBCA6Bu);
 				if (_blade_in_hole(p_map, (ix + unit(hj, 0)) * cell, (iz + unit(hj, 8)) * cell, ground_y)) {
 					continue;
@@ -4210,12 +4598,8 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 		}
 	}
 	const int count = int(cand.size() / 3);
-	tile_prof_mark(2);
-	Tile tile;
-	tile.lod = p_lod;
-	tile.generation = generation;
+	r_job.count = count;
 	if (count == 0) {
-		tiles.insert(p_tile, tile);
 		return;
 	}
 
@@ -4227,35 +4611,33 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	LocalVector<float> heights;
 	Rect2 map_rect;
 	int map_n = 1;
-	float y_min = ground_y, y_max = ground_y;
+	float &y_min = r_job.y_min;
+	float &y_max = r_job.y_max;
+	y_min = ground_y;
+	y_max = ground_y;
 	if (p_map) {
 		suit.resize(sg_n * sg_n);
 		for (int j = 0; j < sg_n; j++) {
 			for (int i = 0; i < sg_n; i++) {
 				const Vector3 q(x0 + i * FILL_SUIT_STEP, ground_y, z0 + j * FILL_SUIT_STEP);
-				float v = crop_mask.contains(Vector2(q.x, q.z)) ? 0.0f : p_rules->get_suitability(p_map, q);
-				if (p_canopy && v > 0.0f) {
-					v *= p_rules->rule_weight(PlantSpecies::RULE_SHADE, p_canopy->get_stand_shade_at(q));
+				float v = r_job.fielded && crop_mask.contains(Vector2(q.x, q.z)) ? 0.0f : rules_now->get_suitability(p_map, q);
+				if (canopy && v > 0.0f) {
+					v *= rules_now->rule_weight(PlantSpecies::RULE_SHADE, canopy->get_stand_shade_at(q));
 				}
 				if (v > 0.0f) {
-					v *= _burn_cover(p_rules, q.x, q.z);
+					v *= _burn_cover(rules_now, q.x, q.z);
 				}
 				if (v > 0.0f) {
 					v *= WorldContracts::ground()->plant_share_at(q); // sealed ground (docs/ideas/survey-terrain.md)
 				}
-				if (!p_sward.is_empty() && v > 0.0f) {
-					v *= 1.0f - grid_bilinear(p_sward, p_lg, q.x - x0, q.z - z0);
+				if (!r_job.sward.is_empty() && v > 0.0f) {
+					v *= 1.0f - grid_bilinear(r_job.sward, lg, q.x - x0, q.z - z0);
 				}
 				suit[j * sg_n + i] = v;
 			}
 		}
-		tile_prof_mark(3);
 		map_rect = p_map->get_map_rect();
-		if (height_image.is_null() || height_rect != map_rect) {
-			height_image = p_map->get_channel_image(TerrainDataMap3D::CHANNEL_HEIGHT);
-			height_rect = map_rect;
-		}
-		map_n = height_image.is_valid() ? height_image->get_width() : 0;
+		map_n = r_job.heights.is_valid() ? r_job.heights->get_width() : 0;
 		if (map_n > 0) {
 			const float mc = map_rect.size.x / map_n;
 			hp_x0 = CLAMP(int(Math::floor((x0 - map_rect.position.x) / mc - 0.5f)), 0, map_n - 1);
@@ -4264,7 +4646,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 			const int hp_z1 = CLAMP(int(Math::floor((z0 + tile_size - map_rect.position.y) / mc - 0.5f)) + 1, 0, map_n - 1);
 			hp_w = hp_x1 - hp_x0 + 1;
 			hp_h = hp_z1 - hp_z0 + 1;
-			const float *hd = reinterpret_cast<const float *>(height_image->get_data().ptr());
+			const float *hd = reinterpret_cast<const float *>(r_job.heights->get_data().ptr());
 			heights.resize(hp_w * hp_h);
 			y_min = 1e30f;
 			y_max = -1e30f;
@@ -4280,7 +4662,6 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 			}
 		}
 	}
-	tile_prof_mark(4);
 	if (suit.is_empty()) {
 		suit.push_back(1.0f);
 	}
@@ -4288,7 +4669,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 		heights.push_back(ground_y);
 	}
 
-	PackedFloat32Array in;
+	PackedFloat32Array &in = r_job.in;
 	in.resize(FILL_HEADER);
 	float *h = in.ptrw();
 	for (int k = 0; k < FILL_HEADER; k++) {
@@ -4298,7 +4679,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	h[1] = z0;
 	h[2] = cell;
 	h[3] = keep;
-	h[4] = p_width;
+	h[4] = r_job.width;
 	h[5] = blade_height.x;
 	h[6] = blade_height.y;
 	h[7] = lean;
@@ -4307,7 +4688,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	h[10] = (p_map && map_n > 0) ? 1.0f : 0.0f;
 	h[11] = FILL_SUIT_STEP;
 	h[12] = float(sg_n);
-	h[13] = float(p_lg);
+	h[13] = float(lg);
 	h[14] = float(hp_x0);
 	h[15] = float(hp_z0);
 	h[16] = float(hp_w);
@@ -4326,54 +4707,66 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	const int off_cand = FILL_HEADER;
 	const int off_suit = off_cand + int(cand.size());
 	const int off_light = off_suit + int(suit.size());
-	const int off_height = off_light + int(p_light.size());
+	const int off_height = off_light + int(light.size());
 	h[35] = float(off_cand);
 	h[36] = float(off_suit);
 	h[37] = float(off_light);
 	h[38] = float(off_height);
 	const int off_wear = off_height + int(heights.size());
-	h[39] = p_wear.is_empty() ? 0.0f : float(off_wear); // Worn paths: walkers a year on a fine grid.
+	h[39] = r_job.wear.is_empty() ? 0.0f : float(off_wear); // Worn paths: walkers a year on a fine grid.
 	h[40] = float(int(Math::ceil(tile_size / FILL_WEAR_STEP)) + 1);
 	h[41] = FILL_WEAR_STEP;
 	h[42] = trample_resistance;
 	h[43] = 0.0f; // A near tile.
 	h[44] = 1.0f; // The light grid: 1 m.
-	in.resize(off_wear + int(p_wear.size()));
+	in.resize(off_wear + int(r_job.wear.size()));
 	float *w = in.ptrw();
 	memcpy(w + off_cand, cand.ptr(), cand.size() * sizeof(float));
 	memcpy(w + off_suit, suit.ptr(), suit.size() * sizeof(float));
-	memcpy(w + off_light, p_light.ptr(), p_light.size() * sizeof(float));
+	memcpy(w + off_light, light.ptr(), light.size() * sizeof(float));
 	memcpy(w + off_height, heights.ptr(), heights.size() * sizeof(float));
-	if (!p_wear.is_empty()) {
-		memcpy(w + off_wear, p_wear.ptr(), p_wear.size() * sizeof(float));
+	if (!r_job.wear.is_empty()) {
+		memcpy(w + off_wear, r_job.wear.ptr(), r_job.wear.size() * sizeof(float));
 	}
+}
 
+void GrassField3D::_commit_near(const TileFill &p_job) {
+	const Vector2i p_tile = p_job.tile;
+	if (Tile *existing = tiles.getptr(p_tile)) {
+		_free_tile(*existing);
+		tiles.erase(p_tile);
+	}
+	Tile tile;
+	tile.lod = p_job.lod;
+	tile.generation = p_job.generation;
+	if (p_job.count == 0) {
+		tiles.insert(p_tile, tile);
+		return;
+	}
 	Ref<MultiMesh> mm;
 	mm.instantiate();
 	mm->set_transform_format(MultiMesh::TRANSFORM_3D);
 	mm->set_use_custom_data(true);
 	mm->set_mesh(blade_mesh);
-	mm->set_instance_count(count);
+	mm->set_instance_count(p_job.count);
 	// The records never reach the CPU before the first frame: give culling the tile's box.
 	const float top = blade_height.y * 1.5f + 0.2f;
 	const float reach = 1.0f + _hay_reach(); // Hay is gathered across its rows in the shader.
-	const AABB world_box(Vector3(x0 - reach, y_min - 0.2f, z0 - reach), Vector3(tile_size + 2.0f * reach, y_max - y_min + top + 0.2f, tile_size + 2.0f * reach));
-	mm->set_custom_aabb(to_local.xform(world_box));
-	tile_prof_mark(5);
-	RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&grass_fill_rt).bind(mm->get_rid(), in, count));
-	tile_prof_mark(6);
+	const float x0 = p_tile.x * tile_size;
+	const float z0 = p_tile.y * tile_size;
+	const AABB world_box(Vector3(x0 - reach, p_job.y_min - 0.2f, z0 - reach), Vector3(tile_size + 2.0f * reach, p_job.y_max - p_job.y_min + top + 0.2f, tile_size + 2.0f * reach));
+	mm->set_custom_aabb(p_job.to_local.xform(world_box));
+	RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&grass_fill_rt).bind(mm->get_rid(), p_job.in, p_job.count));
 	tile.mmi = memnew(MultiMeshInstance3D);
 	tile.mmi->set_multimesh(mm);
 	tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 	tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
 	_shadow_thin_apply(tile.mmi);
 	add_child(tile.mmi, false, INTERNAL_MODE_BACK);
-	_attach_ray_shell(tile.mmi, p_map);
+	_attach_ray_shell(tile.mmi, p_job.map);
 	_link_rest_variants(tile.mmi);
-	blade_count += count;
+	blade_count += p_job.count;
 	tiles.insert(p_tile, tile);
-	tile_prof_mark(7);
-	tile_prof_mark(-2);
 }
 
 void GrassField3D::_free_tile(Tile &p_tile) {
@@ -4449,7 +4842,7 @@ Ref<ArrayMesh> GrassField3D::_make_ring_mesh(int p_segments) const {
 	m->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 	// Bent and widened in the shader: bounds for the tallest blade at the widest.
 	const float h = MAX(blade_height.x, blade_height.y) * 1.1f;
-	const float wd = blade_width * Math::sqrt(RING_BASE_SHARE) * RING_WIDEN_MAX * 1.5f + h;
+	const float wd = blade_width * Math::sqrt(RING_BASE_SHARE / quality_density) * RING_WIDEN_MAX * 1.5f + h;
 	m->set_custom_aabb(AABB(Vector3(-wd, -0.05f, -wd), Vector3(2.0f * wd, h + 0.1f, 2.0f * wd)));
 	m->surface_set_material(0, material);
 	return m;
@@ -4669,9 +5062,38 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	// The first fill all at once (a scene's first frame), then within a budget a frame.
 	const bool first = ring_tiles.is_empty();
+	const bool at_once = first || max_tiles_per_frame <= 0 || still_shot || Engine::get_singleton()->is_editor_hint();
+	uint32_t rocks_waiting = 0;
 	for (const Want &w : want) {
 		if (!first && (OS::get_singleton()->get_ticks_usec() - t0) > uint64_t(RING_BUDGET_MSEC * 1000.0f)) {
 			break;
+		}
+		TileFill *job = _fill_find_ring(w.key);
+		if (job) {
+			job->wanted = fill_clock;
+			if (!_fill_ready(job)) {
+				continue;
+			}
+			_fill_end(job);
+		} else {
+			if (!at_once && fills.size() >= FILL_JOBS) {
+				continue;
+			}
+			const float ring_size = RING_TILE * float(1 << w.key.z);
+			const Rect2 tile_rect(w.key.x * ring_size, w.key.y * ring_size, ring_size, ring_size);
+			if (!at_once && !_rocks_ready(tile_rect)) {
+				if (++rocks_waiting >= FILL_JOBS) {
+					break;
+				}
+				continue; // Its stones are being placed on workers: the tile waits, not the frame.
+			}
+			_rocks_for(tile_rect);
+			// Built for a quarter of the tile nearer than now, so walking does not rebuild it every step.
+			const float near_d = MAX(w.d - 0.25f * ring_size, 0.0f);
+			job = _begin_ring(w.key, near_d, p_map);
+			if (job && !_fill_start(job, at_once)) {
+				continue;
+			}
 		}
 		RingTile *existing = ring_tiles.getptr(w.key);
 		if (!existing || existing->generation != generation) {
@@ -4682,11 +5104,13 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 			ring_tiles.erase(w.key);
 		}
 		RingTile tile;
-		const float ring_size = RING_TILE * float(1 << w.key.z);
-		_rocks_for(Rect2(w.key.x * ring_size, w.key.y * ring_size, ring_size, ring_size));
-		// Built for a quarter of the tile nearer than now, so walking does not rebuild it every step.
 		tile_builds.y++;
-		_build_ring_tile(w.key, MAX(w.d - 0.25f * RING_TILE * float(1 << w.key.z), 0.0f), p_map, tile);
+		if (job) {
+			_commit_ring(*job, tile);
+			memdelete(job);
+		} else {
+			_build_ring_tile(w.key, MAX(w.d - 0.25f * RING_TILE * float(1 << w.key.z), 0.0f), p_map, tile);
+		}
 		tile.wanted = stamp;
 		ring_tiles.insert(w.key, tile);
 	}
@@ -4709,6 +5133,39 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 	}
 }
 
+// The base cell carrying the blade of a level's cell (down the chain of children), its hash, and -log2 of the blade's
+// rank (by how many more levels up carry it).
+namespace {
+float ring_blade(int p_x, int p_z, int p_level, int &r_bx, int &r_bz, uint32_t &r_hash) {
+	int bx = p_x;
+	int bz = p_z;
+	for (int l = p_level; l > 0; l--) {
+		const uint32_t ch = ring_child(bx, bz, l);
+		bx = bx * 2 + int(ch & 1u);
+		bz = bz * 2 + int(ch >> 1);
+	}
+	int keepers = p_level;
+	int ux = p_x;
+	int uz = p_z;
+	while (keepers < 24) {
+		const int px = floor_half(ux);
+		const int pz = floor_half(uz);
+		if (ring_child(px, pz, keepers + 1) != (uint32_t(ux & 1) | (uint32_t(uz & 1) << 1))) {
+			break;
+		}
+		ux = px;
+		uz = pz;
+		keepers++;
+	}
+	r_bx = bx;
+	r_bz = bz;
+	r_hash = cell_hash(bx, bz, 0x1B873593u);
+	// 2 (keepers + 1) - log2(1 + 3 u).
+	const float u = float(r_hash & 0xFFFFu) / 65536.0f;
+	return 2.0f * float(keepers + 1) - Math::log2(1.0f + 3.0f * u);
+}
+} // namespace
+
 void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, TerrainDataMap3D *p_map, RingTile &r_tile) {
 	r_tile.generation = generation;
 	r_tile.built_near = p_near;
@@ -4717,7 +5174,7 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	const float min_neg_log_rank = p_near > ring_start ? 2.0f * Math::log2(p_near / ring_start) : 0.0f;
 	const int level = p_key.z;
 	// The base density: the near tiles' coarsest level (a quarter, RING_BASE_SHARE), its cell fitted to the tile.
-	const float base_density = MAX(density, 0.01f) / RING_BASE_SHARE;
+	const float base_density = MAX(density, 0.01f) * quality_density / RING_BASE_SHARE;
 	const int n = MAX(int(Math::ceil(RING_TILE * Math::sqrt(base_density))), 1);
 	const float cell0 = RING_TILE / float(n);
 	const float width0 = blade_width * Math::sqrt(MAX(density, 0.01f) / base_density);
@@ -4733,6 +5190,10 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	const float size = RING_TILE * float(1 << level);
 	const Rect2 rect(p_key.x * size, p_key.y * size, size, size);
 	const bool rocks = !obstacle_grid.is_empty();
+	VegetationObstaclePatch rock_patch; // As the near tiles': the same answers without a hashed look-up per blade.
+	if (rocks) {
+		rock_patch.build(obstacle_grid, rect, OBSTACLE_MARGIN, MAX(size / 64.0f, 1.0f));
+	}
 	const bool holed = !holes.is_empty() && holes.any_in(rect.grow(OBSTACLE_MARGIN));
 	const bool excluded = !exclusions.is_empty() && exclusions.any_in(rect);
 	const bool fielded = crop_mask.any_in(rect);
@@ -4742,95 +5203,26 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	if (p_map && !map_rect.intersects(rect)) {
 		return;
 	}
-	// GPU-built far blades (docs/ideas/vegetation.md, "Next round", 1): the rules, shade and light on a grid of 33 x 33
-	// over the tile (0.5 m on a level-0 tile, as the near fill) instead of per blade, and the blades placed by
-	// grass_fill.glsl straight into the MultiMesh's buffer, so no copy of them stays on the CPU. A worn path's fine
-	// wear stays on the CPU.
-	const bool use_gpu = gpu_fill && !trodden && is_gpu_fill_available();
-	float sg_step = 1.0f;
-	int sg_n = 1;
-	LocalVector<float> suit_grid;
-	LocalVector<float> light_grid;
-	LocalVector<float> cand;
-	if (use_gpu) {
-		sg_step = MAX(size / 32.0f, FILL_SUIT_STEP);
-		sg_n = int(Math::ceil(size / sg_step)) + 1;
-		suit_grid.resize(sg_n * sg_n);
-		light_grid.resize(sg_n * sg_n);
-		for (int j = 0; j < sg_n; j++) {
-			for (int i = 0; i < sg_n; i++) {
-				const float x = rect.position.x + i * sg_step;
-				const float z = rect.position.y + j * sg_step;
-				const Vector3 p(x, ground_y, z);
-				float v = 1.0f;
-				if (p_map) {
-					v = r->get_suitability(p_map, p);
-					if (canopy && v > 0.0f) {
-						v *= r->rule_weight(PlantSpecies::RULE_SHADE, canopy->get_stand_shade_at(p));
-					}
-					if (v > 0.0f) {
-						v *= _burn_cover(r.ptr(), x, z);
-					}
-					if (v > 0.0f) {
-						v *= WorldContracts::ground()->plant_share_at(p); // sealed ground, as the near tiles
-					}
-					if (under && v > 0.0f) {
-						v *= 1.0f - under->get_sward_shade_at(p);
-					}
-				}
-				suit_grid[j * sg_n + i] = v;
-				light_grid[j * sg_n + i] = (1.0f - (crowns ? crowns->get_shade_at(p) : 0.0f)) * (p_map ? VegetationLight::exposure(p_map, sun_mean, x, z) : 1.0f);
-			}
-		}
-		cand.reserve(n * n * 3 / 2);
-	}
 	LocalVector<Transform3D> xforms;
 	LocalVector<Color> customs;
-	if (!use_gpu) {
-		xforms.reserve(n * n);
-		customs.reserve(n * n);
-	}
+	xforms.reserve(n * n);
+	customs.reserve(n * n);
 	for (int j = 0; j < n; j++) {
 		for (int i = 0; i < n; i++) {
-			const int ci = p_key.x * n + i;
-			const int cj = p_key.y * n + j;
-			// Down the chain to the base cell that carries this cell's blade.
-			int bx = ci;
-			int bz = cj;
-			for (int l = level; l > 0; l--) {
-				const uint32_t ch = ring_child(bx, bz, l);
-				bx = bx * 2 + int(ch & 1u);
-				bz = bz * 2 + int(ch >> 1);
-			}
-			// Up: how many more levels it carries.
-			int keepers = level;
-			int ux = ci;
-			int uz = cj;
-			while (keepers < 24) {
-				const int px = floor_half(ux);
-				const int pz = floor_half(uz);
-				if (ring_child(px, pz, keepers + 1) != (uint32_t(ux & 1) | (uint32_t(uz & 1) << 1))) {
-					break;
-				}
-				ux = px;
-				uz = pz;
-				keepers++;
-			}
-			const uint32_t hj = cell_hash(bx, bz, 0x6C8E9CF5u);
-			const uint32_t hb = cell_hash(bx, bz, 0x1B873593u);
-			// -log2 of the rank: 2 (keepers + 1) - log2(1 + 3 u).
-			const float u = float(hb & 0xFFFFu) / 65536.0f;
-			const float neg_log_rank = 2.0f * float(keepers + 1) - Math::log2(1.0f + 3.0f * u);
+			int bx, bz;
+			uint32_t hb;
+			const float neg_log_rank = ring_blade(p_key.x * n + i, p_key.y * n + j, level, bx, bz, hb);
 			if (neg_log_rank < min_neg_log_rank) {
 				continue; // Dropped everywhere in the tile.
 			}
+			const uint32_t hj = cell_hash(bx, bz, 0x6C8E9CF5u);
 			const float x = (bx + unit(hj, 0)) * cell0;
 			const float z = (bz + unit(hj, 8)) * cell0;
 			const Vector2 q(x, z);
 			if (p_map && !map_rect.has_point(q)) {
 				continue;
 			}
-			if (rocks && obstacle_grid.blocks(q, OBSTACLE_MARGIN)) {
+			if (rocks && rock_patch.blocks(q)) {
 				continue;
 			}
 			if (fielded && crop_mask.contains(q)) {
@@ -4840,35 +5232,6 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 				continue;
 			}
 			if (excluded && exclusions.keep_out(q) >= 0.5f) {
-				continue;
-			}
-			if (use_gpu) {
-				if (p_map) {
-					// As grass_fill.glsl's suitability() and its pick, so the buffer holds only blades that grow (the
-					// path tracer keeps a copy of every record): a cell with a corner where nothing grows stays empty.
-					const float gu = CLAMP((x - rect.position.x) / sg_step, 0.0f, float(sg_n - 1));
-					const float gv = CLAMP((z - rect.position.y) / sg_step, 0.0f, float(sg_n - 1));
-					const int gi = MIN(int(gu), sg_n - 2);
-					const int gj = MIN(int(gv), sg_n - 2);
-					const float *g = suit_grid.ptr() + gj * sg_n + gi;
-					if (MIN(MIN(g[0], g[1]), MIN(g[sg_n], g[sg_n + 1])) <= 0.0f) {
-						continue;
-					}
-					const float fx = gu - gi;
-					const float suit = Math::lerp(Math::lerp(g[0], g[1], fx), Math::lerp(g[sg_n], g[sg_n + 1], fx), gv - gj);
-					if (unit(hb, 16) + unit(hb, 24) / 256.0f >= suit * 1.0001f) {
-						continue;
-					}
-				}
-				union {
-					int32_t i;
-					float f;
-				} ux_bits, uz_bits;
-				ux_bits.i = bx;
-				uz_bits.i = bz;
-				cand.push_back(ux_bits.f);
-				cand.push_back(uz_bits.f);
-				cand.push_back(neg_log_rank);
 				continue;
 			}
 			const float passes = trodden ? path_grid.passes_at(q) : 0.0f;
@@ -4903,18 +5266,14 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 			const float light = (1.0f - (crowns ? crowns->get_shade_at(p) : 0.0f)) * (p_map ? VegetationLight::exposure(p_map, sun_mean, x, z) : 1.0f);
 			const float shade_t = 1.0f - CLAMP(light, 0.0f, 1.0f);
 			const float sun_t = Math::smoothstep(1.0f, 1.3f, light);
-			const uint32_t hc = clump_hash(x, z, clump_size);
+			const uint32_t hc = blade_clump(x, z, clump_size, hj);
 			const float height = Math::lerp(float(blade_height.x), float(blade_height.y), 0.65f * unit(hc, 0) + 0.35f * unit(hj, 16)) * (1.0f + 0.35f * shade_t - 0.15f * sun_t) * _trample_scale(passes) * edge;
-			const float yaw = unit(hc, 8) * Math::TAU + (unit(hj, 24) - 0.5f) * 1.6f;
+			const float yaw = blade_yaw(hj);
 			xforms.push_back(to_local * Transform3D(Basis(Vector3(0, 1, 0), yaw), Vector3(x, y, z)));
 			const float rnd = unit(hash_fmix32(hb ^ 0x5BD1E995u), 0);
 			const float blade_lean = MIN(lean * (0.4f + 1.2f * unit(hc, 16)) * (1.0f + 0.8f * shade_t), 3.99f);
 			customs.push_back(Color(height, -width0, VegetationLight::pack(light) * 4.0f + blade_lean, Math::floor(MIN(neg_log_rank, 63.0f) * 1024.0f) + 0.999f * Math::fmod(rnd + 0.37f * unit(hc, 24), 1.0f)));
 		}
-	}
-	if (use_gpu) {
-		_fill_ring_tile_gpu(p_key, rect, p_map, cell0, width0, sg_step, sg_n, suit_grid, light_grid, cand, r_tile);
-		return;
 	}
 	if (xforms.is_empty()) {
 		return;
@@ -4942,35 +5301,177 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	ring_blade_count += xforms.size();
 }
 
-void GrassField3D::_fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rect, TerrainDataMap3D *p_map, float p_cell, float p_width, float p_step, int p_n, const LocalVector<float> &p_suit, const LocalVector<float> &p_light, const LocalVector<float> &p_cand, RingTile &r_tile) {
-	const int count = int(p_cand.size() / 3);
+// GPU-built far blades (docs/ideas/vegetation.md, "Next round", 1), what the fill needs from the main thread; null when the
+// tile is built on the CPU: a worn path's fine wear, or no compute shader. A tile past the data map holds nothing.
+GrassField3D::TileFill *GrassField3D::_begin_ring(const Vector3i &p_key, float p_near, TerrainDataMap3D *p_map) {
+	const float size = RING_TILE * float(1 << p_key.z);
+	const Rect2 rect(p_key.x * size, p_key.y * size, size, size);
+	const bool trodden = !path_grid.is_empty() && trample_resistance > 0.0f && path_grid.any_in(rect.grow(path_grid.max_reach));
+	if (!gpu_fill || trodden || !is_gpu_fill_available()) {
+		return nullptr;
+	}
+	TileFill *job = _fill_begin(p_map);
+	job->ring = true;
+	job->key = p_key;
+	job->near_d = p_near;
+	job->ring_start = ring_band.x;
+	if (p_map && !p_map->get_map_rect().intersects(rect)) {
+		return job; // Only over the data map: past it there are no rules or heights.
+	}
+	job->inside = true;
+	const float sg_step = MAX(size / 32.0f, FILL_SUIT_STEP);
+	const int sg_n = int(Math::ceil(size / sg_step)) + 1;
+	if (p_map) {
+		_sward_shade(p_key, Vector3(rect.position.x, job->ground_y, rect.position.y), sg_step, sg_n, job->sward);
+	}
+	job->rocks = !obstacle_grid.is_empty();
+	if (job->rocks) {
+		// Grown by a cell: every blade of the tile is inside, whatever the rounding.
+		const float patch_cell = MAX(size / 64.0f, 1.0f);
+		job->rock_patch.build(obstacle_grid, rect.grow(patch_cell), OBSTACLE_MARGIN, patch_cell);
+	}
+	job->holed = !holes.is_empty() && holes.any_in(rect.grow(OBSTACLE_MARGIN));
+	job->excluded = !exclusions.is_empty() && exclusions.any_in(rect);
+	job->fielded = crop_mask.any_in(rect);
+	return job;
+}
+
+// The rules, shade and light on a grid of 33 x 33 over the tile (0.5 m on a level-0 tile, as the near fill) instead of
+// per blade, and the blades placed by grass_fill.glsl straight into the MultiMesh's buffer, so no copy of them stays on
+// the CPU. On a worker, as _fill_near().
+void GrassField3D::_fill_ring(TileFill &r_job) const {
+	if (!r_job.inside) {
+		return;
+	}
+	const Vector3i p_key = r_job.key;
+	const TerrainDataMap3D *p_map = r_job.map;
+	const PlantSpecies *rules_now = r_job.rules.ptr();
+	const int level = p_key.z;
+	// Only the blades the shader keeps somewhere in the tile: rank under (start / nearest distance)^2.
+	const float ring_start = MAX(r_job.ring_start, 1.0f);
+	const float min_neg_log_rank = r_job.near_d > ring_start ? 2.0f * Math::log2(r_job.near_d / ring_start) : 0.0f;
+	// The base density: the near tiles' coarsest level (a quarter, RING_BASE_SHARE), its cell fitted to the tile.
+	const float base_density = MAX(density, 0.01f) * r_job.share / RING_BASE_SHARE;
+	const int n = MAX(int(Math::ceil(RING_TILE * Math::sqrt(base_density))), 1);
+	const float cell0 = RING_TILE / float(n);
+	const float width0 = blade_width * Math::sqrt(MAX(density, 0.01f) / base_density);
+	const float ground_y = r_job.ground_y;
+	const Transform3D &to_local = r_job.to_local;
+	const float size = RING_TILE * float(1 << level);
+	const Rect2 rect(p_key.x * size, p_key.y * size, size, size);
+	const Rect2 map_rect = p_map ? p_map->get_map_rect() : Rect2();
+	const float sg_step = MAX(size / 32.0f, FILL_SUIT_STEP);
+	const int sg_n = int(Math::ceil(size / sg_step)) + 1;
+	LocalVector<float> suit_grid;
+	LocalVector<float> light_grid;
+	LocalVector<float> cand;
+	suit_grid.resize(sg_n * sg_n);
+	light_grid.resize(sg_n * sg_n);
+	for (int j = 0; j < sg_n; j++) {
+		for (int i = 0; i < sg_n; i++) {
+			const float x = rect.position.x + i * sg_step;
+			const float z = rect.position.y + j * sg_step;
+			const Vector3 p(x, ground_y, z);
+			float v = 1.0f;
+			if (p_map) {
+				v = rules_now->get_suitability(p_map, p);
+				if (r_job.canopy && v > 0.0f) {
+					v *= rules_now->rule_weight(PlantSpecies::RULE_SHADE, r_job.canopy->get_stand_shade_at(p));
+				}
+				if (v > 0.0f) {
+					v *= _burn_cover(rules_now, x, z);
+				}
+				if (v > 0.0f) {
+					v *= WorldContracts::ground()->plant_share_at(p); // sealed ground, as the near tiles
+				}
+				if (!r_job.sward.is_empty()) {
+					v *= 1.0f - r_job.sward[j * sg_n + i];
+				}
+			}
+			suit_grid[j * sg_n + i] = v;
+			light_grid[j * sg_n + i] = (1.0f - (r_job.crowns ? r_job.crowns->get_shade_at(p) : 0.0f)) * (p_map ? VegetationLight::exposure(p_map, sun_mean, x, z) : 1.0f);
+		}
+	}
+	cand.reserve(n * n * 3 / 2);
+	for (int j = 0; j < n; j++) {
+		for (int i = 0; i < n; i++) {
+			int bx, bz;
+			uint32_t hb;
+			const float neg_log_rank = ring_blade(p_key.x * n + i, p_key.y * n + j, level, bx, bz, hb);
+			if (neg_log_rank < min_neg_log_rank) {
+				continue; // Dropped everywhere in the tile.
+			}
+			const uint32_t hj = cell_hash(bx, bz, 0x6C8E9CF5u);
+			const float x = (bx + unit(hj, 0)) * cell0;
+			const float z = (bz + unit(hj, 8)) * cell0;
+			const Vector2 q(x, z);
+			if (p_map && !map_rect.has_point(q)) {
+				continue;
+			}
+			if (r_job.rocks && r_job.rock_patch.blocks(q)) {
+				continue;
+			}
+			if (r_job.fielded && crop_mask.contains(q)) {
+				continue;
+			}
+			if (r_job.holed && _blade_in_hole(p_map, x, z, ground_y)) {
+				continue;
+			}
+			if (r_job.excluded && exclusions.keep_out(q) >= 0.5f) {
+				continue;
+			}
+			if (p_map) {
+				// As grass_fill.glsl's suitability() and its pick, so the buffer holds only blades that grow (the
+				// path tracer keeps a copy of every record): a cell with a corner where nothing grows stays empty.
+				const float gu = CLAMP((x - rect.position.x) / sg_step, 0.0f, float(sg_n - 1));
+				const float gv = CLAMP((z - rect.position.y) / sg_step, 0.0f, float(sg_n - 1));
+				const int gi = MIN(int(gu), sg_n - 2);
+				const int gj = MIN(int(gv), sg_n - 2);
+				const float *g = suit_grid.ptr() + gj * sg_n + gi;
+				if (MIN(MIN(g[0], g[1]), MIN(g[sg_n], g[sg_n + 1])) <= 0.0f) {
+					continue;
+				}
+				const float fx = gu - gi;
+				const float suit = Math::lerp(Math::lerp(g[0], g[1], fx), Math::lerp(g[sg_n], g[sg_n + 1], fx), gv - gj);
+				if (unit(hb, 16) + unit(hb, 24) / 256.0f >= suit * 1.0001f) {
+					continue;
+				}
+			}
+			union {
+				int32_t i;
+				float f;
+			} ux_bits, uz_bits;
+			ux_bits.i = bx;
+			uz_bits.i = bz;
+			cand.push_back(ux_bits.f);
+			cand.push_back(uz_bits.f);
+			cand.push_back(neg_log_rank);
+		}
+	}
+	const int count = int(cand.size() / 3);
+	r_job.count = count;
 	if (count == 0) {
 		return;
 	}
-	const float ground_y = get_global_position().y;
-	const Transform3D to_local = get_global_transform().affine_inverse();
 	// Heights: the map texels under the tile, so the shader samples exactly as get_height_at() does.
 	int hp_x0 = 0, hp_z0 = 0, hp_w = 1, hp_h = 1;
 	LocalVector<float> heights;
-	Rect2 map_rect;
 	int map_n = 0;
-	float y_min = ground_y, y_max = ground_y;
+	float &y_min = r_job.y_min;
+	float &y_max = r_job.y_max;
+	y_min = ground_y;
+	y_max = ground_y;
 	if (p_map) {
-		map_rect = p_map->get_map_rect();
-		if (height_image.is_null() || height_rect != map_rect) {
-			height_image = p_map->get_channel_image(TerrainDataMap3D::CHANNEL_HEIGHT);
-			height_rect = map_rect;
-		}
-		map_n = height_image.is_valid() ? height_image->get_width() : 0;
+		map_n = r_job.heights.is_valid() ? r_job.heights->get_width() : 0;
 		if (map_n > 0) {
 			const float mc = map_rect.size.x / map_n;
-			hp_x0 = CLAMP(int(Math::floor((p_rect.position.x - map_rect.position.x) / mc - 0.5f)), 0, map_n - 1);
-			hp_z0 = CLAMP(int(Math::floor((p_rect.position.y - map_rect.position.y) / mc - 0.5f)), 0, map_n - 1);
-			const int hp_x1 = CLAMP(int(Math::floor((p_rect.position.x + p_rect.size.x - map_rect.position.x) / mc - 0.5f)) + 1, 0, map_n - 1);
-			const int hp_z1 = CLAMP(int(Math::floor((p_rect.position.y + p_rect.size.y - map_rect.position.y) / mc - 0.5f)) + 1, 0, map_n - 1);
+			hp_x0 = CLAMP(int(Math::floor((rect.position.x - map_rect.position.x) / mc - 0.5f)), 0, map_n - 1);
+			hp_z0 = CLAMP(int(Math::floor((rect.position.y - map_rect.position.y) / mc - 0.5f)), 0, map_n - 1);
+			const int hp_x1 = CLAMP(int(Math::floor((rect.position.x + rect.size.x - map_rect.position.x) / mc - 0.5f)) + 1, 0, map_n - 1);
+			const int hp_z1 = CLAMP(int(Math::floor((rect.position.y + rect.size.y - map_rect.position.y) / mc - 0.5f)) + 1, 0, map_n - 1);
 			hp_w = hp_x1 - hp_x0 + 1;
 			hp_h = hp_z1 - hp_z0 + 1;
-			const float *hd = reinterpret_cast<const float *>(height_image->get_data().ptr());
+			const float *hd = reinterpret_cast<const float *>(r_job.heights->get_data().ptr());
 			heights.resize(hp_w * hp_h);
 			y_min = 1e30f;
 			y_max = -1e30f;
@@ -4987,25 +5488,25 @@ void GrassField3D::_fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rec
 	if (heights.is_empty()) {
 		heights.push_back(ground_y);
 	}
-	PackedFloat32Array in;
+	PackedFloat32Array &in = r_job.in;
 	in.resize(FILL_HEADER);
 	float *h = in.ptrw();
 	for (int k = 0; k < FILL_HEADER; k++) {
 		h[k] = 0.0f;
 	}
-	h[0] = p_rect.position.x;
-	h[1] = p_rect.position.y;
-	h[2] = p_cell;
-	h[4] = p_width;
+	h[0] = rect.position.x;
+	h[1] = rect.position.y;
+	h[2] = cell0;
+	h[4] = width0;
 	h[5] = blade_height.x;
 	h[6] = blade_height.y;
 	h[7] = lean;
 	h[8] = clump_size;
 	h[9] = ground_y;
 	h[10] = (p_map && map_n > 0) ? 1.0f : 0.0f;
-	h[11] = p_step;
-	h[12] = float(p_n);
-	h[13] = float(p_n);
+	h[11] = sg_step;
+	h[12] = float(sg_n);
+	h[13] = float(sg_n);
 	h[14] = float(hp_x0);
 	h[15] = float(hp_z0);
 	h[16] = float(hp_w);
@@ -5022,45 +5523,55 @@ void GrassField3D::_fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rec
 	}
 	h[34] = float(count);
 	const int off_cand = FILL_HEADER;
-	const int off_suit = off_cand + int(p_cand.size());
-	const int off_light = off_suit + int(p_suit.size());
-	const int off_height = off_light + int(p_light.size());
+	const int off_suit = off_cand + int(cand.size());
+	const int off_light = off_suit + int(suit_grid.size());
+	const int off_height = off_light + int(light_grid.size());
 	h[35] = float(off_cand);
 	h[36] = float(off_suit);
 	h[37] = float(off_light);
 	h[38] = float(off_height);
 	h[39] = 0.0f; // No wear: worn tiles are built on the CPU.
 	h[43] = 1.0f; // A ring tile.
-	h[44] = p_step;
+	h[44] = sg_step;
 	in.resize(off_height + int(heights.size()));
 	float *w = in.ptrw();
-	memcpy(w + off_cand, p_cand.ptr(), p_cand.size() * sizeof(float));
-	memcpy(w + off_suit, p_suit.ptr(), p_suit.size() * sizeof(float));
-	memcpy(w + off_light, p_light.ptr(), p_light.size() * sizeof(float));
+	memcpy(w + off_cand, cand.ptr(), cand.size() * sizeof(float));
+	memcpy(w + off_suit, suit_grid.ptr(), suit_grid.size() * sizeof(float));
+	memcpy(w + off_light, light_grid.ptr(), light_grid.size() * sizeof(float));
 	memcpy(w + off_height, heights.ptr(), heights.size() * sizeof(float));
+}
 
+void GrassField3D::_commit_ring(const TileFill &p_job, RingTile &r_tile) {
+	r_tile.generation = p_job.generation;
+	r_tile.built_near = p_job.near_d;
+	if (p_job.count == 0) {
+		return;
+	}
+	const Vector3i p_key = p_job.key;
 	const int level = p_key.z;
+	const float size = RING_TILE * float(1 << level);
+	const Rect2 rect(p_key.x * size, p_key.y * size, size, size);
 	Ref<MultiMesh> mm;
 	mm.instantiate();
 	mm->set_transform_format(MultiMesh::TRANSFORM_3D);
 	mm->set_use_custom_data(true);
 	mm->set_mesh(level == 0 ? ring_mesh_near : ring_mesh_far);
-	mm->set_instance_count(count);
+	mm->set_instance_count(p_job.count);
 	// The records never reach the CPU before the first frame: give culling the tile's box, grown by the widest blade.
 	const float top = MAX(blade_height.x, blade_height.y) * 1.5f + 0.2f;
-	const float grow = blade_width * Math::sqrt(RING_BASE_SHARE) * RING_WIDEN_MAX * 1.5f + top + _hay_reach();
-	const AABB world_box(Vector3(p_rect.position.x - grow, y_min - 0.2f, p_rect.position.y - grow), Vector3(p_rect.size.x + 2.0f * grow, y_max - y_min + top + 0.2f, p_rect.size.y + 2.0f * grow));
-	mm->set_custom_aabb(to_local.xform(world_box));
-	RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&grass_fill_rt).bind(mm->get_rid(), in, count));
+	const float grow = blade_width * Math::sqrt(RING_BASE_SHARE / p_job.share) * RING_WIDEN_MAX * 1.5f + top + _hay_reach();
+	const AABB world_box(Vector3(rect.position.x - grow, p_job.y_min - 0.2f, rect.position.y - grow), Vector3(size + 2.0f * grow, p_job.y_max - p_job.y_min + top + 0.2f, size + 2.0f * grow));
+	mm->set_custom_aabb(p_job.to_local.xform(world_box));
+	RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&grass_fill_rt).bind(mm->get_rid(), p_job.in, p_job.count));
 	r_tile.mmi = memnew(MultiMeshInstance3D);
 	r_tile.mmi->set_multimesh(mm);
 	r_tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(level));
 	_shadow_thin_apply(r_tile.mmi);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
-	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << p_key.z), p_map);
+	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << p_key.z), p_job.map);
 	_link_rest_variants(r_tile.mmi);
-	ring_blade_count += count;
+	ring_blade_count += p_job.count;
 }
 
 void GrassField3D::set_far_rings(bool p_enabled) {
@@ -5827,6 +6338,7 @@ void GrassField3D::_follow_burns(TerrainDataMap3D *p_map) {
 			return; // Still nothing burnt on this map.
 		}
 	} else {
+		_fill_drop(); // The tiles on their way read the ages.
 		burn_seen = fire->get_burn_generation();
 		const float cx = burn_rect.size.x / (burn_nx - 1);
 		const float cz = burn_rect.size.y / (burn_ny - 1);
@@ -6317,13 +6829,25 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			uint64_t slow_cpu_us = 0;
 			Vector3 slow_pos;
 			const uint64_t cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
+			// The ground's heights on the map's cells: a water that never reached near a cell's lowest ground is not asked.
+			// The lowest of the cells round it too, as a blade takes its mark from the four nearest.
+			const TerrainDataMap3D *ground = data_map.is_empty() ? nullptr : Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map));
+			const Rect2 ground_rect = ground && ground->is_baked() ? ground->get_map_rect() : Rect2();
 			while (fs.row < FLOOD_N) {
 				const int x = fs.col;
 				const int y = fs.row;
 				const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
 				const uint64_t read_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
 				const uint64_t read_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
-				const Vector4 hw = water->high_water_at(pos);
+				float least = -Math::INF;
+				if (ground_rect.has_point(Vector2(pos.x - FLOOD_CELL, pos.z - FLOOD_CELL)) && ground_rect.has_point(Vector2(pos.x + FLOOD_CELL, pos.z + FLOOD_CELL))) {
+					least = Math::INF;
+					for (int k = 0; k < 9; k++) {
+						least = MIN(least, ground->get_height_at(pos + Vector3((k % 3 - 1) * FLOOD_CELL, 0.0f, (k / 3 - 1) * FLOOD_CELL)));
+					}
+					least -= FLOOD_CLEAR;
+				}
+				const Vector4 hw = water->high_water_at(pos, least);
 				if (slow_ms > 0.0f) {
 					const uint64_t read_us = OS::get_singleton()->get_ticks_usec() - read_t;
 					if (read_us > slow_us) {
@@ -6353,6 +6877,8 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 				fs.row = -1;
 				fs.origin = fs.pending_origin;
 				fs.any = fs.pending_any;
+				perf_feature_add(PERF_GRASS_FLOOD_MAPS, 1);
+				perf_feature_add(PERF_GRASS_FLOOD_MAPS_DRY, !fs.any);
 				fs.serial++;
 				if (fs.any) {
 					_flood_finish(fs.cells, fs.texture);
@@ -6592,10 +7118,22 @@ void GrassField3D::_publish_burn_flush() {
 	material->set_shader_parameter("burn_flush_rect", Vector4(burn_rect.position.x - cell.x * 0.5f, burn_rect.position.y - cell.y * 0.5f, burn_rect.size.x + cell.x, burn_rect.size.y + cell.y));
 }
 
+// The ground under p_area changed: the tiles on their way there read it before, and are started again.
+void GrassField3D::_fill_outdate(const Rect2 &p_area) {
+	for (TileFill *job : fills) {
+		const float size = job->ring ? RING_TILE * float(1 << job->key.z) : tile_size;
+		const Vector2 at = job->ring ? Vector2(job->key.x, job->key.y) : Vector2(job->tile);
+		if (Rect2(at * size, Vector2(size, size)).intersects(p_area, true)) {
+			job->generation = generation - 1;
+		}
+	}
+}
+
 // What stands on the area builds again (stale generation: each is replaced once its successor is built).
 void GrassField3D::_burn_dirty(const Rect2 &p_area) {
 	const float margin = burn_ages.is_empty() ? 4.0f : burn_rect.size.x / (burn_nx - 1) + 0.5f;
 	const Rect2 a = p_area.grow(margin);
+	_fill_outdate(a);
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
 		if (a.intersects(Rect2(Vector2(kv.key) * tile_size, Vector2(tile_size, tile_size)), true)) {
 			kv.value.generation = generation - 1;
@@ -6622,6 +7160,7 @@ void GrassField3D::set_burn_recovery(float p_years) {
 }
 
 void GrassField3D::_read_sand_sea(TerrainDataMap3D *p_map) {
+	_fill_drop(); // The tiles on their way read them.
 	sea_depth.clear();
 	sea_nx = 0;
 	sea_ny = 0;
@@ -6693,6 +7232,7 @@ void GrassField3D::_read_sand_sea(TerrainDataMap3D *p_map) {
 }
 
 void GrassField3D::_read_burn_age(TerrainDataMap3D *p_map) {
+	_fill_drop(); // The tiles on their way read them.
 	burn_ages.clear();
 	burn_nx = 0;
 	burn_ny = 0;
@@ -6950,10 +7490,10 @@ void GrassField3D::_far_bake_start() {
 			const uint32_t hj = cell_hash(ix, iz, 0x85EBCA6Bu);
 			const float x = (ix + unit(hj, 0)) * cell;
 			const float z = (iz + unit(hj, 8)) * cell;
-			const uint32_t hc = clump_hash(x, z, clump_size);
+			const uint32_t hc = blade_clump(x, z, clump_size, hj);
 			const float rnd = unit(hb, 16);
 			const float height = Math::lerp(float(blade_height.x), float(blade_height.y), 0.65f * unit(hc, 0) + 0.35f * unit(hj, 16));
-			const float yaw = unit(hc, 8) * Math::TAU + (unit(hj, 24) - 0.5f) * 1.6f;
+			const float yaw = blade_yaw(hj);
 			xforms.push_back(Transform3D(Basis(Vector3(0, 1, 0), yaw), Vector3(x, 0.0f, z)));
 			const float order = Math::floor(Math::fmod(rank * 8.0f, 1.0f) * 255.0f);
 			const float blade_lean = MIN(lean * (0.4f + 1.2f * unit(hc, 16)), 3.99f);
@@ -6991,6 +7531,7 @@ void GrassField3D::_far_bake_start() {
 	vp->set_size(Size2i(FAR_BAKE_SIZE, FAR_BAKE_SIZE));
 	vp->set_use_own_world_3d(true);
 	vp->set_use_hdr_2d(true); // Linear and unclamped.
+	vp->set_use_pathtracing(false); // Nor ray-traced GI: no rays through every blade for a colour, each view too short for its history.
 	vp->set_update_mode(SubViewport::UPDATE_ALWAYS);
 	add_child(vp, false, INTERNAL_MODE_BACK);
 
@@ -7871,9 +8412,8 @@ DirectionalLight3D *GrassField3D::_get_sun() {
 	}
 	sun_search_wait = 60;
 	const Ref<World3D> world = get_world_3d();
-	TypedArray<Node> lights = get_tree()->get_root()->find_children("*", "DirectionalLight3D", true, false);
-	for (int i = 0; i < lights.size(); i++) {
-		DirectionalLight3D *l = Object::cast_to<DirectionalLight3D>(lights[i]);
+	for (Node *n : get_tree()->get_nodes_in_group(SNAME("_lights_3d"))) {
+		DirectionalLight3D *l = Object::cast_to<DirectionalLight3D>(n);
 		if (l && l->is_visible_in_tree() && l->get_world_3d() == world) {
 			sun_cache = l->get_instance_id();
 			return l;
@@ -7977,6 +8517,7 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 			_free_tile(kv.value);
 		}
 		tiles.clear();
+		_fill_drop();
 		_free_rings();
 		_free_shell();
 		return;
@@ -8057,27 +8598,65 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 	want.sort();
 	const uint64_t t_want = OS::get_singleton()->get_ticks_usec();
 	// Replace a tile only once its successor is ready, so no hole flashes; limit the work a frame.
+	// Tiles are filled on workers and take their place FILL_DUE updates later; the first ones, a still's and those with
+	// no limit a frame at once.
+	const bool at_once = tiles.is_empty() || max_tiles_per_frame <= 0 || still_shot || Engine::get_singleton()->is_editor_hint();
+	fill_clock++;
 	int built = 0;
 	uint64_t rocks_usec = 0;
-	uint64_t free_usec = 0;
+	uint32_t rocks_waiting = 0;
 	uint64_t build_usec = 0;
 	for (const Want &w : want) {
 		if (max_tiles_per_frame > 0 && built >= max_tiles_per_frame) {
 			break;
 		}
-		Tile *existing = tiles.getptr(w.tile);
-		const uint64_t tf0 = OS::get_singleton()->get_ticks_usec();
-		if (existing) {
-			_free_tile(*existing);
-			tiles.erase(w.tile);
+		const int lod = _lod_for(w.d);
+		TileFill *job = _fill_find_near(w.tile, lod);
+		if (job) {
+			job->wanted = fill_clock;
+			if (!_fill_ready(job)) {
+				continue;
+			}
+			const uint64_t tb0 = OS::get_singleton()->get_ticks_usec();
+			_fill_end(job);
+			_commit_near(*job);
+			memdelete(job);
+			build_usec += OS::get_singleton()->get_ticks_usec() - tb0;
+			tile_builds.x++;
+			built++;
+			continue;
 		}
-		free_usec += OS::get_singleton()->get_ticks_usec() - tf0;
+		if (!at_once && fills.size() >= FILL_JOBS) {
+			continue;
+		}
 		const uint64_t tr0 = OS::get_singleton()->get_ticks_usec();
-		_rocks_for(Rect2(w.tile.x * tile_size, w.tile.y * tile_size, tile_size, tile_size));
+		const Rect2 tile_rect(w.tile.x * tile_size, w.tile.y * tile_size, tile_size, tile_size);
+		if (!at_once && !_rocks_ready(tile_rect)) {
+			if (++rocks_waiting >= FILL_JOBS) {
+				break;
+			}
+			continue; // As the far ring's.
+		}
+		_rocks_for(tile_rect);
 		rocks_usec += OS::get_singleton()->get_ticks_usec() - tr0;
-		tile_builds.x++;
 		const uint64_t tb0 = OS::get_singleton()->get_ticks_usec();
-		_build_tile(w.tile, _lod_for(w.d), map);
+		// Crops, and tiles a keep-out area thins, are built on the CPU.
+		if (gpu_fill && crop == CROP_NONE && (exclusions.is_empty() || !exclusions.any_in(Rect2(w.tile.x * tile_size, w.tile.y * tile_size, tile_size, tile_size))) && is_gpu_fill_available()) {
+			job = _begin_near(w.tile, lod, map);
+			if (!_fill_start(job, at_once)) {
+				build_usec += OS::get_singleton()->get_ticks_usec() - tb0;
+				continue;
+			}
+			_commit_near(*job);
+			memdelete(job);
+		} else {
+			if (Tile *existing = tiles.getptr(w.tile)) {
+				_free_tile(*existing);
+				tiles.erase(w.tile);
+			}
+			_build_tile(w.tile, lod, map);
+		}
+		tile_builds.x++;
 		build_usec += OS::get_singleton()->get_ticks_usec() - tb0;
 		built++;
 	}
@@ -8097,12 +8676,13 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 	last_built = int(want.size()); // Anything wanted (built now or left for later frames), with the far rings' and shell's.
 	const uint64_t tu1 = OS::get_singleton()->get_ticks_usec();
 	_update_rings(c, map);
+	_fill_sweep();
 	const uint64_t tu2 = OS::get_singleton()->get_ticks_usec();
 	_update_shell(c, map);
 	_update_stale_ray_shells(map);
 	static const bool update_prof = OS::get_singleton()->get_environment("BERLENGA_GRASS_TILE_PROF") == "1";
 	if (update_prof && (built > 0 || tu2 - tu1 > 2000)) {
-		print_line(vformat("GRASS_UPDATE_PROF before_loop=%.1f free=%.1f build=%.1f near=%.1f ms (rocks %.1f) rings=%.1f ms shell=%.1f ms built=%d", (t_want - t0) / 1000.0, free_usec / 1000.0, build_usec / 1000.0, (tu1 - t0) / 1000.0, rocks_usec / 1000.0, (tu2 - tu1) / 1000.0, (OS::get_singleton()->get_ticks_usec() - tu2) / 1000.0, built));
+		print_line(vformat("GRASS_UPDATE_PROF before_loop=%.1f build=%.1f near=%.1f ms (rocks %.1f) rings=%.1f ms shell=%.1f ms built=%d", (t_want - t0) / 1000.0, build_usec / 1000.0, (tu1 - t0) / 1000.0, rocks_usec / 1000.0, (tu2 - tu1) / 1000.0, (OS::get_singleton()->get_ticks_usec() - tu2) / 1000.0, built));
 	}
 }
 
@@ -9449,6 +10029,7 @@ void GrassField3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_ENTER_TREE: {
+			add_to_group(SNAME("_grass_fields"));
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &GrassField3D::_on_exclusions_changed);
 				if (!wc->is_connected(SNAME("exclusions_changed"), cb)) {
@@ -9481,6 +10062,7 @@ void GrassField3D::_notification(int p_what) {
 			VegetationMotionBound::retract_bend_map(this); // Its prints stay as they are, unseen by the plants, until it steps again.
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			_fill_drop();
 			VegetationMotionBound::retract_bend_map(this);
 			trample_sent.clear(); // Sent again if it comes back.
 			_flood_release(); // the viewport's shared flood map loses a user
@@ -9546,6 +10128,7 @@ void GrassField3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			_follow_blade_shadows();
+			_follow_quality_density();
 			if (Engine::get_singleton()->is_editor_hint()) {
 				// Editor preview: the blades round the editor's view, in the season's look; no trampling, lodging,
 				// floods or far bake.
@@ -9628,6 +10211,7 @@ void GrassField3D::_notification(int p_what) {
 }
 
 GrassField3D::~GrassField3D() {
+	_fill_drop();
 	_flood_release();
 	_drop_under();
 	hay_nodes.erase(this);
@@ -9685,6 +10269,7 @@ void GrassField3D::_follow_holes(TerrainDataMap3D *p_map) {
 void GrassField3D::_rings_changed(const Rect2 &p_area) {
 	// A ring tile's path tracing stand-in reads the columns past its border too: a metre more.
 	const Rect2 blades = p_area.grow(1.0f);
+	_fill_outdate(blades);
 	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
 		const float size = RING_TILE * float(1 << kv.key.z);
 		if (Rect2(kv.key.x * size, kv.key.y * size, size, size).intersects(blades)) {
@@ -9795,15 +10380,14 @@ void GrassField3D::set_obstacles(const PackedVector4Array &p_obstacles) {
 void GrassField3D::_rebuild_obstacle_grid() {
 	PackedVector4Array all = obstacles;
 	all.append_array(mound_obstacles);
-	rock_cache.gather_all(all);
 	obstacle_grid.build(all);
 }
 
-// The rock field's stones are fetched again from scratch, as the tiles are built again.
+// The rock field's stones are looked up again, as the tiles are built again (from the store of another field that read
+// them since the rocks were last placed, if there is one).
 void GrassField3D::set_rock_field(const NodePath &p_path) {
 	rock_field = p_path;
-	rock_cache.clear();
-	_rebuild_obstacle_grid();
+	obstacle_grid.rocks.unref();
 	rebuild();
 }
 
@@ -9816,6 +10400,23 @@ void GrassField3D::set_rock_footprint_max(float p_radius) {
 	rock_footprint_max = MAX(p_radius, 0.0f);
 }
 
+// The stones of a rock field as the plant fields share them.
+Ref<VegetationRocks> GrassField3D::_rock_store(Object *p_rocks) {
+	Ref<VegetationRocks> &store = obstacle_grid.rocks;
+	if (store.is_null() || !store->reads(p_rocks, rock_obstacle_min)) {
+		store = VegetationRocks::for_field(p_rocks, rock_obstacle_min);
+	}
+	return store;
+}
+
+bool GrassField3D::_rocks_ready(const Rect2 &p_rect) {
+	if (rock_field.is_empty() || !is_inside_tree()) {
+		return true;
+	}
+	Node *rf = get_node_or_null(rock_field);
+	return !rf || !rf->has_method(SNAME("get_obstacles")) || _rock_store(rf)->ready(rf, p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f));
+}
+
 void GrassField3D::_rocks_for(const Rect2 &p_rect) {
 	if (rock_field.is_empty() || !is_inside_tree()) {
 		return;
@@ -9826,12 +10427,10 @@ void GrassField3D::_rocks_for(const Rect2 &p_rect) {
 	}
 	// A blade tests the rocks within OBSTACLE_MARGIN of its root (and a tile, within its half diagonal of its centre):
 	// every stone whose centre is within the widest footprint of the rect.
-	PackedVector4Array fresh;
-	if (rock_cache.fetch(rf, p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f), rock_obstacle_min, &fresh)) {
-		if (rock_cache.max_radius > rock_footprint_max) {
-			WARN_PRINT_ONCE(vformat("GrassField3D: a stone %.1f m wide at its foot, wider than rock_footprint_max (%.1f m): raise it.", rock_cache.max_radius, rock_footprint_max));
-		}
-		obstacle_grid.add(fresh); // Main thread: the tiles are built here.
+	const Ref<VegetationRocks> store = _rock_store(rf);
+	store->fetch(rf, p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f));
+	if (store->get_max_radius() > rock_footprint_max) {
+		WARN_PRINT_ONCE(vformat("GrassField3D: a stone %.1f m wide at its foot, wider than rock_footprint_max (%.1f m): raise it.", store->get_max_radius(), rock_footprint_max));
 	}
 }
 
@@ -9894,6 +10493,10 @@ bool GrassField3D::_follow_mounds() {
 void GrassField3D::_stale_tiles_over(const PackedVector4Array &p_discs) {
 	if (p_discs.is_empty()) {
 		return;
+	}
+	for (const Vector4 &d : p_discs) {
+		const float r = d.w + OBSTACLE_MARGIN;
+		_fill_outdate(Rect2(d.x - r, d.z - r, 2.0f * r, 2.0f * r));
 	}
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
 		const Rect2 rect(kv.key.x * tile_size, kv.key.y * tile_size, tile_size, tile_size);
@@ -9988,11 +10591,49 @@ void GrassField3D::set_tile_size(float p_size) {
 	GRASS_SET_REBUILD(tile_size, MAX(p_size, 1.0f))
 }
 
+// The light an average blade lets through (linear): what the path tracer's shadow rays take for each of them
+// (rendering/pathtracing/thin_shadow_light_by_material). The blades' fragment() colour times its BACKLIGHT, ALBEDO * 0.7,
+// averaged over a blade's face from base to tip and over the fresh, dry-tipped and dead blades of the sward: the mean of
+// the squared colour, as the mean colour squared is less. A crop's leaves, stems and ears differ too much for one value:
+// its rays ask the shader.
+void GrassField3D::_update_thin_light() {
+	if (material.is_null() || crop != CROP_NONE) {
+		return;
+	}
+	const Color base = base_color.srgb_to_linear();
+	const Color tip = tip_color.srgb_to_linear();
+	const Color dry = dry_color.srgb_to_linear();
+	const float dry_share = CLAMP(_dryness(), 0.0f, 1.0f);
+	const float dead_share = CLAMP(MAX(dry_share * 0.3f, _dormant() * 0.85f), 0.0f, 1.0f);
+	const float dry_tip_share = MAX(dry_share - dead_share, 0.0f);
+	const float dry_luma = dry.r * 0.3f + dry.g * 0.59f + dry.b * 0.11f;
+	const Color straw = dry.lerp(Color(dry_luma, dry_luma * 0.96f, dry_luma * 0.88f), 0.5f) * 0.85f;
+	constexpr float DEAD_SPREAD = 1.021f; // Mean square of a dead blade's own brightness, 0.75 to 1.25.
+	constexpr float VEINS = 0.887f; // Mean square of the midrib, vein and edge shading across the blade.
+	constexpr int STEPS = 16;
+	Vector3 light;
+	float area = 0.0f;
+	for (int i = 0; i < STEPS; i++) {
+		const float t = (i + 0.5f) / STEPS;
+		const float width = 1.0f - 0.9f * t * t; // the blades' taper.
+		const float ramp = Math::smoothstep(0.0f, 1.0f, t);
+		const Color fresh = base.lerp(tip, ramp);
+		const Color dry_tipped = base.lerp(tip.lerp(dry, Math::smoothstep(0.3f, 1.0f, t)), ramp);
+		const Color dead = straw * Math::lerp(0.7f, 1.0f, ramp);
+		for (int k = 0; k < 3; k++) {
+			light[k] += width * ((1.0f - dead_share - dry_tip_share) * fresh[k] * fresh[k] + dry_tip_share * dry_tipped[k] * dry_tipped[k] + dead_share * DEAD_SPREAD * dead[k] * dead[k]);
+		}
+		area += width;
+	}
+	material->set_shader_parameter("rt_thin_caster_light", light * (0.7f * VEINS / area));
+}
+
 void GrassField3D::set_base_color(const Color &p_color) {
 	base_color = p_color;
 	_queue_far_bake();
 	if (material.is_valid()) {
 		material->set_shader_parameter("base_color", base_color);
+		_update_thin_light();
 	}
 }
 void GrassField3D::set_tip_color(const Color &p_color) {
@@ -10000,6 +10641,7 @@ void GrassField3D::set_tip_color(const Color &p_color) {
 	_queue_far_bake();
 	if (material.is_valid()) {
 		material->set_shader_parameter("tip_color", tip_color);
+		_update_thin_light();
 	}
 }
 void GrassField3D::set_dry_color(const Color &p_color) {
@@ -10008,6 +10650,7 @@ void GrassField3D::set_dry_color(const Color &p_color) {
 	_queue_far_bake();
 	if (material.is_valid()) {
 		material->set_shader_parameter("dry_color", dry_color);
+		_update_thin_light();
 	}
 }
 void GrassField3D::set_color_variation(float p_amount) {
@@ -10026,6 +10669,7 @@ void GrassField3D::set_dryness(float p_dryness) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("dryness", _dryness());
 		material->set_shader_parameter("dormant", _dormant());
+		_update_thin_light();
 	}
 }
 
@@ -10152,6 +10796,7 @@ void GrassField3D::_season_step() {
 	if (material.is_valid()) {
 		material->set_shader_parameter("dryness", d);
 		material->set_shader_parameter("dormant", _dormant());
+		_update_thin_light();
 	}
 	if (ground_published && is_inside_tree()) {
 		RenderingServer::get_singleton()->global_shader_parameter_set("grass_ground_dry", Vector4(dry_color.r, dry_color.g, dry_color.b, d));

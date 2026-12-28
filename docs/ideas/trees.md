@@ -286,6 +286,8 @@ about 9 m/s, and moves a leaf's tip by millimetres and its edges by about a cent
   from the rest mesh (`rt_vertex_static`). Rigged trees are captured when their bones move
   (`rt_vertex_frozen`), as with the plain material, never because TIME moved: recapturing a
   20-million-triangle open-grown oak crown every frame ran the cloud out of memory.
+  A hit skips the flutter (24 Dec 2026): it had moved only `VERTEX` in `fragment()`, off the triangle the ray met, and
+  the wind it reads was 15% of the leaf's hit shader and 23% of its memory reads.
 - At rest the material is pixel-identical to the plain one in raster (mean difference 0.000002)
   and in the path tracer.
 - Climber leaves flutter too; needles do not.
@@ -1549,7 +1551,21 @@ Gorse and broom come first, then gum rockrose, kermes oak and lentisk, then the 
   far colour gold by bloom. Bench: `-- --shrubs [--test]`.
 - **Cost (cloud, lavapipe build):** gorse is heavy because every spine is geometry: young 96k
   triangles, mature ~2.0M, cushion 1.7M, thicket 2.5M, old 3.6M; broom mature 108k, old 500k.
-  Generation 0.5-6 s per plant. On the PC queue: GPU cost and a spine LOD (cards past ~15 m).
+  Generation 0.5-6 s per plant. On the PC queue: GPU cost.
+- **Small solids in fewer faces (24 Dec).** On the valley floor one gorse bush held 2.0 of the raster view's 6.2 million plant
+  triangles (counted with whole records, no cluster culling): its levels only left parts out, so a pod 16 mm long kept its 60
+  triangles and a spine its three faces to the horizon. Newest work first: Nanite Foliage (Unreal 5.7, 2025) turns such clusters into
+  voxels where that errs less than triangles, and keeps a simplified leaf's area; both hold a simplification to a pixel.
+  Here each part keeps its place and gets the fewest faces that cover the same: by Cauchy's formula a convex
+  body shows on average a quarter of its surface and a flat face half its own, and two sides of a triangular tube hide the
+  third from everywhere. A spine is one triangle, a pod two sides of a tube (4 triangles), a petal a diamond
+  (2, not 8). A flower's petals hide each other, so each piece's width is set by what is seen of it from 26 sides (`_solid_widths()`):
+  with their own areas a bush in flower was 5 of 255 too red at 5 to 12 m, now under 1. `_reduce_solids()` builds them and `_blade_distance()` measures how far the outline moved (90th percentile of a sample), which is
+  the level's error: 2 mm for spines and pods (from about 3 m at 1080p), 6 mm for flowers. The thinned levels draw the same shapes.
+  Gorse's spines, flowers and pods are shared parts: `ArrayMesh.part_thinning_error` tells the engine which levels of a part
+  only change its shape, so no part is left out before the bush itself thins (1.08 cm). Full-grown bush in July, near mesh,
+  million triangles: 3.39 close up as before, 3.39 to 1.29 at 3.7 m, 3.27 to 1.11 at 5 m, 1.46 to 0.38 at 7.5 m (1080p); the far mesh 1.43 to 0.35.
+  Level 0 is unchanged, which the path tracer draws within the near range (60 m).
 - Raster vs path-traced 100% crop (gorse in flower, April): spines and flowers both present;
   PT is darker inside the bush from occlusion, no detail lost.
 
@@ -1564,6 +1580,43 @@ Gorse and broom come first, then gum rockrose, kermes oak and lentisk, then the 
   their low buds no longer die under 30 cm (only in the soil). Gorse 44% of the foliage in the lower 40% (mature),
   56% (old); broom 13% (from 2-6%), erect as it should be. Gorse draws two side brushes of spines, not four: mature 2.05M
   triangles (was 1.53M), old 4.8M (was 2.2M). Bench: shrubs --test, "foliage in the lower 40% of the height".
+
+- Shared parts and a limit to growth (24 Dec). In the valley five plant meshes held 1.4 GB of the path tracer's memory; the
+  gorse was the largest, one cushion with 31 million vertices.
+  - **Why one bush ran away.** Every bud at the rim had half the sky's light however dense the bush, and the year's vigour is
+    the sum of the buds' light (Palubicki et al. 2009), so a bush that stopped spreading doubled its shoots each year: a
+    wind-clipped cushion had 14 times its sisters' spines. The rim's side light now goes through the bush's own spines by
+    Beer's law (k 0.5, half their surface per ground area, the clearest of three ways out, the bud's own cell counted by the
+    share of it on the way). Yardstick: a dense gorse stand leaves less than 5% of the light (Valladares, Hernandez,
+    Dobarro et al. 2003, Annals of Botany 91, after Ojea et al. 1988), an area index of 6. No measured leaf area index of
+    gorse was found. Spine area over the bush's ground area, before and after: the runaway cushion 23 and 7.0, its sisters
+    1.6, mature 4 to 5, thicket 7 to 10, old 7 to 9. Thickets and old bushes stay above the yardstick.
+  - **Shared parts.** The spine brushes are instanced shoots (9j): prototypes by pitch, length and with or without their side
+    twig. Flowers are six prototypes from dark to light, pods one. A record is 64
+    bytes. Levels of detail keep half the records of the one before, the kept ones grown (Cook et al. 2007), at errors
+    1.1 cm, 5, 20, 40 and 80 cm; a far mesh starts at the first.
+  - **What a far bush stores**, six bushes a form:
+
+| Form | Vertices before | Vertices after | Records (64 bytes) |
+|---|---|---|---|
+| Cushion | 1.5 to 2.3 M, one 31.1 M | 15 to 20 k, one 108 k | 13 to 19 k, one 42 k |
+| Mature | 5.5 to 6.8 M | 94 to 121 k | 39 to 46 k |
+| Thicket | 16.8 to 22.0 M | 241 to 327 k | 72 to 99 k |
+| Old | 21.4 to 24.7 M | 456 to 501 k | 90 to 119 k |
+
+  - **Flowers keep the look they had.** A bush opened a fixed 60,000 a year, so with fewer spines in front of them it turned
+    yellower (at 60 m, 56% of an old bush's pixels against 41%). A bush of many shoots now opens fewer, 60,000 / (1 + shoots / 45,000),
+    which keeps the old
+    flowers to a shoot. Yellow share of a mature, a thicket and an old bush's pixels, before and after: 0.63, 0.30, 0.24 and 0.62, 0.26,
+    0.27 at 20 m; 0.74, 0.45, 0.41 and 0.74, 0.39, 0.44 at 60 m. The bushes themselves grow differently. Path traced at 2.6
+    and 16 m the gold matches by eye.
+  - **What is counted on real gorse** does not settle how gold a bush should be. On the last 30 cm of a shoot, 2.31 pods a
+    centimetre (106 plants; Hornoy et al. 2011, PLOS ONE 6, e26275), and 1.08 open flowers at the April peak to a pod (24 plants, two
+    years; Atlan et al. 2015, PLOS ONE 10, e0137500, data S1): 2.5 flowers a centimetre, three times ours on a mature bush, which would
+    make 165,000 of them. But seeds caught round lone 1.3 m bushes, 677 a square metre a year out to 2.5 m (Dispersal of
+    seeds under isolated gorse plants, N.Z. Plant Protection Conference), come to 13,300 a bush: some 4,000 pods at 3.1 seeds each,
+    far fewer than ours. Our bushes probably have more, finer shoots than real ones. Under 65% shade a plant bears a
+    twentieth of the flowers in the second year, under 30% as many as in the open (Atlan et al.): ours do not know that yet.
 
 ### 5v. Gum rockrose, kermes oak and lentisk (17 Nov; Mediterranean scrub with vegetation)
 
@@ -5104,3 +5157,57 @@ keep the old model.
 - **Fix.** `_add_blade()` winds the triangles by the sign of `normal x along . side`. Clump normals (5ad) lean a leaf
   toward or away from the clump by the side it shows outward, and stay on the leaf's front.
 - **Check.** `_leaf_facing_check` in the vegetation bench: one kind of each leaf form, far and near mesh.
+
+### 9k. No more triangles than pixels (24 Dec, performance)
+
+**Fault.** The river valley's trees took 7.6 ms of a raster frame on the 4090. Read from the running scene, level by level:
+- A yew on the cliff (4.8 m, leaves of 4 cm) drew 157,560 leaf triangles at 95 to 142 m, on some 1,500 pixels: a
+  hundred a pixel. `TREE_LODS` keeps a fixed share of the leaves at each level (0.5 to 0.04), whatever the leaf's size. The
+  shares fit leaves of 12 to 20 cm; the bound of 9g only ever raised them.
+- Shoot prototypes (9j) kept every leaf at every level: only whole shoots thinned. A holly at 284 m drew 130,000 triangles.
+- Broken wood and fungi had one level. The splintered ends of a beech stick half a metre long (1,200 triangles) were drawn whole
+  at 280 m, 1,363 sticks in the valley.
+
+**Research.** Stochastic simplification bounds the pruning by what the kept, grown leaves move on screen (Cook, Halstead, Planck and
+Ryu, SIGGRAPH 2007). Nanite aims at about a triangle a pixel (Karis, SIGGRAPH Advances 2021), and Nanite Foliage (UE 5.7, 2025)
+keeps the area of what it drops. NVIDIA's dynamic foliage (HPG 2026) simplifies leaves within a pixel. All three set the share from the
+size of the leaf on screen, not from the level.
+
+**Built.**
+- `leaf_keep()`: a level of error e keeps 1 / (1 + e / L)^2 of leaves L long. The kept leaf grows by 1 + e / L, so its edge moves by e,
+  one pixel where the level is drawn. The same for flowers, pods and mistletoe. A far mesh starts at the old share (half the
+  leaves, 0.15 on a light one) and not at its first level's: it is drawn and path traced nearer than that error is a pixel.
+- Halfway levels before 5 cm (2.5, 1.25 cm and on) where a level would drop half the leaves or more: 2.5 cm for a yew.
+- `_shoot_levels()`: the kept shoots thin leaf by leaf to the share the records leave over, as diamonds, the area kept exactly. The
+  leaves are taken in an order that keeps the shoot's mean colour, tilt and place, and stay within its box.
+- `_small_levels()`: broken wood, a root plate's soil and fungi simplified within each level's error; pieces under it go. Two more levels, at 0.54 and 2 cm.
+
+**Triangles of a whole tree** at the levels' errors, before and after:
+
+| | 0.05 m | 0.1 m | 0.2 m | 0.4 m | 0.8 m |
+|---|---|---|---|---|---|
+| Yew on a cliff | 314k, 189k | 170k, 88k | 90k, 32k | 47k, 11k | 24k, 3k |
+| Holly | 75k, 21k | 37k, 10k | 19k, 4k | 9k, 1k | 5k, 0.4k |
+| Beech | 187k, 50k | 95k, 27k | 46k, 10k | 23k, 3k | 12k, 1k |
+| White willow, open | 539k, 145k | 276k, 81k | 145k, 45k | 73k, 14k | 38k, 4k |
+| Black alder, open | 172k, 38k | 86k, 19k | 43k, 8k | 21k, 3k | 11k, 1k |
+| Norway spruce | 87k, 81k | 49k, 47k | 25k, 20k | 13k, 7k | 7k, 2k |
+| Beech log | 119k, 18k | 116k, 14k | 111k, 9k | 107k, 4k | 104k, 1k |
+| Beech stick | 1271, 72 | 1271, 72 | 1271, 72 | 1271, 72 | 1271, 72 |
+
+`BERLENGA_MM_CULL_STATS=1` now also lists the heaviest cluster draws (`MM_CLUSTERS_HEAVY`).
+
+**In the valley** (its trees alone, bench camera, 2560x1440, cloud count; before the halfway levels):
+
+| Camera triangles | Before | After |
+|---|---|---|
+| MultiMesh draws | 5.23M | 1.17M |
+| of them shoots | 2.90M | 0.64M |
+| Cluster draws | 6.43M | 4.53M |
+| Together | 11.66M | 5.70M |
+
+**Pictures.** Twelve trees at 60, 110, 220 and 400 m, 2560x1440, no anti-aliasing: old levels, new levels and full detail. Cover is
+within 3 % of the old levels' everywhere (4 % on the beech at 400 m, 291 pixels) and mean colour within 3 of 255 to 220 m.
+
+**Left.** Both ladders thin a dead tree's bare branches without widening the ones they keep: a beech snag covers 382 of its 559 pixels
+at 220 m.

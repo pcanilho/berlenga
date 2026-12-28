@@ -21,6 +21,7 @@
 #include "flow_poisson.h"
 #include "physx_water_mist_3d.h"
 #include "physx_water_surface_3d.h"
+#include "water_drop_range.h"
 #include "water_fall_sound.h"
 #include "water_foam_shared.h"
 #include "water_sediment.h"
@@ -40,6 +41,7 @@
 #include "core/object/class_db.h"
 #include "core/os/thread.h"
 #include "core/templates/hash_set.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/gpu_particles_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -614,9 +616,12 @@ void fragment() {
 		float amount = foam * foam;
 		const vec2 sd = vec2(1.0, 0.0);
 		const float stretch = 0.0;
-		float f_a = wf_structure(v_world.xz - o_a, amount, foam_fp, sd, stretch, foam_detail_scale, foam_crisp);
-		float f_b = wf_structure(v_world.xz - o_b + vec2(5.3, 2.1), amount, foam_fp, sd, stretch, foam_detail_scale, foam_crisp);
-		float crisp = f_a * w + f_b * (1.0 - w);
+		// Both phases through one call: compilers inline each, and the structure is a large part of this shader's code.
+		float crisp = 0.0;
+		for (int k = 0; k < 2; k++) {
+			vec2 q_k = k == 0 ? v_world.xz - o_a : v_world.xz - o_b + vec2(5.3, 2.1);
+			crisp += wf_structure(q_k, amount, foam_fp, sd, stretch, foam_detail_scale, foam_crisp) * (k == 0 ? w : 1.0 - w);
+		}
 		float foam_soft = crisp;
 #if !defined(RT)
 		// Crisp at every distance: the edge stepped once more at the pixel's own scale (about three pixels wide),
@@ -1117,6 +1122,9 @@ void PhysXRiver3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("rebuild"), &PhysXRiver3D::rebuild);
 	ClassDB::bind_method(D_METHOD("get_ground_edit_builds"), &PhysXRiver3D::get_ground_edit_builds);
 	ClassDB::bind_method(D_METHOD("sample_height", "world_pos"), &PhysXRiver3D::sample_height);
+	ClassDB::bind_static_method("PhysXRiver3D", D_METHOD("get_lookup_counts"), &PhysXRiver3D::get_lookup_counts);
+	ClassDB::bind_method(D_METHOD("may_hold_water_in", "box"), &PhysXRiver3D::contract_water_may_hold_in);
+	ClassDB::bind_method(D_METHOD("has_lookup_outline"), &PhysXRiver3D::has_lookup_outline);
 	ClassDB::bind_method(D_METHOD("sample_flow", "world_pos"), &PhysXRiver3D::sample_flow);
 	ClassDB::bind_method(D_METHOD("sample_depth", "world_pos"), &PhysXRiver3D::sample_depth);
 	ClassDB::bind_method(D_METHOD("sample_foam", "world_pos"), &PhysXRiver3D::sample_foam);
@@ -1459,6 +1467,7 @@ void PhysXRiver3D::set_live_flow(bool p_enabled) {
 	if (!live_flow) {
 		_live_stop();
 	}
+	_update_cull_box();
 }
 
 void PhysXRiver3D::set_live_domain_size(float p_size) {
@@ -1946,6 +1955,46 @@ void PhysXRiver3D::_live_fit_tilt() {
 	if (water_material.is_valid() && live_bound) {
 		water_material->set_shader_parameter(SNAME("live_tilt"), live_tilt);
 	}
+	_live_fit_lift();
+}
+
+// How high the live water stands over the ribbon, for the cull box: twice what the last readback holds (it is a few steps
+// old), at least the metre it may run up a bank, and the surface waves' limit (0.39 of the depth, as vertex() has it).
+void PhysXRiver3D::_live_fit_lift() {
+	const int n = live_grid_resolution;
+	const float cell = live_domain_size / n;
+	const float *h = live_height_cache.ptr();
+	const float *d = live_depth.ptr();
+	float most = 0.0f;
+	float deepest = 0.0f;
+	for (int z = 0; z < n; z++) {
+		for (int x = 0; x < n; x++) {
+			const int i = z * n + x;
+			if (d[i] > -1.0f && Math::is_finite(h[i])) {
+				most = MAX(most, h[i] - (live_tilt.x + live_tilt.y * (x + 0.5f - 0.5f * n) * cell + live_tilt.z * (z + 0.5f - 0.5f * n) * cell));
+				deepest = MAX(deepest, d[i]);
+			}
+		}
+	}
+	const float want = MAX(2.0f * most, 1.0f) + (live_surface_waves ? 0.39f * deepest : 0.0f);
+	if (want > live_lift || want < 0.5f * live_lift) {
+		live_lift = 1.25f * want; // (room to spare, so it is not set at each readback)
+		_update_cull_box();
+	}
+}
+
+// The material's vertex() raises the ribbon: a view culls it, and leaves it out behind what hides it, by this box.
+void PhysXRiver3D::_update_cull_box() {
+	if (mesh_instance == nullptr || mesh_instance->get_mesh().is_null()) {
+		return;
+	}
+	AABB box = ribbon_box;
+	if (live_flow) {
+		const float lift = MAX(live_lift, 1.25f); // (before the first readback: the bank's metre)
+		box.position.y -= lift;
+		box.size.y += 2.0f * lift;
+	}
+	mesh_instance->set_custom_aabb(box);
 }
 
 // The live window's disturbance height at a world point, 0 outside it (eased
@@ -2073,6 +2122,7 @@ void PhysXRiver3D::set_clarity(float p_metres) {
 void PhysXRiver3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
+			add_to_group(SNAME("_water_bodies"));
 			if (!is_connected(SNAME("curve_changed"), callable_mp(this, &PhysXRiver3D::_on_curve_changed))) {
 				connect(SNAME("curve_changed"), callable_mp(this, &PhysXRiver3D::_on_curve_changed));
 			}
@@ -2690,6 +2740,127 @@ void PhysXRiver3D::_build() {
 	}
 }
 
+// The places _locate_compute() can say yes to, stretch by stretch, so that a place nowhere near the river is refused
+// without the search for the nearest point of its curve. A place q answered yes has its nearest curve point c in the
+// stretch, |rel . side| <= half there, and q - c square to the curve (or in a bend's wedge between two such planes). In
+// plan, with d the angle between the curve and the section's own tangent and S the curve's slope, that leaves q at most
+// half + (|dy| S + half sin d) / cos d from c. Each is taken at every point where either the curve or the sections turn,
+// between which they run straight, so the bound holds everywhere. In a turn sharper than that (cos d small: the curve all
+// but doubles back between two sections) the plane through c runs along the river, not across it, and the answer was yes
+// however far off q lay. There _locate_compute() keeps to places about half a width along the section too (Reach::along),
+// which bounds q - c by the same two lengths.
+void PhysXRiver3D::_reach_of(const ReadBuild &p_build, float p_width, Reach &r_whole, LocalVector<Reach> &r_reaches) {
+	const LocalVector<Section> &secs = p_build.sections;
+	const int count = int(secs.size());
+	const Vector<Vector3> points = p_build.curve->get_baked_points();
+	const Vector<real_t> offsets = p_build.curve->get_baked_dist_cache();
+	r_reaches.clear();
+	r_whole = Reach();
+	const float ds = secs[1].s - secs[0].s;
+	if (points.size() < 2 || offsets.size() != points.size() || !(ds > 0.0f)) {
+		r_whole.base = INFINITY;
+		return;
+	}
+	struct Stretch {
+		float half = 0.0f;
+		float apart = 0.0f; // the curve from the sections' centres
+		float slope = 0.0f;
+		float cosine = 1.0f;
+	};
+	LocalVector<Stretch> stretches;
+	stretches.resize((count - 2) / REACH_SECTIONS + 1);
+	r_reaches.resize(stretches.size());
+	int segment = 0;
+	float s = 0.0f;
+	const float length = float(offsets[offsets.size() - 1]);
+	while (true) {
+		// The piece from s to the next turn of either line: one section pair, one curve segment.
+		while (segment < points.size() - 2 && float(offsets[segment + 1]) <= s) {
+			segment++;
+		}
+		const int i = CLAMP(int(Math::floor(s / ds)), 0, count - 2);
+		float to = MIN(float(offsets[segment + 1]), length);
+		if (i < count - 2) {
+			to = MIN(to, MAX((i + 1) * ds, std::nextafter(s, INFINITY)));
+		}
+		const Vector3 along = points[segment + 1] - points[segment];
+		const float run = Math::sqrt(float(along.x * along.x + along.z * along.z));
+		const float interval = MAX(float(offsets[segment + 1] - offsets[segment]), 1e-9f);
+		Stretch &st = stretches[i / REACH_SECTIONS];
+		Reach &r = r_reaches[i / REACH_SECTIONS];
+		for (const float at : { s, to }) {
+			const float t = CLAMP(at / ds - i, 0.0f, 1.0f);
+			const Vector3 centre = secs[i].centre.lerp(secs[i + 1].centre, t);
+			const Vector3 side = secs[i].side.lerp(secs[i + 1].side, t).normalized();
+			const Vector3 c = points[segment] + along * CLAMP((at - float(offsets[segment])) / interval, 0.0f, 1.0f);
+			const float cosine = run > 1e-6f ? float(along.x * -side.z + along.z * side.x) / run : 0.0f;
+			st.half = MAX(st.half, 0.5f * p_width * MAX(secs[i].width, secs[i + 1].width) + p_build.bank_margin);
+			st.apart = MAX(st.apart, Vector2(c.x - centre.x, c.z - centre.z).length());
+			st.slope = MAX(st.slope, run > 1e-6f ? Math::abs(float(along.y)) / run : 0.0f);
+			st.cosine = MIN(st.cosine, cosine);
+			r.x0 = MIN(r.x0, float(c.x));
+			r.x1 = MAX(r.x1, float(c.x));
+			r.y0 = MIN(r.y0, float(c.y));
+			r.y1 = MAX(r.y1, float(c.y));
+			r.z0 = MIN(r.z0, float(c.z));
+			r.z1 = MAX(r.z1, float(c.z));
+		}
+		if (to >= length || to <= s) {
+			break;
+		}
+		s = to;
+	}
+	for (uint32_t k = 0; k < stretches.size(); k++) {
+		const Stretch &st = stretches[k];
+		Reach &r = r_reaches[k];
+		if (!(r.x0 <= r.x1)) {
+			continue; // no curve in it
+		}
+		if (st.cosine > 0.3f) {
+			const float half = st.half + st.apart;
+			r.rise = st.slope / st.cosine;
+			r.base = half + half * Math::sqrt(1.0f - st.cosine * st.cosine) / st.cosine;
+			if (k == 0 || k == stretches.size() - 1) {
+				r.base += 0.5f * ds; // so far past its ends the river still answers
+			}
+			r.base += 0.01f + 1e-5f * (r.base + MAX(MAX(Math::abs(r.x0), Math::abs(r.x1)), MAX(Math::abs(r.z0), Math::abs(r.z1)))); // rounding
+		} else {
+			r.along = st.half + 0.5f * ds;
+			r.rise = st.slope;
+			r.base = st.half + r.along + st.apart;
+			if (k == 0 || k == stretches.size() - 1) {
+				r.base += 0.5f * ds;
+			}
+			r.base += 0.01f + 1e-5f * (r.base + MAX(MAX(Math::abs(r.x0), Math::abs(r.x1)), MAX(Math::abs(r.z0), Math::abs(r.z1)))); // rounding
+		}
+		r_whole.x0 = MIN(r_whole.x0, r.x0);
+		r_whole.x1 = MAX(r_whole.x1, r.x1);
+		r_whole.y0 = MIN(r_whole.y0, r.y0);
+		r_whole.y1 = MAX(r_whole.y1, r.y1);
+		r_whole.z0 = MIN(r_whole.z0, r.z0);
+		r_whole.z1 = MAX(r_whole.z1, r.z1);
+		r_whole.base = MAX(r_whole.base, r.base);
+		r_whole.rise = MAX(r_whole.rise, r.rise);
+	}
+}
+
+bool PhysXRiver3D::_may_hold(const ReadBuild &p_build, const Reach &p_whole, const LocalVector<Reach> &p_reaches, const Vector3 &p_local) {
+	const float x = float(p_local.x), y = float(p_local.y), z = float(p_local.z);
+	if (!p_whole.holds(x, y, z)) {
+		return false;
+	}
+	// A steep stretch reaches far over the places below it, but the river's foot is nearer to most of those: the stretch
+	// that answers holds the nearest point of the whole curve, so one farther off than either end of the river does not.
+	const float end = float(MIN(p_local.distance_squared_to(p_build.ends[0]), p_local.distance_squared_to(p_build.ends[1])));
+	const float nearest = end * 1.0002f + 0.01f; // rounding
+	for (const Reach &r : p_reaches) {
+		if (r.holds(x, y, z) && !(r.distance_squared(x, y, z) > nearest)) {
+			return true;
+		}
+	}
+	return p_reaches.is_empty();
+}
+
 void PhysXRiver3D::_publish_build() {
 	std::shared_ptr<ReadBuild> b;
 	const Ref<Curve3D> c = get_curve();
@@ -2705,6 +2876,15 @@ void PhysXRiver3D::_publish_build() {
 		b->flood_season = flood_season;
 		b->flood_storm = flood_storm;
 		b->flood_storm_t = flood_storm_t;
+		const Vector<Vector3> points = b->curve->get_baked_points();
+		if (!points.is_empty()) {
+			b->ends[0] = points[0];
+			b->ends[1] = points[points.size() - 1];
+		}
+		_reach_of(*b, 1.0f, b->reach, b->reaches);
+		// Three of the flood's half-widths (width ~ Q^0.26) either side; past it the valley side stands above any mark.
+		b->flood_width = 3.0f * Math::pow(flood_peak_ratio, 0.26f);
+		_reach_of(*b, b->flood_width, b->flood_reach, b->flood_reaches);
 	}
 	MutexLock lock(read_mutex);
 	if (b) {
@@ -4397,6 +4577,13 @@ void PhysXRiver3D::_build_mesh() {
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT);
 	mesh_instance->set_mesh(mesh);
+	ribbon_box = AABB(verts[0], Vector3());
+	for (int k = 0; k < verts.size(); k++) {
+		const Vector3 stands(0.0f, Math::abs(custom0[k * 4]), 0.0f); // the standing wave behind a jump
+		ribbon_box.expand_to(verts[k] + stands);
+		ribbon_box.expand_to(verts[k] - stands);
+	}
+	_update_cull_box();
 	if (water_material.is_valid()) {
 		water_material->set_shader_parameter(SNAME("section_step"), count > 1 ? (sections[count - 1].s - sections[0].s) / (count - 1) : step_length);
 		water_material->set_shader_parameter(SNAME("live_near_spacing"), live_near_mesh_used);
@@ -4786,6 +4973,9 @@ void PhysXRiver3D::_build_fall_effects() {
 			dm->set_roughness(0.25f);
 			drop->set_material(dm);
 			spray->set_draw_pass_mesh(0, drop);
+			const float range = WaterDropRange::end(spray->get_amount(), 0.12f); // The largest drops, by PARAM_SCALE.
+			spray->set_visibility_range_end(range);
+			spray->set_visibility_range_end_margin(0.05f * range);
 			add_child(spray, false, INTERNAL_MODE_BACK);
 			fall_effects.push_back(spray);
 		}
@@ -4945,6 +5135,48 @@ bool PhysXRiver3D::_locate_frame(LocateFrame &r_frame) const {
 	return true;
 }
 
+// What the rivers' place lookups come to, over the run (get_lookup_counts()). Lookups come from many threads at once and a
+// refused one takes a few nanoseconds, so each thread keeps its own counts and hands them over now and then.
+enum LookupCount {
+	LOOKUP_ASKED,
+	LOOKUP_REFUSED,
+	LOOKUP_REMEMBERED,
+	LOOKUP_FOUND,
+	LOOKUP_FLOOD_ASKED,
+	LOOKUP_FLOOD_REFUSED,
+	LOOKUP_COUNT_MAX,
+};
+static constexpr const char *LOOKUP_COUNT_NAMES[LOOKUP_COUNT_MAX] = { "asked", "refused", "remembered", "found", "flood_asked", "flood_refused" };
+static SafeNumeric<uint64_t> lookup_counts[LOOKUP_COUNT_MAX];
+
+struct LookupTally {
+	static constexpr uint32_t HAND_OVER = 64;
+	uint32_t counts[LOOKUP_COUNT_MAX] = {};
+
+	void hand_over() {
+		for (int i = 0; i < LOOKUP_COUNT_MAX; i++) {
+			lookup_counts[i].add(counts[i]);
+			counts[i] = 0;
+		}
+	}
+	~LookupTally() { hand_over(); }
+};
+static thread_local LookupTally lookup_tally;
+
+Dictionary PhysXRiver3D::get_lookup_counts() {
+	lookup_tally.hand_over();
+	Dictionary counts;
+	for (int i = 0; i < LOOKUP_COUNT_MAX; i++) {
+		counts[LOOKUP_COUNT_NAMES[i]] = lookup_counts[i].get();
+	}
+	return counts;
+}
+
+bool PhysXRiver3D::has_lookup_outline() const {
+	LocateFrame frame;
+	return _locate_frame(frame) && !frame.build->reaches.is_empty() && Math::is_finite(frame.build->reach.base) && Math::is_finite(frame.build->reach.rise);
+}
+
 bool PhysXRiver3D::_locate(const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const {
 	LocateFrame frame;
 	return _locate_frame(frame) && _locate_in(frame, p_world, r_section, r_t, r_n);
@@ -4955,11 +5187,29 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 		return false;
 	}
 	const ReadBuild &rb = *p_frame.build;
+	const Vector3 local = p_frame.inv.xform(p_world);
+	LookupTally &tally = lookup_tally;
+	if (++tally.counts[LOOKUP_ASKED] >= LookupTally::HAND_OVER) {
+		tally.hand_over();
+	}
+	if (!_may_hold(rb, rb.reach, rb.reaches, local)) {
+		tally.counts[LOOKUP_REFUSED]++;
+		return false; // most places are nowhere near this river
+	}
+	const bool found = _locate_near(rb, p_world, local, r_section, r_t, r_n);
+	tally.counts[LOOKUP_FOUND] += found ? 1 : 0;
+	return found;
+}
+
+// A place within the river's outline: the memo's answer, else a search of the curve.
+bool PhysXRiver3D::_locate_near(const ReadBuild &p_build, const Vector3 &p_world, const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const {
+	const ReadBuild &rb = p_build;
+	const Vector3 &local = p_local;
 	const uint64_t gen = rb.generation; // the memo holds one snapshot's answers (its sections, curve, margin, transform)
 	const float fx = (float)p_world.x, fy = (float)p_world.y, fz = (float)p_world.z;
 	if ((real_t)fx != p_world.x || (real_t)fy != p_world.y || (real_t)fz != p_world.z) {
 		// Double builds: the key holds float bits, so only points a float holds exactly use the memo.
-		return _locate_compute(rb, p_frame.inv.xform(p_world), r_section, r_t, r_n);
+		return _locate_compute(rb, local, r_section, r_t, r_n);
 	}
 	LocateKey key;
 	memcpy(&key.x, &fx, sizeof(float));
@@ -4971,11 +5221,12 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 		if (shard.generation != gen) {
 			if (shard.generation > gen) {
 				// A reader still on an older snapshot: its answer is computed, not kept.
-				return _locate_compute(rb, p_frame.inv.xform(p_world), r_section, r_t, r_n);
+				return _locate_compute(rb, local, r_section, r_t, r_n);
 			}
 			shard.hits.clear();
 			shard.generation = gen;
 		} else if (const LocateHit *h = shard.hits.getptr(key)) {
+			lookup_tally.counts[LOOKUP_REMEMBERED]++;
 			if (h->section < 0) {
 				return false;
 			}
@@ -4986,7 +5237,7 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 		}
 	}
 	LocateHit hit;
-	const bool inside = _locate_compute(rb, p_frame.inv.xform(p_world), hit.section, hit.t, hit.n);
+	const bool inside = _locate_compute(rb, local, hit.section, hit.t, hit.n);
 	if (!inside) {
 		hit = LocateHit();
 	}
@@ -5038,6 +5289,12 @@ bool PhysXRiver3D::_locate_compute(const ReadBuild &p_build, const Vector3 &p_lo
 	const float half = 0.5f * Math::lerp(a.width, b.width, t) + p_build.bank_margin;
 	if (Math::abs(n) > half) {
 		return false;
+	}
+	if (!p_build.reaches.is_empty()) {
+		const Reach &r = p_build.reaches[i / REACH_SECTIONS];
+		if (Math::abs(along) > r.along + r.rise * r.off_level(float(local.y))) {
+			return false; // in a sharp turn, off along the section and not in the water
+		}
 	}
 	r_section = i;
 	r_t = t;
@@ -5350,6 +5607,18 @@ Vector4 PhysXRiver3D::get_high_water_at(const Vector3 &p_world_pos) const {
 	if ((int)season.size() != count || (int)storm_v.size() != count || (int)storm_tv.size() != count) {
 		return none;
 	}
+	if (!p_world_pos.is_finite()) {
+		return none;
+	}
+	const Vector3 local = frame.inv.xform(p_world_pos);
+	LookupTally &tally = lookup_tally;
+	if (++tally.counts[LOOKUP_FLOOD_ASKED] >= LookupTally::HAND_OVER) {
+		tally.hand_over();
+	}
+	if (!_may_hold(rb, rb.flood_reach, rb.flood_reaches, local)) {
+		tally.counts[LOOKUP_FLOOD_REFUSED]++;
+		return none; // most places are on no floodplain of this river
+	}
 	int i;
 	float t;
 	float n;
@@ -5359,11 +5628,17 @@ Vector4 PhysXRiver3D::get_high_water_at(const Vector3 &p_world_pos) const {
 	}
 	const Section &a = secs[i];
 	const Section &b = secs[i + 1];
-	// The floodplain: three of the flood's half-widths (width ~ Q^0.26) either side; past it the valley side
-	// stands above any mark.
-	const float half = 0.5f * Math::lerp(a.width, b.width, t) * Math::pow(flood_peak_ratio, 0.26f);
-	if (Math::abs(n) > 3.0f * half + margin) {
+	if (Math::abs(n) > 0.5f * Math::lerp(a.width, b.width, t) * rb.flood_width + margin) {
 		return none;
+	}
+	const Vector3 side = a.side.lerp(b.side, t).normalized();
+	if (!rb.flood_reaches.is_empty()) {
+		const Reach &r = rb.flood_reaches[i / REACH_SECTIONS];
+		const Vector3 centre = a.centre.lerp(b.centre, t);
+		const float along = (local.x - centre.x) * -side.z + (local.z - centre.z) * side.x;
+		if (Math::abs(along) > r.along + r.rise * r.off_level(float(local.y))) {
+			return none; // in a sharp turn, off along the section and not on the floodplain
+		}
 	}
 	float local_y = Math::lerp(season[i], season[i + 1], t);
 	const int doy = WorldContracts::weather() ? WorldContracts::weather()->day_of_year() : 135;
@@ -5376,9 +5651,7 @@ Vector4 PhysXRiver3D::get_high_water_at(const Vector3 &p_world_pos) const {
 		age = float(clock - storm_t);
 	}
 	const Transform3D &xf = frame.xf;
-	const Vector3 local = xf.affine_inverse().xform(p_world_pos);
 	const float y = xf.xform(Vector3(local.x, local_y, local.z)).y;
-	const Vector3 side = a.side.lerp(b.side, t).normalized();
 	Vector3 dir = xf.basis.xform(Vector3(-side.z, 0.0f, side.x));
 	dir.y = 0.0f;
 	dir = dir.length() > 1e-6f ? dir.normalized() : Vector3();
@@ -5387,6 +5660,25 @@ Vector4 PhysXRiver3D::get_high_water_at(const Vector3 &p_world_pos) const {
 
 float PhysXRiver3D::contract_water_height_at(const Vector3 &p_position) const {
 	return sample_height(p_position);
+}
+
+// As _may_hold() for every place of a box (world): the outline of the whole river, then of its stretches.
+bool PhysXRiver3D::contract_water_may_hold_in(const AABB &p_box) const {
+	LocateFrame frame;
+	if (!_locate_frame(frame)) {
+		return false; // not built: no place has its water
+	}
+	const ReadBuild &rb = *frame.build;
+	const AABB local = frame.inv.xform(p_box).grow(0.01f); // rounding
+	if (!rb.reach.holds_in(local)) {
+		return false;
+	}
+	for (const Reach &r : rb.reaches) {
+		if (r.holds_in(local)) {
+			return true;
+		}
+	}
+	return rb.reaches.is_empty();
 }
 
 void PhysXRiver3D::contract_water_heights_at(const Vector3 *p_positions, int p_count, float *r_heights) const {

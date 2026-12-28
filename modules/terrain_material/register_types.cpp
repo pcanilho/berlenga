@@ -80,6 +80,8 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_sky_full", "vec4" },
 		{ "terrain_sky_full2", "vec4" },
 		{ "terrain_sky_full3", "float" },
+		{ "terrain_sky_below", "float" },
+		{ "terrain_ground_albedo", "sampler2D" },
 		{ "terrain_sky_near_map", "sampler2DArray" },
 		{ "terrain_sky_near_rect", "vec4" },
 		{ "terrain_sky_near_grid", "vec4" },

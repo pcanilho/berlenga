@@ -243,23 +243,19 @@ int AudioStreamPlaybackWAV::_mix_internal(AudioFrame *p_buffer, int p_frames) {
 		len /= 2;
 	}
 
-	int64_t loop_begin = base->loop_begin;
-	int64_t loop_end = base->loop_end;
-	int64_t begin_limit = (base->loop_mode != AudioStreamWAV::LOOP_DISABLED) ? loop_begin : 0;
-	int64_t end_limit = (base->loop_mode != AudioStreamWAV::LOOP_DISABLED) ? loop_end : len - 1;
+	// The loop is loop_begin up to, but not including, loop_end, and never leaves the data. An empty one is no loop.
+	const int64_t loop_begin = MAX(base->loop_begin, 0);
+	const int64_t loop_end = MIN(int64_t(base->loop_end), int64_t(len));
+	const int64_t loop_length = loop_end - loop_begin;
 	bool is_stereo = base->stereo;
 
 	int32_t todo = p_frames;
 
-	if (base->loop_mode == AudioStreamWAV::LOOP_BACKWARD) {
-		sign = -1;
-	}
-
-	int8_t increment = sign;
-
 	//looping
 
-	AudioStreamWAV::LoopMode loop_format = base->loop_mode;
+	AudioStreamWAV::LoopMode loop_format = loop_length > 0 ? base->loop_mode : AudioStreamWAV::LOOP_DISABLED;
+	const int64_t begin_limit = (loop_format != AudioStreamWAV::LOOP_DISABLED) ? loop_begin : 0;
+	const int64_t end_limit = ((loop_format != AudioStreamWAV::LOOP_DISABLED) ? loop_end : int64_t(len)) - 1;
 	AudioStreamWAV::Format format = base->format;
 
 	/* audio data */
@@ -275,6 +271,12 @@ int AudioStreamPlaybackWAV::_mix_internal(AudioFrame *p_buffer, int p_frames) {
 		}
 	}
 
+	if (loop_format == AudioStreamWAV::LOOP_BACKWARD) {
+		sign = -1;
+	}
+
+	int8_t increment = sign;
+
 	while (todo > 0) {
 		int64_t limit = 0;
 		int32_t target = 0, aux = 0;
@@ -288,16 +290,16 @@ int AudioStreamPlaybackWAV::_mix_internal(AudioFrame *p_buffer, int p_frames) {
 				/* loopstart reached */
 				if (loop_format == AudioStreamWAV::LOOP_PINGPONG) {
 					/* bounce ping pong */
-					offset = loop_begin + (loop_begin - offset);
+					offset = MIN(loop_begin + (loop_begin - offset), end_limit);
 					increment = -increment;
 					sign *= -1;
 				} else {
 					/* go to loop-end */
-					offset = loop_end - (loop_begin - offset);
+					offset = end_limit - (loop_begin - 1 - offset) % loop_length;
 				}
 			} else {
-				/* check for sample not reaching beginning */
-				if (offset < 0) {
+				/* check for sample not reaching beginning (or data that became shorter) */
+				if (offset < 0 || offset >= int64_t(len)) {
 					active = false;
 					break;
 				}
@@ -309,7 +311,7 @@ int AudioStreamPlaybackWAV::_mix_internal(AudioFrame *p_buffer, int p_frames) {
 
 				if (loop_format == AudioStreamWAV::LOOP_PINGPONG) {
 					/* bounce ping pong */
-					offset = loop_end - (offset - loop_end);
+					offset = MAX(end_limit - (offset - end_limit), loop_begin);
 					increment = -increment;
 					sign *= -1;
 				} else {
@@ -323,7 +325,7 @@ int AudioStreamPlaybackWAV::_mix_internal(AudioFrame *p_buffer, int p_frames) {
 						}
 						offset = loop_begin;
 					} else {
-						offset = loop_begin + (offset - loop_end);
+						offset = loop_begin + (offset - loop_end) % loop_length;
 					}
 				}
 			} else {

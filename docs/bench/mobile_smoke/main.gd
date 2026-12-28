@@ -18,6 +18,11 @@
 #   cutout SSAO with a surface that cuts itself by SCREEN_UV, and a box that writes the stencil behind another: the
 #          depth prepass before the AO must cut the first the same, and write no stencil where the box is hidden (a
 #          disc drawn over everything shows where the stencil is written)
+#   hole   the camera cut-out (camera_cutout global), opened half way: the Mobile renderer compiles its discard out of the
+#          draws it cannot reach, and must have it in the frame it opens
+#   fading a MultiMesh whose boxes fade out from 2 m to 12 m, and a floor drawn after them: the pixels a fade leaves out
+#          must not write the depth, or the floor behind them is lost
+#   skin   a chequered box whose light spreads under its surface (subsurface scattering), across the picture's right edge
 #   wire   SSAO in the wireframe debug view
 #   ranges a MultiMesh ending at 12 m, whose lamps' and sun's shadow layers are kept while the camera is 14 m further
 #          off, then the camera comes to it: the kept layers must not lack what was out of range from there
@@ -42,7 +47,8 @@
 #   --uncached       the lights keep no still part of their shadows (mobile/cached_shadows off), and nothing moves
 #   --out=PREFIX     stills PREFIX_<shot>.png (default user://mobile_smoke)
 #   --measure        PREFIX_report.json: times, draws, triangles and memory of each shot over the second half of its
-#                    frames, every shot between two plain ones (lit), so that heat does not count as a shot's cost
+#                    frames, every shot between two plain ones (lit), so that heat does not count as a shot's cost.
+#                    With what each speed-up did (docs/ideas/perf-feature-audit.md), also as a PERF_FEATURES line a shot
 #   --heat=SECONDS   then the costly shot below for that long, one line of the report every 10 s
 # tools/phone_test.sh exports this scene to a phone or an emulator and reads both back.
 extends Node3D
@@ -63,6 +69,8 @@ var _cam: Camera3D
 var _eye := CameraAttributesPractical.new()
 var _cut: Node3D
 var _ranged: MultiMeshInstance3D
+var _fading: Node3D
+var _skin: MeshInstance3D
 var _near_form: MultiMeshInstance3D
 var _far_form: MultiMeshInstance3D
 var _second_view: SubViewport
@@ -71,6 +79,7 @@ var _smoke_local: GPUParticles3D
 var _late_from := -1
 var _measured: Array[Dictionary] = []
 var _sample := {}
+var _features_start := {}
 var _heat_from := 0
 var _attributes: CameraAttributesPractical
 var _compositor: Compositor
@@ -170,6 +179,22 @@ func _ready() -> void:
 	ball.position = Vector3(0, 1.0, 1.5)
 	add_child(ball)
 
+	var checks := Image.create(8, 8, false, Image.FORMAT_RGB8)
+	for i in 64:
+		checks.set_pixel(i % 8, i / 8, Color(0.9, 0.7, 0.6) if (i + i / 8) % 2 == 0 else Color(0.3, 0.05, 0.05))
+	var skin := StandardMaterial3D.new()
+	skin.albedo_texture = ImageTexture.create_from_image(checks)
+	skin.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	skin.roughness = 0.4
+	skin.subsurf_scatter_enabled = true
+	skin.subsurf_scatter_strength = 1.0
+	_skin = MeshInstance3D.new()
+	_skin.mesh = BoxMesh.new()
+	_skin.mesh.size = Vector3(4.0, 1.6, 1.0)
+	_skin.material_override = skin
+	_skin.position = Vector3(3.0, 1.2, 2.2)
+	add_child(_skin)
+
 	# A vertex() that reads PREV_TIME, as the grass and plant shaders do (failed to compile on Mobile before #614).
 	var sh := Shader.new()
 	sh.code = "shader_type spatial;\nvoid vertex() { VERTEX.x += 0.05 * sin(TIME) - 0.05 * sin(PREV_TIME); }\nvoid fragment() { ALBEDO = vec3(0.3, 0.6, 0.25); }\n"
@@ -219,6 +244,7 @@ func _ready() -> void:
 	_add_lens()
 	_add_cutout()
 	_add_ranged()
+	_add_fading()
 	_near_form = _add_form(Vector3(0.2, 1.0, 0.2))
 	_far_form = _add_form(Vector3(0.45, 0.6, 0.45))
 	# A second camera, far off when the first is close and close when it is far: the lamps keep one layer for both.
@@ -367,6 +393,24 @@ func _add_ranged() -> void:
 	_ranged.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	add_child(_ranged)
 
+func _add_fading() -> void:
+	_fading = Node3D.new()
+	var boxes := _ranged.duplicate() as MultiMeshInstance3D
+	boxes.visibility_range_end_margin = 10.0
+	boxes.visible = true
+	_fading.add_child(boxes)
+	var floor_material := StandardMaterial3D.new()
+	floor_material.albedo_color = Color(0.9, 0.5, 0.1)
+	floor_material.render_priority = 1
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(30, 24)
+	plane.material = floor_material
+	var late_floor := MeshInstance3D.new()
+	late_floor.mesh = plane
+	late_floor.position = Vector3(0, 0.02, -6)
+	_fading.add_child(late_floor)
+	add_child(_fading)
+
 # One of a plant's two forms, at the same places round the lamps.
 func _add_form(size: Vector3) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
@@ -458,6 +502,8 @@ func _next_shot() -> void:
 	_lens.visible = s == "screen"
 	_cut.visible = s == "cutout"
 	_ranged.visible = s == "ranges"
+	_fading.visible = s == "fading"
+	_skin.visible = s == "skin"
 	# (near and far alone have no range: the picture the two forms must give)
 	_near_form.visible = s in ["formsnear", "formsfar", "near"]
 	_far_form.visible = s in ["formsnear", "formsfar", "farform"]
@@ -494,6 +540,7 @@ func _measure() -> void:
 	var now := Time.get_ticks_usec()
 	if _sample.is_empty():
 		_sample = {frames = 0, late = 0, frame_ms = 0.0, slowest_ms = 0.0, cpu_ms = 0.0, gpu_ms = 0.0, draws = 0, shadow_draws = 0, triangles = 0, shadow_triangles = 0, last = now}
+		_features_start = RenderingServer.get_perf_feature_counters()
 		return
 	var ms := (now - int(_sample.last)) / 1000.0
 	_sample.last = now
@@ -522,9 +569,24 @@ func _end_measure(shot: String) -> void:
 	row.buffer_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED) / 1048576.0, 0.1)
 	row.heat = OS.get_thermal_state() # OS.ThermalState: 0 nominal to 3 critical, -1 unknown
 	row.seconds = snappedf(Time.get_ticks_msec() / 1000.0, 0.1)
+	row.features = _features(n)
 	_measured.append(row)
 	print("MOBILE_SMOKE measured ", JSON.stringify(row))
 	_sample = {}
+
+# What each speed-up did in the shot's last frame, the ones that count on (_total, sky_frames_) over its timed frames.
+func _features(frames: int) -> Dictionary:
+	var now := RenderingServer.get_perf_feature_counters()
+	var line := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
+	var reached := {}
+	for key: String in now:
+		var on := key.ends_with("_total") or key.begins_with("sky_frames_")
+		var value := int(now[key]) - (int(_features_start.get(key, 0)) if on else 0)
+		line.append("%s=%d" % [key, value])
+		if value != 0:
+			reached[key] = value
+	print(" ".join(line))
+	return reached
 
 func _write_report() -> void:
 	var size := get_viewport().get_visible_rect().size
@@ -574,6 +636,7 @@ func _process(_delta: float) -> void:
 		second.look_at_from_position(Vector3(0, 6.0, 24.0) if close else Vector3(0, 2.5, 5.5), Vector3(0, 0.6, 0.0))
 	else:
 		_cam.fov = 75.0
+	RenderingServer.global_shader_parameter_set("camera_cutout", Vector4(0, 0.2, -1.0, 0.9 if shot == "hole" and _frame >= 12 else 0.0))
 	if shot == "ssao" and _frame == 12:
 		_late_from = _draw_time_pipelines()
 		_add_late()

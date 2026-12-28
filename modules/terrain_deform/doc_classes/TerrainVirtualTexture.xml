@@ -39,6 +39,12 @@
 				The clipmap's levels, the last covering the whole world.
 			</description>
 		</method>
+		<method name="get_page_format" qualifiers="const">
+			<return type="String" />
+			<description>
+				How the pages are stored: [code]BC[/code] on devices with desktop formats, [code]ASTC[/code] (with EAC for two-channel data) on phones, [code]RGBA8[/code] uncompressed, or an empty string until [method is_ready].
+			</description>
+		</method>
 		<method name="get_resident_count" qualifiers="const">
 			<return type="int" />
 			<description>

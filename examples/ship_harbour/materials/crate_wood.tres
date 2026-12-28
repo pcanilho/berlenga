@@ -1,0 +1,12 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://materials/planks.gdshader" id="1_brwkx"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1_brwkx")
+shader_parameter/wood = Color(0.6, 0.4, 0.2, 1)
+shader_parameter/paint = null
+shader_parameter/painted = null
+shader_parameter/board = 0.2
+shader_parameter/along = 0

@@ -87,6 +87,7 @@ class RainFall3D : public Node3D {
 	GPUParticles3D *drip = nullptr;
 	GPUParticlesCollisionHeightField3D *shelter = nullptr;
 	double shelter_live = 0.0; // seconds the shelter keeps being redrawn each frame after drops last fell
+	bool shelter_placed = false; // drawn once where the camera is, so its pipelines are ready
 	Ref<ShaderMaterial> fall_process;
 	Ref<ShaderMaterial> drip_process;
 	Ref<ShaderMaterial> drop_material;

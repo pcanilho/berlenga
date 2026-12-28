@@ -412,6 +412,26 @@ GPU day's split says which kind dominates (lesson 33).
   Before the fix, the still at frame 300 differed from slots off in 1 pixel. With it, the still is 0 px at frame 300
   (past the caches' 120-frame lifetimes).
 
+### C4 kept on the GPU (24 Dec): only changed cage jobs are sent
+
+- Before, the kept jobs were built and sent again every frame: 87,000 of 112 bytes on the valley's slope on a 4090. Now
+  they stay in a buffer of their view, and a frame sends only what changed, as Unreal's GPU Scene does and as
+  NVIDIA's foliage keeps its plants in GPU item slots ("What shipped engines and the 2025-2026 work do").
+- What moved every frame was never the job's own: the corner word, the cage's place in the level table, the record
+  offset, the MultiMesh's records and the pose. Neighbouring jobs of one slot and surface share them, so they form a run
+  (`CageRun`), and a frame sends one 32-byte `CageGroup` a run. A kept job holds its place within its run.
+- A job is sent again when its slot is written or a level in its run changes, since the record offsets after it move.
+- The cage pass is dispatched twice: over the kept jobs, then over the frame's own. The level errors come back in that order;
+  the keys they belong to are copied on write, so a read-back holds the ones it was asked with.
+- Partitioned TLASes keep the old way: a job's partition is the frame's.
+- `BERLENGA_CAGE_JOBS_RESEND=1` is the old way, for comparison. `BERLENGA_CAGE_JOBS_VALIDATE=1` compares what the GPU
+  holds with every job as it should be (`RT_PERSISTENT_MISMATCH kept cage jobs`). Counters: `rt_cage_jobs_kept`,
+  `rt_cage_jobs_sent`.
+- Slope, settled, lavapipe on 4 cores with no GPU work: 43,491 jobs kept, 0 sent on the last frame; `RT_TLAS_CPU` about 13 to
+  8.6 ms, of which its finish step 2.8 to 0.9. Not timed on a 4090.
+- The path traced meadow: 11,413 kept, 0 sent; `tools/perf_reach.json` holds it to at least 2,000. The usual valley view has no
+  plant on an animated cage.
+
 ### C3 as built (23 Dec): merged and captured surfaces
 
 - A slot also holds a MultiMesh's merged surfaces, static or captured: the TLAS entry, its row, and what the bake needs
@@ -424,6 +444,16 @@ GPU day's split says which kind dominates (lesson 33).
 - Captures are still planned for a kept instance (`CLEAN_KEPT_PLANNED`), so it keeps its plan range. Once they are
   recorded, `slot_captures_hold()` checks that each captured surface has a capture and no other surface got one. If
   not, the instance is gathered again in the same frame.
+- A mesh instance's captures are decided where they are planned, on workers (24 Dec): a surface whose capture is
+  current, that isn't diced and whose relief fades as it did is `RT_PLAN_CAPTURE_SETTLED`, and the render thread only
+  binds it. A kept slot's record is entered in the plan lookup without its traced part, so the next frame's plan finds
+  the capture entries. `rt_captures` and `rt_captures_settled` in the benches' PERF_FEATURES line count both, and the
+  RT_CAPTURE_PLAN line of `BERLENGA_TLAS_CPU_STATS` says why the others weren't settled.
+- A worker hands an instance back to the render thread when its custom material wasn't checked this frame
+  (`_refresh_custom_shader_slots()`, for the materials used last frame) or changed. A kept slot never marked its material
+  as used, so the valley's ground tiles were planned twice, on a worker and then again on the render thread. Their
+  captures mark it now, and changed materials are rebuilt in that refresh, once, before the workers start. `rt_plans` and
+  `rt_plans_on_workers` count what is handed back.
 - A resting surface can be merged too (few triangles over all copies), and then takes no cage. The slot names those
   (`rest_merged_mask`), so the keep test doesn't ask whether their cage corners are captured (it did at first: 73
   MultiMeshes a frame in the grass bench were written again for nothing).
@@ -449,6 +479,33 @@ GPU day's split says which kind dominates (lesson 33).
   pixels at frame 160, though each side repeats exactly: the roulette's draw hashes the TLAS instance index, and slots
   give copies other indices. With `shadow_transmittance_roulette` 0 on both sides: 0 px, and 0 mismatches in
   validation mode with it on. So on/off stills need the roulette off; `docs/bench/persistent_mm` sets that.
+
+### Captured in part (24 Dec)
+
+`vertex_capture_triangle_budget` captures only the nearest copies of a MultiMesh and leaves the others on their cages
+([capture-memory-budget.md](capture-memory-budget.md)). At first such a MultiMesh got no slot: the set follows the camera, so
+every frame entered its captured surfaces and walked its caged copies again. But a set stands for many frames, so it is
+one more thing a slot is checked for, as with Unreal's cached ray tracing instances, which stay until their state is marked
+dirty (`MarkGPUStateDirty`, above):
+
+- `MergedInfo::split_hash` is the set the capture held when the slot was written. `slot_captures_hold()` compares it with the
+  set the capture holds this frame (the one just recorded, or the one kept), and `caged` with whether the cage's corners are
+  captured, which the other copies follow. Either differs: the slot is written again, once.
+- A captured copy's hits read its instance data from a buffer packed anew each frame (`split_records`). A kept slot packs its
+  part too and patches its row where the address moved.
+- Easing between capture and cage changes the captured points alone, so no entry changes for it.
+
+| Grass bench, settled, lavapipe | Before | Slots kept |
+| --- | --- | --- |
+| Captured surfaces entered again a frame | 115, of 52 MultiMeshes | 0 |
+| Caged copies walked again a frame | 840 | 0 |
+| TLAS instances written a frame | 200 | 85 |
+| Rows written a frame | 584 | 469 |
+| MultiMeshes without a slot | 469 | 417 |
+
+The picture is the same to the bit. What is left are the grass tiles at rest and their variants. `docs/bench/persistent_mm
+--scene=near` walks along such a grove: slots on and off give the same stills, `BERLENGA_PERSISTENT_VALIDATE=1` finds no
+difference, and standing still 0 rows are written a frame (33 before). The precheck runs it, and fails if they are.
 
 ### Captured merges are copies (22 Dec)
 

@@ -171,3 +171,209 @@ cluster to hardware once that edge, projected, passes `r.Nanite.MinPixelsPerEdge
   2 px. Cluster LOD on: at 2 px the longest edges of the hierarchy's clusters are all longer, 126 -> 0 listed; at 4 /
   8 / 16 px 127 / 158 / 163. The threshold for the longest edge is therefore not the mean-edge 2 px; the 4090 job
   sweeps 2-32 px on the valley rocks before any default.
+
+## Moving plants in the sun's shadow maps (24 Dec 2026, on by default)
+
+The clusters above are static opaque meshes in the camera's prepass. The meadow's cost is elsewhere: GPU-culled
+MultiMeshes whose `vertex()` moves them with the wind, drawn into the sun's shadow maps and the depth prepass. On the
+4090 (Nsight) these passes are held by the vertex stage: few vertex warps are in flight and each vertex is a long chain
+of dependent work. Without the plants' motion the shadows went from 12.7 to 5.3 ms.
+
+Counted (meadow, 1280x720, settled; triangles after the per-record cull, longest edge as the 99th percentile of each
+level, in texels of its map):
+
+| map (texel) | triangles | vertices per triangle | under 16 | under 32 | 64 to 128 | in levels of 16 triangles or fewer |
+|---|---|---|---|---|---|---|
+| 1.5 cm | 21.2 M | 1.4 | 72% | 87% | 8% | 23% |
+| 2.9 cm | 7.0 M | 1.8 | 96% | 96% | 0% | 40% |
+| 14.7 cm | 1.5 M | 1.7 | 99% | 99% | 0% | 58% |
+
+### What the field does (2024-2026)
+
+- Unreal 5.7 to 5.9, Nanite Foliage and the programmable rasterizer: World Position Offset runs in the compute
+  rasterizer, a cluster's vertices posed once into group-shared memory, then its triangles; clusters over about 32
+  pixels an edge go to the hardware. Virtual shadow maps draw through the same path.
+- CuRast (EGSR 2026): small triangles in one compute stage, larger ones passed on to later stages by size.
+- NVIDIA vk_lod_clusters: the same split, with 32 or 64 bit edge functions by triangle size.
+- NVIDIA's mesh shader advice, and our own trial of it on the plants: a mesh path that culls nothing only repeats the
+  vertex pipeline, and lost.
+
+### Design
+
+- `scene_compute_raster.glsl` includes the Forward+ vertex stage unchanged (`scene_forward_clustered_vertex_inc.glsl`,
+  as the visibility resolve does) with its inputs and outputs as plain globals, and calls `vertex_stage_main()` with the
+  instance the hardware would have given it. So the cull lists, the parts under records, the cascade of each record, the
+  instance state and the emulated doubles are decoded by the one piece of code that already does it.
+- A workgroup of 64 threads poses one meshlet of one copy (64 vertices, 124 triangles: the mesh shading path's meshlets,
+  mesh_storage_meshlets.cpp), then each thread rasterizes triangles. Where a level is a single small meshlet it takes up
+  to 16 copies, or the small levels would leave most threads idle.
+- Triangles: the raster rules of `software_raster.glsl`, now shared (`software_raster_inc.glsl`), in 32-bit edge
+  functions for boxes up to 126 texels, with each row's ends found from its edges (thin blades cover little of their
+  box). Larger ones go, already posed, to a list the hardware draws. If the list is full, 64-bit edge functions.
+- Depth: one 32-bit word a texel, `atomicMax`, reversed Z. After the pass's other draws a full-screen triangle writes it
+  with the depth test on, so what the pass held already (kept layers, hardware draws) stays where it is nearer.
+- One indirect dispatch per material and pass, as Nanite's raster bins. The meadow has 4,400 to 8,000 draws in a frame,
+  and dispatches of a few workgroups each leave the GPU partly idle. The draws go to a table by address: what the push
+  constant held, the meshlets, and the MultiMesh's buffers that its uniform set held. `MODE_COMPUTE_RASTER_COUNT`
+  turns each culled indirect draw into its workgroups, summed within blocks of 64 draws; `MODE_COMPUTE_RASTER_ARGS` sums
+  the blocks and writes the dispatch. A workgroup's 64 threads then find its block and its draw by comparing 64 sums at a
+  time. Nothing is read back.
+- Uniform sets: `ShaderStageSPIRVData::raster_set_layouts` lays a compute shader's sets out as the raster stages', and
+  the Vulkan driver makes raster sets visible to compute, so the material's and the pass's sets are bound as they are.
+- Meshlets are built at a surface's first use by the pass (`mesh_surface_want_meshlets()`), from its geometry read back
+  over a few frames, so only plants that are drawn this way take the memory. Until then the hardware draws.
+- A material's compute version compiles on a worker at its first draw; until then, or if it fails, the hardware draws.
+- Left to the hardware: materials that discard, use alpha or write depth; streamed pages; levels whose
+  triangles are over 64 texels on average; passes of few triangles; lamps' maps; and passes past 128 MB of depth words in
+  all (`over_limit` in the stats: an 8192 atlas drawn in one pass is past it).
+- MultiMeshes drawn by clusters: see the next section, whose cluster meshlets the shadow maps take too.
+
+Setting `rendering/gpu_driven/shadow_compute_raster`, environment `BERLENGA_COMPUTE_RASTER=0/1` (CPU devices need the 1).
+Turning the setting off at run time gives the hardware's draws back, so one launch can compare the two.
+`BERLENGA_MM_CULL_STATS=1` prints a `COMPUTE_RASTER` line: passes, batches (dispatches), draws, memory, what was refused
+and why.
+
+### Checked
+
+`docs/bench/compute_raster` on lavapipe, 960x540, the pass on against off: swaying tufts, flowers and sails past the
+triangle limit, a mirrored node, boards, a cut-out material and clustered spheres. 35 of 518,400 pixels differ with four
+cascades and 122 with one, scattered single pixels in both directions: texels whose centre lies on an edge, or depths one
+rounding step apart. With the limit on lamps' maps lifted, a spot light standing among the plants differs in 26: the
+perspective divide holds, and triangles that cross the near plane go to the hardware's list, which clips them. The
+camera's depth pass below relies on it.
+
+With `--patches=150` the same fields are strips, 300 draws in two dispatches: 43 pixels differ with four cascades, 116
+with one.
+
+### Levels that draw nothing
+
+Counted on one meadow frame that draws all four cascades (640x360, defaults, every workgroup's work read back): 38% of
+the 3.8 million meshlet copies posed for the shadow maps were a single triangle with three equal corners. A tree's twig
+surface ends its ladder in such a level where the twig is too thin to show (`tree_generator.cpp`), so that
+the surface keeps the same levels as its leaves. They were culled, listed, posed and thrown away one by one, in the
+camera's depth prepass too.
+
+- `MeshStorage` marks a level whose triangles all have two equal indices (`mesh_surface_lod_draws_nothing()`).
+- A surface whose nearest copy is at such a level is left out of the render list, on Forward+ and Mobile.
+- A MultiMesh whose far copies reach one keeps its cull job, but the job's last bands hold the number of the first empty
+  one (`Job::flags`, bits 8-11): the cull drops those copies, and no draw commands are made for the bands.
+
+The same frame of the meadow, before and after (`PERF_FEATURES`):
+
+| | before | after |
+|---|---|---|
+| culling jobs | 6,366 | 4,831 |
+| parts under the records of those jobs | 108.9 M | 79.0 M |
+| parts tested one by one | 976,127 | 579,338 |
+| parts drawn, all views | 3.38 M | 2.06 M |
+| thousands of triangles for the shadow maps | 33,470 | 32,034 |
+
+The empty levels also showed a fault: dots of sky in the crowns near the camera. A material without a `vertex()` of its
+own shares the shadow material, and the camera's depth prepass then drew the shadow mesh at the level picked on the
+surface. A twig's shadow mesh has two shadow-only levels in front, so level 1 was a thin tube there and nothing in the
+colour pass: depth without colour. The prepass now draws the shadow mesh only where its levels are the surface's own
+(`surface_depth`), else the surface. With that, leaving the empty levels out changes no pixel.
+
+`cull_empty` in `PERF_FEATURES` counts the draws left out. There is no setting: no pixel depends on these triangles.
+
+Also looked at, and not built: testing the copies against the sun's depth (Nanite's virtual shadow maps do). With the
+map's own final depth, the best case, 42% of the nearest cascade's triangles are hidden, but with the margin the wind's
+sway needs (20 to 50 texels) almost none are: foliage lets too much light through.
+
+## Moving plants in the camera's depth prepass (24 Dec 2026, off: a gain in the meadow, the valley to be timed again)
+
+The same rasterizer for the raster meadow's largest pass: 5.1 ms of 19.8 on the 4090 (main batch 4, 1440p from 0.75, the
+grass clock stopped), where the sun's shadow maps take 3.2 ms in compute and 1.6 in hardware (10.4 before, A34). Setting
+`rendering/gpu_driven/prepass_compute_raster`; it takes the MultiMeshes the visibility resolve shades
+(`rendering/forward_clustered/visibility_resolve_multimesh`, visibility-buffer.md), since those need nothing from the
+prepass but depth and an ID.
+
+- 64 bits a pixel, `atomicMax` (Karis, "Nanite", SIGGRAPH 2021): the depth above; below it the workgroup's number in the
+  pass + 1 (25 bits) and the triangle in the workgroup (7 bits). Nanite's low word names a visible cluster in a list.
+  Here no list is written: the dispatches were made from running sums (batch, block of 64 draws, draw, cluster command),
+  and those sums, searched the other way, say which draw, copy and meshlet a number was.
+- The emit pass does that search once per pixel (`compute_raster_visibility_inc.glsl`) and writes depth and the visibility
+  ID the hardware would have written for the same triangle, so the resolve, its tiles, the visible-record filter and
+  the statistics do not know which of the two drew it. A meshlet's triangles are not in the index buffer's order: the
+  meshlet buffer keeps each one's place there.
+- Both phases of the two-phase occlusion cull: hardware draws, compute, emit; then the second phase's cull against a
+  pyramid that holds both; then the same again with the second phase's commands.
+- MultiMeshes drawn by clusters: their commands are one per cluster that shows, and a cluster of up to 128 triangles is
+  too large for a workgroup. Each cluster is split into meshlets of 64 vertices (`MeshStorage::cluster_meshlets()`) once
+  the pass first meets its mesh, from the clusters read back over a few frames, so that the clusters of rocks, terrain and
+  buildings carry none. The counting pass sums over the commands.
+- Normals and roughness: the hardware writes them with the depth. Where an effect reads them (SSAO, SSR, SSIL, GI, the
+  screen's normal texture) the resolve's normal-roughness variant writes them for the pixels compute drew, now over the
+  materials' tiles; where nothing reads them, that is skipped.
+- Left to the hardware, besides what the shadow maps leave: what the resolve does not take, draws that write their
+  motion vectors in the prepass, objects in the camera cut-out's reach, surfaces with a next pass or an overlay (drawn
+  against the exact depth again), and what waits for a pipeline.
+- A level is left to the hardware for its large triangles by the distance its band starts at, not by the nearest copy's.
+
+### Checked
+
+`docs/bench/compute_raster --resolve`, lavapipe, 960x540, `BERLENGA_COMPUTE_RASTER=2` against `1`, so that only the
+prepass's rasterizer differs. Pixels of 518,400:
+
+| | differ by more than 8 of 255 | between two runs with `1` |
+|---|---|---|
+| picture | 27 | 9 |
+| picture, 323 draws (`--patches=150`), camera moving | 43 | |
+| picture, SSAO and TAA, camera moving | 30 | |
+| normals (`--view=normals`) | 18 | 0 |
+
+Motion vectors, every pixel (`--motion`, camera moving): 13 differ, 10 by more than a hundredth of a pixel, none by a
+whole pixel; 0 between two runs with `1`.
+
+A frame whose colour pass is another than the last's (fog switched on, a first area light) draws its MultiMeshes forward
+at the prepass's exact depth, which compute's depth does not meet to the last bit, so in that frame the hardware draws
+them all. `--change=fog` takes the picture in that frame: 8 pixels differ; `--change=area`: 10.
+
+The Precheck draws two scenes of `docs/bench/raster_switches` with it on (`prepass_compute_raster`).
+
+On the 4090 (batch 6, 24 Dec, the meadow at 1440p from 0.75 with its clock running, 240 frames a row in one launch, profiled;
+means of the frame, of the depth pass with its compute part, and of the colour pass with the resolve's passes):
+
+| | frame | depth pass | colour pass |
+|---|---|---|---|
+| neither | 19.20 ms, 19.47 | 5.2 ms | 3.4 ms |
+| `visibility_resolve_multimesh` | 18.88 ms | 5.3 ms | 3.8 ms |
+| and `prepass_compute_raster` | 17.24 ms, 16.88 | 3.1 ms | 4.4 ms |
+
+The resolve gains nothing by itself in the meadow; it pays because it lets the depth pass go to compute, 2.2 ms a frame in
+all. The stills differ from each other no more than two with the same settings do.
+
+On the valley's floor the same build lost 48 ms a frame to the resolve: 90.7 and 89.7 ms with it, 42.6 and 42.7 without (same
+launch, on and off by turns), all of it in the depth pass (4.8 to 52.6 ms). Nothing reads normals there, and the IDs came only
+with a depth pass that writes them, so the terrain's whole material ran for every layer drawn. The IDs have a depth pass of their
+own now (visibility-buffer.md, "What the prepass costs"). Both settings stay off until the 4090 has timed that. The Precheck
+times that pass over a ground with a costly `fragment()` (`--costly-ground`): 13 times the plain depth pass before.
+
+The meadow (`docs/bench/grass --bamboo-shot --raster`, 1280x720): 3,984 draws in 210 dispatches a phase; 43 levels whose
+triangles are too large and 54 whose meshlets were still being built stay with the hardware.
+
+No GPU time is known yet.
+
+### What it reaches in the meadow
+
+Counted with `COMPUTE_RASTER_REACH` ([perf-feature-audit.md](perf-feature-audit.md)) in the bamboo meadow, 640x360 on
+lavapipe, thousand triangles of the records the GPU's cull kept:
+
+| | shadows, in compute | of all | depth prepass, in compute | of all |
+|---|---|---|---|---|
+| as first built | 31,686 | 37,078 (85%) | 11,983 | 13,898 (86%) |
+| coarser levels of the heaviest meshes too | 33,311 | 37,078 (90%) | 12,328 | 13,890 (89%) |
+| levels up to 262,144 triangles | 35,691 | 37,453 (95%) | 13,854 | 14,041 (99%) |
+
+Five tree meshes of 77,000 to 259,000 triangles had been left out whole: a mesh over 65,536 got no meshlets at all, though
+most of its levels are lighter. The largest tree's take an estimated 4 MB with all its levels, 6 MB with what the depth
+prepass needs. What stays with the hardware is mostly triangles over the size limit (1,393 of the shadows'), which it
+draws faster. The second row's still differs from the first's in one pixel of 230,400, by 8 of 255.
+
+### Sources
+
+- Wihlidal, "Nanite GPU-Driven Materials", GDC 2024 (bins; read through the notes at scthe.github.io).
+- Epic Games, "Nanite Foliage" and "Nanite Virtualized Geometry", Unreal Engine 5.9 documentation; "Bringing Nanite to
+  Fortnite Battle Royale in Chapter 4", Unreal Engine tech blog.
+- Schuetz, Lipp, Kristmann, Wimmer, "CuRast", EGSR 2026, arXiv 2604.21749.
+- NVIDIA nvpro-samples, vk_lod_clusters. Kubisch, "Introduction to Turing Mesh Shaders" (meshlet sizes).

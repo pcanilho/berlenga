@@ -108,6 +108,21 @@ The renderer uses a GLSL port of `bend_sss_gpu.h`
 (`servers/rendering/renderer_rd/shaders/effects/screen_space_shadows.glsl`) and a port of `BuildDispatchList()`.
 
 
+## bc7f
+
+- Upstream: https://github.com/BinomialLLC/basis_universal
+- Version: 2.50 (c9891ef68870d5e9e46b4ba73a9d7be960e2a019, 2026)
+- License: Apache 2.0
+
+Files extracted from upstream source:
+
+- `LICENSE`
+
+`bc7f.cpp` holds the `bc7f` encoder out of `transcoder/basisu_transcoder.cpp`, written by `extract.py` (run it with the
+path of an upstream checkout to update). `bc7f.h` and `extract.py` are ours. `thirdparty/basis_universal` is an older
+version without it; once that is updated past 2.1 this folder can go.
+
+
 ## brotli
 
 - Upstream: https://github.com/google/brotli

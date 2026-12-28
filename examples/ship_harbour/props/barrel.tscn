@@ -1,0 +1,57 @@
+[gd_scene format=3]
+
+[ext_resource type="Material" path="res://materials/planks_y.tres" id="1_ha3p0"]
+[ext_resource type="Script" path="res://props/floats.gd" id="2_fuhws"]
+[ext_resource type="Material" path="res://materials/iron.tres" id="3_x6aq3"]
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_g2lkx"]
+height = 1.0
+radius = 0.38
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_4qacc"]
+material = ExtResource("1_ha3p0")
+top_radius = 0.38
+bottom_radius = 0.38
+height = 1.0
+radial_segments = 20
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_tdc2r"]
+material = ExtResource("3_x6aq3")
+top_radius = 0.395
+bottom_radius = 0.395
+height = 0.07
+radial_segments = 20
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_mntft"]
+material = ExtResource("3_x6aq3")
+top_radius = 0.395
+bottom_radius = 0.395
+height = 0.07
+radial_segments = 20
+rings = 1
+
+[node name="Barrel" type="RigidBody3D" unique_id=525825108 groups=["splashes"]]
+
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=523183886]
+shape = SubResource("CylinderShape3D_g2lkx")
+metadata/buoyancy_density = 200.0
+
+[node name="Mesh" type="MeshInstance3D" parent="." unique_id=71517475]
+mesh = SubResource("CylinderMesh_4qacc")
+
+[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=1645890058]
+volume_mode = 1
+max_cells = 8
+mass_from_densities = true
+wave_damping = 0.3
+script = ExtResource("2_fuhws")
+
+[node name="HoopBottom" type="MeshInstance3D" parent="." unique_id=155675392]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.32, 0)
+mesh = SubResource("CylinderMesh_tdc2r")
+
+[node name="HoopTop" type="MeshInstance3D" parent="." unique_id=1423629210]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.32, 0)
+mesh = SubResource("CylinderMesh_mntft")

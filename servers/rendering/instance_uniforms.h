@@ -44,7 +44,8 @@ public:
 	bool materials_finish(RID p_self);
 
 	Variant get(const StringName &p_name) const;
-	void set(RID p_self, const StringName &p_name, const Variant &p_value);
+	// True if the value changed and the shape of a shadow caster reads it.
+	bool set(RID p_self, const StringName &p_name, const Variant &p_value);
 
 	Variant get_default(const StringName &p_name) const;
 	void get_property_list(List<PropertyInfo> &r_parameters) const;
@@ -59,6 +60,7 @@ private:
 		Variant value;
 		Variant default_value;
 		PropertyInfo info;
+		bool shapes_shadow = false;
 
 		inline bool is_valid() const { return index != -1; }
 	};

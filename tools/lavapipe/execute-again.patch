@@ -1,0 +1,43 @@
+Mesa 25.2.8, src/gallium/frontends/lavapipe: lets lavapipe run a hit's closest hit shader again at another record, which
+BERLENGA_PT_EXECUTE_AGAIN=lavapipe uses to check the pictures of rendering/pathtracing/shared_hit_lighting without a device
+that has hit objects (docs/ideas/pt-shared-hit-lighting.md). For a private build of the driver, never for a release.
+Apply in Mesa's source folder: patch -p1 < execute-again.patch
+
+--- a/src/gallium/frontends/lavapipe/lvp_ray_tracing_pipeline.c
++++ b/src/gallium/frontends/lavapipe/lvp_ray_tracing_pipeline.c
+@@ -745,6 +745,35 @@
+ 
+    nir_store_var(b, state->shader_call_data_offset, nir_iadd_imm(b, payload, -stack_size), 0x1);
+ 
++   /* execute-again.patch: a trace whose cull mask is the constant 0, which could never hit, runs the closest hit shader of
++    * the invocation's last hit once more, at the hit record given as the miss index (hitObjectSetShaderBindingTableRecordIndex
++    * and hitObjectExecuteShader in one). The ray, the hit and its barycentrics are still in the state and at the stack
++    * pointer; a closest hit shader that traced rays itself has overwritten them, so it must be the first one.
++    */
++   nir_scalar mask = nir_scalar_resolved(cull_mask, 0);
++   while (nir_scalar_is_alu(mask) && nir_scalar_alu_op(mask) == nir_op_iand)
++      mask = nir_scalar_chase_alu_src(mask, 0);
++   if (nir_scalar_is_const(mask) && nir_scalar_as_uint(mask) == 0) {
++      struct lvp_sbt_entry entry = lvp_load_sbt_entry(
++         b, instr->src[5].ssa, /* all 32 bits: a hit table can hold more than 65,536 records */
++         offsetof(VkTraceRaysIndirectCommand2KHR, hitShaderBindingTableAddress),
++         offsetof(struct lvp_ray_tracing_group_handle, index));
++      nir_store_var(b, state->shader_record_ptr, entry.shader_record_ptr, 0x1);
++      for (uint32_t i = 0; i < compiler->pipeline->rt.group_count; i++) {
++         struct lvp_ray_tracing_group *group = compiler->pipeline->rt.groups + i;
++         if (group->recursive_index == VK_SHADER_UNUSED_KHR)
++            continue;
++         nir_shader *stage = compiler->pipeline->rt.stages[group->recursive_index]->nir;
++         if (stage->info.stage != MESA_SHADER_CLOSEST_HIT)
++            continue;
++         nir_push_if(b, nir_ieq_imm(b, entry.value, group->handle.index));
++         lvp_call_ray_tracing_stage(b, compiler, stage);
++         nir_pop_if(b, NULL);
++      }
++      nir_store_var(b, state->stack_ptr, stack_ptr, 0x1);
++      return;
++   }
++
+    lvp_ray_traversal_state_init(b->impl, &state->traversal);
+ 
+    nir_store_var(b, state->bvh_base, accel_struct, 0x1);

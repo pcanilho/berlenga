@@ -38,17 +38,17 @@
 #include "physx_vehicle_wheel_3d.h"
 
 #include "core/config/engine.h"
-#include "core/object/callable_mp.h"
-#include "core/object/class_db.h"
 #include "core/config/project_settings.h"
 #include "core/io/image.h"
-#include "servers/rendering/rendering_server.h"
+#include "core/object/callable_mp.h"
+#include "core/object/class_db.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
 #include "scene/resources/3d/box_shape_3d.h"
 #include "scene/resources/3d/world_3d.h"
 #include "scene/resources/curve.h"
 #include "scene/resources/material.h"
+#include "servers/rendering/rendering_server.h"
 
 #include "modules/modules_enabled.gen.h" // For ground.
 
@@ -57,7 +57,6 @@
 #include "modules/ground/ground_terramechanics.h"
 #endif
 #include "modules/world/world_contracts.h"
-
 
 // Soft soil (docs/ideas/sand.md, stage 1): the wheels of a vehicle on a GroundSurface3D's soft material sink, print
 // a rut, and feel the soil (Bekker and Wong terramechanics, as Project Chrono's Soil Contact Model; see
@@ -214,7 +213,7 @@ static void _clog_update(PhysXVehicleSoilWheel &p_sw, Vehicle4W &p_v, PxU32 p_i,
 		if (p_water > 0.02f) {
 			lose = MAX(lose, MIN(MIN(p_water / 0.1f, 1.0f) * (0.2f + 0.5f * revs) * p_dt, 1.0f));
 		}
-			if (lose > 0.0f) {
+		if (lose > 0.0f) {
 			c -= c * lose;
 			// In chunks: what stays is lopsided by a random share of what went.
 			p_sw.cake_seed = p_sw.cake_seed * 1664525u + 1013904223u;
@@ -854,6 +853,7 @@ struct PhysXVehicle3D::Impl {
 	Vector3 mud_rgb = Vector3(0.17f, 0.11f, 0.065f);
 	bool mud_written = false;
 	bool mud_meshes_ready = false;
+	bool mud_meshes_mud = false; // their materials can show mud
 	LocalVector<ObjectID> mud_meshes;
 	// The body's meshes whose wetness runs with the rain (BaseMaterial3D wetness_moving), and the velocity last sent.
 	LocalVector<ObjectID> rain_meshes;
@@ -1850,16 +1850,19 @@ static void _mud_splats_upload(int p_row, const Vector4 *p_a, const Vector4 *p_b
 	added = true;
 }
 
-void PhysXVehicle3D::_body_mud_meshes() {
+// p_mud: with the mud's shader too, which costs a compile and a dearer pixel, so only where mud can be.
+void PhysXVehicle3D::_body_mud_meshes(bool p_mud) {
 	impl->mud_meshes.clear();
 	impl->rain_meshes.clear();
 	impl->rain_velocity = Vector3(1e9f, 0.0f, 0.0f);
 	// The body's own mud, and the rain running on it blown back by its speed (wetness_moving where it gets wet).
-	auto needs = [](const Ref<BaseMaterial3D> &p_m) {
-		return !p_m->get_feature(BaseMaterial3D::FEATURE_MUD) || (p_m->get_feature(BaseMaterial3D::FEATURE_WETNESS) && p_m->is_wetness_from_weather() && !p_m->is_wetness_moving());
+	auto needs = [p_mud](const Ref<BaseMaterial3D> &p_m) {
+		return (p_mud && !p_m->get_feature(BaseMaterial3D::FEATURE_MUD)) || (p_m->get_feature(BaseMaterial3D::FEATURE_WETNESS) && p_m->is_wetness_from_weather() && !p_m->is_wetness_moving());
 	};
-	auto prepare = [](const Ref<BaseMaterial3D> &p_m) {
-		p_m->set_feature(BaseMaterial3D::FEATURE_MUD, true);
+	auto prepare = [p_mud](const Ref<BaseMaterial3D> &p_m) {
+		if (p_mud) {
+			p_m->set_feature(BaseMaterial3D::FEATURE_MUD, true);
+		}
 		if (p_m->get_feature(BaseMaterial3D::FEATURE_WETNESS) && p_m->is_wetness_from_weather()) {
 			p_m->set_wetness_moving(true);
 		}
@@ -1910,6 +1913,7 @@ void PhysXVehicle3D::_body_mud_meshes() {
 		}
 	}
 	impl->mud_meshes_ready = true;
+	impl->mud_meshes_mud = p_mud;
 }
 
 // Wheels in standing water (mud stage 4c): each tells the ground it is wading, and the water passes push the water
@@ -1996,8 +2000,13 @@ void PhysXVehicle3D::_body_mud_step(float p_delta) {
 	if (!body_mud) {
 		return;
 	}
-	if (!impl->mud_meshes_ready) {
-		_body_mud_meshes();
+	// Mud comes off the ground's soil or as thrown clods: a vehicle on streets and meshes alone never shows any.
+	bool can_be_muddy = impl->splat_count > 0;
+#ifdef MODULE_GROUND_ENABLED
+	can_be_muddy = can_be_muddy || GroundSurface3D::get_active() != nullptr;
+#endif
+	if (!impl->mud_meshes_ready || (can_be_muddy && !impl->mud_meshes_mud)) {
+		_body_mud_meshes(can_be_muddy);
 	}
 	// The rain running on the body and glass blows back with the speed (rain_slipstream; sent when it changes).
 	{
@@ -2421,7 +2430,6 @@ real_t PhysXVehicle3D::get_wheel_soil_side_force(int p_wheel) const {
 	const int i = _soil_slot(p_wheel);
 	return i < 0 || !impl->soil_wheels[i].soft ? 0.0 : (real_t)impl->soil_wheels[i].side_bulldozing;
 }
-
 
 real_t PhysXVehicle3D::get_wheel_soil_traction(int p_wheel) const {
 	const int i = _soil_slot(p_wheel);

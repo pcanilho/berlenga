@@ -54,6 +54,9 @@ void GodotPhysXProjectSettings::register_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/simulation", PROPERTY_HINT_ENUM, "Auto,Flow,Puffs"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/max_puffs", PROPERTY_HINT_RANGE, "16,2048,1,or_greater"), 256);
 	GLOBAL_DEF("physics/physx_3d/flow/max_puffs.mobile", 128);
+	// Times every PhysXHair3D's lod_strands_per_pixel. Phones: docs/ideas/hair.md, "Fewer strands on phones".
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/hair/strands_per_pixel_scale", PROPERTY_HINT_RANGE, "0.1,4,0.05,or_greater"), 1.0);
+	GLOBAL_DEF("physics/physx_3d/hair/strands_per_pixel_scale.mobile", 0.5);
 #ifdef GODOT_PHYSX_GPU
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/gpu_dynamics"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/soft_body/mode", PROPERTY_HINT_ENUM, "Auto,CPU,GPU"), 0);

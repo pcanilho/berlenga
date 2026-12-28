@@ -761,6 +761,12 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 #ifdef RT_REST_TRANSFORM_USED
 	mat4 rt_rest_transform = mat4(1.0);
 #endif
+// RT_KEEP_0 to 2: only the path tracer's captures and rest records read them.
+#ifdef RT_KEEP_USED
+	uvec4 rt_keep_0 = uvec4(0u);
+	uvec4 rt_keep_1 = uvec4(0u);
+	uvec4 rt_keep_2 = uvec4(0u);
+#endif
 
 	float roughness = 1.0;
 
@@ -1552,6 +1558,7 @@ uniform mediump vec4[9] lightmap_captures;
 #ifdef USE_MULTIVIEW
 uniform highp sampler2DArray depth_buffer; // texunit:-7
 uniform highp sampler2DArray color_buffer; // texunit:-6
+#define multiviewTexture sampler2DArray
 vec3 multiview_uv(vec2 uv) {
 	return vec3(uv, ViewIndex);
 }
@@ -1561,6 +1568,7 @@ ivec3 multiview_uv(ivec2 uv) {
 #else
 uniform highp sampler2D depth_buffer; // texunit:-7
 uniform highp sampler2D color_buffer; // texunit:-6
+#define multiviewTexture sampler2D
 vec2 multiview_uv(vec2 uv) {
 	return uv;
 }
@@ -2417,6 +2425,9 @@ void main() {
 	vec2 streaming_uv = vec2(0.0); // STREAMING_UV (texture streaming, Forward+ and Mobile only)
 	float positional_shadow_offset = 0.0; // POSITIONAL_SHADOW_OFFSET (Forward+ and Mobile only)
 	float sun_shadow = 1.0; // SUN_SHADOW (Forward+ and Mobile only)
+	vec4 ground_bounce = vec4(0.0); // GROUND_BOUNCE (Forward+ and Mobile only)
+	float ground_sun = 1.0; // GROUND_SUN (as GROUND_BOUNCE)
+	float sky_visibility = 1.0; // SKY_VISIBILITY (as GROUND_BOUNCE)
 
 	highp mat3 model_normal_matrix;
 	if (bool(model_flags & uint(FLAGS_NON_UNIFORM_SCALE))) {

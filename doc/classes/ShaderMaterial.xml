@@ -29,6 +29,14 @@
 				[b]Note:[/b] Changes to the shader uniform will be effective on all instances using this [ShaderMaterial]. To prevent this, use per-instance uniforms with [method CanvasItem.set_instance_shader_parameter], [method GeometryInstance3D.set_instance_shader_parameter] or duplicate the [ShaderMaterial] resource using [method Resource.duplicate]. Per-instance uniforms allow for better shader reuse and are therefore faster, so they should be preferred over duplicating the [ShaderMaterial] when possible.
 			</description>
 		</method>
+		<method name="set_shader_when_ready">
+			<return type="void" />
+			<param index="0" name="shader" type="Shader" />
+			<description>
+				Sets [member shader] once everything drawn with this material can be drawn with [param shader] without waiting for a compilation. Until then, the current shader stays on screen and [member shader] still returns it. The new shader compiles on worker threads, so changing a material during gameplay causes no stutter.
+				If called again before the change happened, the last call wins. Setting [member shader] calls a pending change off. While movie writing is enabled, and when the material has no shader yet, the shader is set immediately. See also [method Shader.set_code_when_ready].
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="shader" type="Shader" setter="set_shader" getter="get_shader">

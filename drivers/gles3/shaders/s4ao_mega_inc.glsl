@@ -12,7 +12,7 @@ const float average_samples = 1.0 / float(samps[0] + samps[1] * int(rings > 1) +
 const float ssao_falloff_frac = 0.25;
 // Perform the SSAO.
 float s4ao(vec2 UV) {
-#ifdef USE_MULTIVIEW
+#ifdef USE_SOURCE_ARRAY
 	float depth = texture(depth_buffer_array, vec3(UV, view)).r;
 #else
 	float depth = texture(depth_buffer, UV).r;
@@ -30,7 +30,7 @@ float s4ao(vec2 UV) {
 		float t = float(r & 1) * 0.5f * dt;
 		for (int s = 0; s < samps[r]; ++s) {
 			vec2 duv = cos(t) * rcos + sin(t) * rsin;
-#ifdef USE_MULTIVIEW
+#ifdef USE_SOURCE_ARRAY
 			float dz = texture(depth_buffer_array, vec3(UV + duv, view)).r - depth;
 #else
 			float dz = texture(depth_buffer, UV + duv).r - depth;

@@ -138,6 +138,7 @@ enum RTPlanCaptureFlags : uint8_t {
 	RT_PLAN_CAPTURE_CAMERA_DEPENDENT = 1 << 1,
 	RT_PLAN_CAPTURE_EVALUATED = 1 << 2,
 	RT_PLAN_CAPTURE_IN_FRUSTUM = 1 << 3,
+	RT_PLAN_CAPTURE_SETTLED = 1 << 4, // Its entry's capture is current: only to be bound (RenderRaytracing::_evaluate_captures()).
 	RT_PLAN_CAPTURE_IDENTITY_FLAGS = RT_PLAN_CAPTURE_MERGED | RT_PLAN_CAPTURE_CAMERA_DEPENDENT,
 };
 

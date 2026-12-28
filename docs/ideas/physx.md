@@ -405,7 +405,11 @@ Unreal's Single Layer Water shades water once and composites it over the scene; 
   sheet, for the same reason: leaving first drew thin lines along wave crests.
 - With MSAA, a scene colour other than RGBA16F, two views, a screen-reading surface that does not use Mix blending or
   writes its depth, or two of them on one mesh surface (a next pass), all of it is shaded twice as before.
-  `BERLENGA_PEEL_SHADE_TWICE=1` does that always, to time and compare in one build.
+  `BERLENGA_PEEL_SHADE_TWICE=1` does that always, to time and compare, and `=0` never.
+- Software drivers shade twice too unless told `=0`. Mesa's (lavapipe, seen in 25.2 and a later build) works on eight
+  pixels at a time and runs a loop's body once more after the last of them has left it, reading through the address the
+  first of the eight holds. Where that one had left the shader early it holds none, and the driver crashed in the water's
+  loop over lamps (`docs/bench/water_visible -- --under`). The shader is valid; a GPU has no such pass.
 
 Checked on lavapipe, both ways in one build: `docs/bench/refraction_peel -- --rock` differs by 1 of 255 at most, two
 sheets of glass 5 mm apart or in one plane not at all, and `docs/bench/water_surface -- --raster --view=river` no more

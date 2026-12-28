@@ -130,7 +130,7 @@
 			With [constant RENDER_MODE_SCREEN_SPACE], each particle's sphere, in [member particle_size]: larger merges sparse particles (a fast stream) into one surface.
 		</member>
 		<member name="screen_space_refraction" type="float" setter="set_screen_space_refraction" getter="get_screen_space_refraction" default="0.04">
-			With [constant RENDER_MODE_SCREEN_SPACE] and no material override, how much the fluid bends what is behind it. A [StandardMaterial3D] override with refraction on uses its own refraction scale instead.
+			With [constant RENDER_MODE_SCREEN_SPACE] and no material override, how far the fluid moves what is far behind it, as a share of the screen. What is nearer to the surface moves less, and what touches it not at all. A [StandardMaterial3D] override with refraction on uses its own refraction scale instead.
 		</member>
 		<member name="screen_space_resolution" type="int" setter="set_screen_space_resolution" getter="get_screen_space_resolution" enum="PhysXParticleFluid3D.ScreenSpaceResolution" default="1">
 			With [constant RENDER_MODE_SCREEN_SPACE], the resolution the particles are splatted and smoothed at; the surface is still shaded at full resolution, and its edge against the scene's geometry stays sharp. Half reads smoother than Full (the smoothing covers more of the surface) and costs about three quarters as much; Quarter suits distant fluid, where a close stream would turn soft.

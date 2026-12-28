@@ -55,7 +55,7 @@ share: "sky-clouds.jpg"
 - **Runoff** (`WeatherRunoff3D`, `PhysXRiver3D.rain_response`): rain runs off the land and wets the ground it crosses, and rivers and lakes rise with it.
 
 - **Dew and frost** (`dew_and_frost`, `cold_pools`, `valley_fog`, `smoke_in_pools`): clear calm nights bring dew, and hoarfrost below freezing on ground, grass, plants and rocks; cold air pools in valleys and hollows, so frost forms there first, and saturated pools fill with a flat fog sea that lifts after sunrise or in a wind, wetting the trees standing in it and riming them below freezing; smoke stays low in the pools and drains down the slopes until the sun mixes it up.
-- **Ground mist** (`WeatherMap3D.ground_mist`; `VegetationMist3D`, needs PhysX Flow): on calm, humid nights shallow fog banks form, drift with the air, pool in hollows and on lakes, thin off slopes, fray into wisps at their edges and lift after sunrise; near the camera the mist drifts through the grass and bodies part it.
+- **Ground mist** (`WeatherMap3D.ground_mist`; `VegetationMist3D`, needs PhysX Flow): on calm, humid nights shallow fog banks form, drift with the air, pool in hollows and on lakes, thin off slopes, fray into wisps at their edges and lift after sunrise; near the camera the mist drifts through the grass and bodies part it. The mist takes only the video memory its ground needs, and gives it back when the camera jumps away.
 
   ![Shallow mist banks lying over a plain below a mountain ridge at dawn](media/weather-ground-mist.jpg)
 

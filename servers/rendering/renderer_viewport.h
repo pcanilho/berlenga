@@ -66,6 +66,7 @@ public:
 		// DLSS sizes the render for the upscaler that runs: Ray Reconstruction for a path traced view, Super
 		// Resolution for a raster one (their accepted sizes differ under a driver override).
 		bool dlss_path_traced = false;
+		bool dynres_configured = false; // rendering/scaling_3d/dynamic_resolution when the 3D buffers were configured.
 		bool frame_generation = false;
 		uint32_t jitter_phase_count = 0;
 		RSE::ViewportUpdateMode update_mode = RSE::VIEWPORT_UPDATE_WHEN_VISIBLE;
@@ -105,6 +106,7 @@ public:
 		uint64_t time_cpu_end;
 
 		uint64_t time_gpu_begin;
+		uint64_t time_gpu_begin_read = 0; // Its frame's, until the end of that frame is known too.
 		uint64_t time_gpu_end;
 
 		// Dynamic resolution (docs/ideas/dynamic-resolution.md, RendererViewport::_update_dynamic_resolution).
@@ -340,6 +342,14 @@ public:
 
 	void viewport_set_debug_name(RID p_viewport, const String &p_name);
 
+	// Frames whose GPU time the scene wants (RenderingMethod::viewport_wants_gpu_time()), by the number in the timestamp's name.
+	static constexpr int TURNS_TIMED = 16;
+	struct TurnsTimed {
+		RID viewport;
+		uint64_t frame = 0;
+	} turns_timed[TURNS_TIMED];
+	int turns_timed_next = 0;
+	uint64_t turns_gpu_begin = 0;
 	void handle_timestamp(String p_timestamp, uint64_t p_cpu_time, uint64_t p_gpu_time);
 
 	void draw_viewports(bool p_swap_buffers);

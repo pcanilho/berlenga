@@ -37,3 +37,8 @@ void _compress_astc(Image *r_img, Image::UsedChannels p_channels, Image::Compres
 #endif
 
 void _decompress_astc(Image *r_img);
+
+// A picture made at run time to ASTC 4x4, on every thread of the pool: with astcenc's medium search, as the importer's,
+// or its quickest one, about four times faster for 0.5 to 1.5 dB (docs/ideas/texture-memory.md).
+// ERR_UNAVAILABLE in a build without the encoder.
+Error image_compress_astc_4x4(Image *r_img, bool p_quick);

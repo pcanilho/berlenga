@@ -44,10 +44,12 @@
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
 #include "core/version.h"
+#include "servers/rendering/index_list_sort.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_device_binds.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
 
@@ -1324,13 +1326,10 @@ Error RenderingDevice::_tlas_write_keyed(AccelerationStructure *p_tlas, Span<Acc
 
 	// Stage the touched records still in use, coalesced into runs of positions.
 	const uint32_t count = keyed.keys.size();
-	keyed.touched.sort();
-	uint32_t staged = 0;
-	for (uint32_t i = 0; i < keyed.touched.size(); i++) {
-		const uint32_t position = keyed.touched[i];
-		if (position < count && (staged == 0 || keyed.touched[staged - 1] != position)) {
-			keyed.touched[staged++] = position;
-		}
+	sort_unique_indices(keyed.touched);
+	uint32_t staged = keyed.touched.size();
+	while (staged > 0 && keyed.touched[staged - 1] >= count) {
+		staged--; // Of records gone since.
 	}
 	keyed.touched.resize(staged);
 
@@ -2250,6 +2249,7 @@ Error RenderingDevice::_buffer_initialize(Buffer *p_buffer, Span<uint8_t> p_data
 	uint32_t transfer_worker_offset;
 	TransferWorker *transfer_worker = _acquire_transfer_worker(p_data.size(), p_required_align, transfer_worker_offset);
 	p_buffer->transfer_worker_index = transfer_worker->index;
+	p_buffer->contents_worker_index = transfer_worker->index;
 
 	{
 		MutexLock lock(transfer_worker->operations_mutex);
@@ -2387,6 +2387,9 @@ Error RenderingDevice::_staging_buffer_allocate(StagingBuffers &p_staging_buffer
 	}
 
 	p_staging_buffers.used = true;
+	if (unlikely(SlowCallTrace::enabled) && &p_staging_buffers == &upload_staging_buffers && is_main_instance) {
+		SlowCallTrace::note_upload(r_alloc_size);
+	}
 
 	return OK;
 }
@@ -2751,8 +2754,6 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 				"Size is larger than the buffer.");
 	}
 
-	_check_transfer_worker_buffer(buffer);
-
 	RDD::BufferID tmp_buffer = driver->buffer_create(buffer->size, RDD::BUFFER_USAGE_TRANSFER_TO_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
 	ERR_FAIL_COND_V(!tmp_buffer, Vector<uint8_t>());
 
@@ -2760,10 +2761,13 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 	region.src_offset = p_offset;
 	region.size = p_size;
 
-	draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
+	LocalVector<BufferRead> reads;
+	reads.push_back({ buffer, region });
+	if (!_read_buffers_aside(reads, tmp_buffer)) {
+		_check_transfer_worker_buffer(buffer);
+		draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
 
-	// Flush everything so memory can be safely mapped.
-	{
+		// Flush everything so memory can be safely mapped.
 		SlowGpuWait gpu_wait("buffer_get_data (synchronous readback)", p_size);
 		_flush_and_stall_for_all_frames();
 	}
@@ -2804,20 +2808,24 @@ void RenderingDevice::buffers_get_data(const LocalVector<RID> &p_buffers, LocalV
 	ERR_FAIL_COND(!tmp_buffer);
 
 	uint64_t offset = 0;
+	LocalVector<BufferRead> reads;
 	for (const RID &rid : p_buffers) {
 		Buffer *buffer = _get_buffer_from_owner(rid);
 		if (!buffer) {
 			continue;
 		}
-		_check_transfer_worker_buffer(buffer);
 		RDD::BufferCopyRegion region;
 		region.dst_offset = offset;
 		region.size = buffer->size;
-		draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
+		reads.push_back({ buffer, region });
 		offset += Math::division_round_up(uint64_t(buffer->size), ALIGN) * ALIGN;
 	}
 
-	{
+	if (!_read_buffers_aside(reads, tmp_buffer)) {
+		for (const BufferRead &read : reads) {
+			_check_transfer_worker_buffer(read.buffer);
+			draw_graph.add_buffer_get_data(read.buffer->driver_id, read.buffer->draw_tracker, tmp_buffer, read.region);
+		}
 		SlowGpuWait gpu_wait("buffers_get_data (synchronous readback)", total);
 		_flush_and_stall_for_all_frames();
 	}
@@ -2855,6 +2863,11 @@ Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_cal
 	ERR_FAIL_COND_V_MSG(p_size + p_offset > buffer->size, ERR_INVALID_PARAMETER, "Size is larger than the buffer.");
 	ERR_FAIL_COND_V_MSG(!p_callback.is_valid(), ERR_INVALID_PARAMETER, "Callback must be valid.");
 
+	if (downloads_landing) {
+		downloads_asked_landing.push_back({ p_buffer, p_callback, p_offset, p_size, false });
+		return OK;
+	}
+
 	_check_transfer_worker_buffer(buffer);
 
 	BufferGetDataRequest get_data_request;
@@ -2874,7 +2887,8 @@ Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_cal
 			return err;
 		}
 
-		const bool flush_frames = (get_data_request.frame_local_count > 0) && required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL;
+		const bool flush_all = required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL;
+		const bool flush_frames = get_data_request.frame_local_count > 0 && flush_all;
 		if (flush_frames) {
 			if (_buffer_make_mutable(buffer, p_buffer)) {
 				// The buffer must be mutable to be used as a copy source.
@@ -2885,13 +2899,23 @@ Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_cal
 				uint32_t local_index = get_data_request.frame_local_index + i;
 				draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, frames[frame].download_buffer_staging_buffers[local_index], frames[frame].download_buffer_copy_regions[local_index]);
 			}
+
+			// The staging memory is about to be used again: the wait below reads out what it holds of this buffer.
+			BufferGetDataRequest part = get_data_request;
+			part.callback = Callable();
+			frames[frame].download_buffer_get_data_requests.push_back(part);
 		}
 
 		_staging_buffer_execute_required_action(download_staging_buffers, required_action);
 
 		if (flush_frames) {
+			get_data_request.landed = download_landed;
+			get_data_request.landed_size = submit_from;
+			download_landed = Vector<uint8_t>();
 			get_data_request.frame_local_count = 0;
-			get_data_request.frame_local_index = frames[frame].download_buffer_copy_regions.size();
+		}
+		if (flush_all) {
+			get_data_request.frame_local_index = frames[frame].download_buffer_copy_regions.size(); // The wait emptied them.
 		}
 
 		RDD::BufferCopyRegion region;
@@ -2950,7 +2974,7 @@ void RenderingDevice::buffer_get_device_address_ranges(LocalVector<BufferAddress
 	const auto append = [&](auto &p_owner) {
 		for (const RID &rid : p_owner.get_owned_list()) {
 			const Buffer *buffer = p_owner.get_or_null(rid);
-			if (buffer && buffer->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
+			if (buffer && !buffer->is_range && buffer->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
 				r_ranges.push_back({ rid, driver->buffer_get_device_address(buffer->driver_id), buffer->size });
 			}
 		}
@@ -3777,6 +3801,7 @@ Error RenderingDevice::_texture_initialize(RID p_texture, uint32_t p_layer, cons
 				RDD::TextureBarrier tb;
 				tb.texture = texture->driver_id;
 				tb.src_access = RDD::BARRIER_ACCESS_COPY_WRITE_BIT;
+				tb.dst_access = RDD::BARRIER_ACCESS_SHADER_READ_BIT; // No draw has a barrier for it: nothing else shows it to them.
 				tb.prev_layout = p_dst_layout;
 				tb.next_layout = RDD::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 				tb.subresources.aspect = texture->barrier_aspect_flags;
@@ -4349,6 +4374,11 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 	ERR_FAIL_COND_V_MSG(!(tex->usage_flags & TEXTURE_USAGE_CAN_COPY_FROM_BIT), ERR_INVALID_PARAMETER, "Texture requires the `RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT` to be set to be retrieved.");
 	ERR_FAIL_COND_V(p_layer >= tex->layers, ERR_INVALID_PARAMETER);
 
+	if (downloads_landing) {
+		downloads_asked_landing.push_back({ p_texture, p_callback, p_layer, 0, true });
+		return OK;
+	}
+
 	// Clear the texture if the driver requires it during its first use.
 	_texture_check_pending_clear(p_texture, tex);
 
@@ -4402,19 +4432,29 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 					Error err = _staging_buffer_allocate(download_staging_buffers, to_allocate, required_align, block_write_offset, block_write_amount, required_action, false);
 					ERR_FAIL_COND_V(err, ERR_CANT_CREATE);
 
-					const bool flush_frames = (get_data_request.frame_local_count > 0) && required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL;
+					const bool flush_all = required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL;
+					const bool flush_frames = get_data_request.frame_local_count > 0 && flush_all;
 					if (flush_frames) {
 						for (uint32_t j = 0; j < get_data_request.frame_local_count; j++) {
 							uint32_t local_index = get_data_request.frame_local_index + j;
 							draw_graph.add_texture_get_data(tex->driver_id, tex->draw_tracker, frames[frame].download_texture_staging_buffers[local_index], frames[frame].download_buffer_texture_copy_regions[local_index]);
 						}
+
+						// As in buffer_get_data_async(): the wait below reads out what the staging memory holds of this texture.
+						TextureGetDataRequest part = get_data_request;
+						part.callback = Callable();
+						frames[frame].download_texture_get_data_requests.push_back(part);
 					}
 
 					_staging_buffer_execute_required_action(download_staging_buffers, required_action);
 
 					if (flush_frames) {
+						get_data_request.landed = download_landed;
+						download_landed = Vector<uint8_t>();
 						get_data_request.frame_local_count = 0;
-						get_data_request.frame_local_index = frames[frame].download_buffer_texture_copy_regions.size();
+					}
+					if (flush_all) {
+						get_data_request.frame_local_index = frames[frame].download_buffer_texture_copy_regions.size(); // The wait emptied them.
 					}
 
 					RDD::BufferTextureCopyRegion copy_region;
@@ -5015,7 +5055,9 @@ void RenderingDevice::_vrs_detect_method() {
 	switch (vrs_method) {
 		case VRS_METHOD_FRAGMENT_SHADING_RATE:
 			vrs_format = DATA_FORMAT_R8_UINT;
-			vrs_texel_size = Vector2i(16, 16).clamp(fsr_capabilities.min_texel_size, fsr_capabilities.max_texel_size);
+			// Arm asks for 8x8 tiles, the finer grid being faster in the colour pass (Arm GPU Best Practices, 7.11).
+			vrs_texel_size = (device.vendor == RenderingContextDriver::Vendor::VENDOR_ARM ? Vector2i(8, 8) : Vector2i(16, 16)).clamp(fsr_capabilities.min_texel_size, fsr_capabilities.max_texel_size);
+			vrs_attachment_drawable = fsr_capabilities.attachment_drawable;
 			vrs_max_fragment_size = fsr_capabilities.max_fragment_size.max(Size2i(1, 1));
 			break;
 		case VRS_METHOD_FRAGMENT_DENSITY_MAP:
@@ -5149,6 +5191,17 @@ RenderingDevice::TextureSamples RenderingDevice::framebuffer_format_get_texture_
 	ERR_FAIL_COND_V(p_pass >= uint32_t(E->value.pass_samples.size()), TEXTURE_SAMPLES_1);
 
 	return E->value.pass_samples[p_pass];
+}
+
+bool RenderingDevice::framebuffer_format_has_stencil(FramebufferFormatID p_format, uint32_t p_pass) {
+	_THREAD_SAFE_METHOD_
+
+	HashMap<FramebufferFormatID, FramebufferFormat>::Iterator E = framebuffer_formats.find(p_format);
+	ERR_FAIL_COND_V(!E, false);
+	const FramebufferFormatKey &key = E->value.E->key();
+	ERR_FAIL_COND_V(p_pass >= uint32_t(key.passes.size()), false);
+	const int32_t attachment = key.passes[p_pass].depth_attachment;
+	return attachment >= 0 && attachment < key.attachments.size() && format_has_stencil(key.attachments[attachment].format);
 }
 
 uint32_t RenderingDevice::framebuffer_format_get_color_attachment_count(FramebufferFormatID p_format, uint32_t p_pass) {
@@ -5645,6 +5698,30 @@ RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferForm
 	return id;
 }
 
+RID RenderingDevice::index_buffer_create_range(RID p_index_buffer, uint32_t p_first_index, uint32_t p_index_count, CreationSite p_site) {
+	_THREAD_SAFE_METHOD_
+
+	const IndexBuffer *whole = index_buffer_owner.get_or_null(p_index_buffer);
+	ERR_FAIL_NULL_V(whole, RID());
+	ERR_FAIL_COND_V_MSG(whole->is_range || whole->draw_tracker != nullptr, RID(), "Only an index buffer made with its data, and not a part of one itself, can have parts.");
+	ERR_FAIL_COND_V(p_index_count == 0 || uint64_t(p_first_index) + p_index_count > whole->index_count, RID());
+	const uint32_t index_size = whole->format == INDEX_BUFFER_FORMAT_UINT16 ? 2 : 4;
+	ERR_FAIL_COND_V((uint64_t(p_first_index) * index_size) % BUFFER_RANGE_ALIGNMENT != 0, RID());
+
+	IndexBuffer range = *whole; // The upload it waits for (transfer_worker_operation) included.
+	range.is_range = true;
+	range.index_count = p_index_count;
+	range.size = p_index_count * index_size;
+	range.driver_id = driver->buffer_create_range(whole->driver_id, uint64_t(p_first_index) * index_size, range.size);
+	ERR_FAIL_COND_V(!range.driver_id, RID());
+	range.debug_name = String();
+	range.creation_site = p_site;
+
+	RID id = index_buffer_owner.make_rid(range);
+	_add_dependency(id, p_index_buffer);
+	return id;
+}
+
 RID RenderingDevice::index_array_create(RID p_index_buffer, uint32_t p_index_offset, uint32_t p_index_count) {
 	_THREAD_SAFE_METHOD_
 
@@ -5773,6 +5850,9 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 	shader->name.append_utf8(shader_container->shader_name);
 	shader->driver_id = shader_id;
 	shader->layout_hash = driver->shader_get_layout_hash(shader_id);
+	for (const RenderingShaderContainer::Shader &stage : shader_container->shaders) {
+		shader->largest_stage_size = MAX(shader->largest_stage_size, MAX(stage.code_decompressed_size, uint32_t(stage.code_compressed_bytes.size())));
+	}
 
 	for (int i = 0; i < shader->uniform_sets.size(); i++) {
 		uint32_t format = 0; // No format, default.
@@ -5794,6 +5874,12 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 		}
 
 		shader->set_formats.push_back(format);
+
+		uint64_t pre_raster_bindings = 0;
+		for (const ShaderUniform &uniform : shader->uniform_sets[i]) {
+			pre_raster_bindings |= uniform.pre_raster ? uint64_t(1) << MIN(uniform.binding, 63u) : 0;
+		}
+		shader->pre_raster_bindings.push_back(pre_raster_bindings);
 	}
 
 	for (ShaderStage stage : shader->stages_vector) {
@@ -5955,6 +6041,7 @@ RID RenderingDevice::uniform_set_create(const VectorView<RD::Uniform> &p_uniform
 	LocalVector<UniformSet::AttachableTexture> attachable_textures;
 	Vector<RDG::ResourceTracker *> draw_trackers;
 	Vector<RDG::ResourceUsage> draw_trackers_usage;
+	LocalVector<uint32_t> draw_trackers_binding;
 	HashMap<RID, RDG::ResourceUsage> untracked_usage;
 	Vector<UniformSet::SharedTexture> shared_textures_to_update;
 	LocalVector<RID> pending_clear_textures;
@@ -6349,6 +6436,10 @@ RID RenderingDevice::uniform_set_create(const VectorView<RD::Uniform> &p_uniform
 			default: {
 			}
 		}
+
+		while (draw_trackers_binding.size() < uint32_t(draw_trackers.size())) {
+			draw_trackers_binding.push_back(uniform.binding);
+		}
 	}
 
 	RDD::UniformSetID driver_uniform_set = driver->uniform_set_create(driver_uniforms, shader->driver_id, p_shader_set, p_linear_pool ? frame : -1);
@@ -6360,6 +6451,7 @@ RID RenderingDevice::uniform_set_create(const VectorView<RD::Uniform> &p_uniform
 	uniform_set.attachable_textures = attachable_textures;
 	uniform_set.draw_trackers = draw_trackers;
 	uniform_set.draw_trackers_usage = draw_trackers_usage;
+	uniform_set.draw_trackers_binding = draw_trackers_binding;
 	uniform_set.untracked_usage = untracked_usage;
 	uniform_set.shared_textures_to_update = shared_textures_to_update;
 	uniform_set.pending_clear_textures = pending_clear_textures;
@@ -6413,6 +6505,21 @@ bool RenderingDevice::uniform_sets_have_linear_pools() const {
 /*******************/
 /**** PIPELINES ****/
 /*******************/
+
+RenderingDevice::BigPipelineLock::BigPipelineLock(RenderingDevice *p_device, const Shader *p_shader) {
+	if (!p_device->big_pipelines_one_at_a_time || p_shader->largest_stage_size < BIG_SHADER_STAGE_SIZE) {
+		return;
+	}
+	mutex = &p_device->big_pipeline_mutex;
+	mutex->lock();
+	print_verbose(vformat("Pipeline of a big shader, one at a time: %s, %d KB.", p_shader->name, p_shader->largest_stage_size / 1024));
+}
+
+RenderingDevice::BigPipelineLock::~BigPipelineLock() {
+	if (mutex) {
+		mutex->unlock();
+	}
+}
 
 RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_framebuffer_format, VertexFormatID p_vertex_format, RenderPrimitive p_render_primitive, const PipelineRasterizationState &p_rasterization_state, const PipelineMultisampleState &p_multisample_state, const PipelineDepthStencilState &p_depth_stencil_state, const PipelineColorBlendState &p_blend_state, BitField<PipelineDynamicStateFlags> p_dynamic_state_flags, uint32_t p_for_render_pass, const Vector<PipelineSpecializationConstant> &p_specialization_constants) {
 	// Needs a shader.
@@ -6561,6 +6668,7 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 	}
 
 	RenderPipeline pipeline;
+	BigPipelineLock big_pipeline_lock(this, shader);
 	if (_cpu_device_serializes_pipelines()) {
 		cpu_device_pipeline_compile_lock.read_lock();
 	}
@@ -6597,6 +6705,7 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 	pipeline.shader_driver_id = shader->driver_id;
 	pipeline.shader_layout_hash = shader->layout_hash;
 	pipeline.set_formats = shader->set_formats;
+	pipeline.pre_raster_bindings = shader->pre_raster_bindings;
 	pipeline.push_constant_size = shader->push_constant_size;
 	pipeline.stage_bits = shader->stage_bits;
 
@@ -6674,6 +6783,7 @@ RID RenderingDevice::compute_pipeline_create(RID p_shader, const Vector<Pipeline
 	}
 
 	ComputePipeline pipeline;
+	BigPipelineLock big_pipeline_lock(this, shader);
 	if (_cpu_device_serializes_pipelines()) {
 		cpu_device_pipeline_compile_lock.read_lock();
 	}
@@ -6682,7 +6792,7 @@ RID RenderingDevice::compute_pipeline_create(RID p_shader, const Vector<Pipeline
 		cpu_device_pipeline_compile_lock.read_unlock();
 		_cpu_device_trim_heap();
 	}
-	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
+	ERR_FAIL_COND_V_MSG(!pipeline.driver_id, RID(), vformat("The compute pipeline of shader \"%s\" was not created.", shader->name));
 	if (Engine::get_singleton()->is_gpu_markers_enabled()) {
 		// Named after its shader, so a device loss names the compute work it stopped in (the breadcrumbs).
 		driver->set_object_name(RDD::OBJECT_TYPE_PIPELINE, pipeline.driver_id, shader->name);
@@ -7353,6 +7463,9 @@ RenderingDevice::DrawListID RenderingDevice::draw_list_begin(RID p_framebuffer, 
 			resource_usages.push_back(RDG::RESOURCE_USAGE_ATTACHMENT_DEPTH_STENCIL_READ_WRITE);
 			stages.set_flag(RDD::PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT);
 			stages.set_flag(RDD::PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+			if (texture->usage_flags & TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT) {
+				stages.set_flag(RDD::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT); // Where the resolve writes.
+			}
 		}
 
 		operations[i] = operation;
@@ -7360,7 +7473,11 @@ RenderingDevice::DrawListID RenderingDevice::draw_list_begin(RID p_framebuffer, 
 	}
 
 	draw_graph.add_draw_list_begin(framebuffer->framebuffer_cache, Rect2i(viewport_offset, viewport_size), operations, clear_values, stages, p_breadcrumb);
-	draw_graph.add_draw_list_usages(resource_trackers, resource_usages);
+	for (uint32_t i = 0; i < resource_trackers.size(); i++) {
+		// The fragments' work, but for a density map: the tiles are laid out by it.
+		const bool pre_raster = resource_usages[i] != RDG::RESOURCE_USAGE_ATTACHMENT_COLOR_READ_WRITE && resource_usages[i] != RDG::RESOURCE_USAGE_ATTACHMENT_DEPTH_STENCIL_READ_WRITE;
+		draw_graph.add_draw_list_usage(resource_trackers[i], resource_usages[i], pre_raster);
+	}
 
 	// Mark textures as bound.
 	draw_list_bound_textures.clear();
@@ -7472,6 +7589,18 @@ void RenderingDevice::draw_list_bind_render_pipeline(DrawListID p_list, RID p_re
 		}
 
 		draw_list.state.set_count = pcount; // Update set count.
+
+		for (uint32_t i = 0; i < pcount; i++) {
+			DrawList::SetState &set = draw_list.state.sets[i];
+			set.pre_raster_bindings = pipeline->pre_raster_bindings[i];
+			if (set.bound && (set.pre_raster_bindings & ~set.pre_raster_tracked) != 0) {
+				// A set that stays bound, and this shader's vertex work reads more of it than the last one's.
+				const UniformSet *uniform_set = uniform_set_owner.get_or_null(set.uniform_set);
+				if (uniform_set != nullptr) {
+					_draw_list_track_uniform_set(i, uniform_set);
+				}
+			}
+		}
 
 		draw_list.state.pipeline_shader = pipeline->shader;
 		draw_list.state.pipeline_shader_driver_id = pipeline->shader_driver_id;
@@ -7835,7 +7964,7 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 				_uniform_set_update_shared(uniform_set);
 				_uniform_set_update_clears(uniform_set);
 
-				draw_graph.add_draw_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);
+				_draw_list_track_uniform_set(i, uniform_set);
 				draw_list.state.sets[i].bound = true;
 
 				last_set_index = i;
@@ -7897,6 +8026,20 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 	}
 
 	draw_list.state.draw_count++;
+}
+
+void RenderingDevice::draw_list_add_buffer_read(DrawListID p_list, RID p_buffer) {
+	ERR_RENDER_THREAD_GUARD();
+
+	ERR_FAIL_COND(!draw_list.active);
+
+	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
+	ERR_FAIL_NULL_MSG(buffer, "Only storage buffers can be declared.");
+
+	if (buffer->draw_tracker != nullptr) {
+		draw_graph.add_draw_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
+	}
+	_check_transfer_worker_buffer(buffer);
 }
 
 void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
@@ -7987,7 +8130,7 @@ void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_ind
 			_uniform_set_update_shared(uniform_set);
 			_uniform_set_update_clears(uniform_set);
 
-			draw_graph.add_draw_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);
+			_draw_list_track_uniform_set(i, uniform_set);
 
 			draw_list.state.sets[i].bound = true;
 		}
@@ -8031,6 +8174,13 @@ void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_ind
 	}
 }
 
+// Tells the draw graph of a bound set's resources, and which of them the vertex work reads: those alone are waited for before it.
+void RenderingDevice::_draw_list_track_uniform_set(uint32_t p_index, const UniformSet *p_uniform_set) {
+	DrawList::SetState &set = draw_list.state.sets[p_index];
+	set.pre_raster_tracked = set.pre_raster_bindings;
+	draw_graph.add_draw_list_usages(p_uniform_set->draw_trackers, p_uniform_set->draw_trackers_usage, p_uniform_set->draw_trackers_binding, set.pre_raster_bindings);
+}
+
 // The shared part of the mesh task draws: validation and the uniform sets the pipeline expects. False on an error.
 bool RenderingDevice::_draw_list_prepare_mesh_tasks() {
 	ERR_FAIL_COND_V(!draw_list.active, false);
@@ -8067,7 +8217,7 @@ bool RenderingDevice::_draw_list_prepare_mesh_tasks() {
 			ERR_FAIL_NULL_V(uniform_set, false);
 			_uniform_set_update_shared(uniform_set);
 			_uniform_set_update_clears(uniform_set);
-			draw_graph.add_draw_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);
+			_draw_list_track_uniform_set(i, uniform_set);
 			draw_list.state.sets[i].bound = true;
 		}
 	}
@@ -8432,6 +8582,8 @@ void RenderingDevice::raytracing_list_trace_rays(RaytracingListID p_list, uint32
 
 			UniformSet *uniform_set = uniform_set_owner.get_or_null(raytracing_list.state.sets[i].uniform_set);
 			_uniform_set_update_shared(uniform_set);
+			// Before the trace: a texture it is the first to write would otherwise be cleared by the next pass that reads it.
+			_uniform_set_update_clears(uniform_set);
 
 			draw_graph.add_raytracing_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);
 
@@ -9169,12 +9321,12 @@ void RenderingDevice::_submit_transfer_worker(TransferWorker *p_transfer_worker,
 	}
 }
 
-void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worker) {
+void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worker, const char *p_reason) {
 	const bool on_render_thread = Thread::get_caller_id() == render_thread_id;
 	if (on_render_thread) {
 		stall_gpu_wait_since_usec.set(OS::get_singleton()->get_ticks_usec());
 	}
-	SlowGpuWait gpu_wait("transfer worker fence (resource upload)", p_transfer_worker->staging_buffer_size_in_use);
+	SlowGpuWait gpu_wait(p_reason, p_transfer_worker->staging_buffer_size_in_use);
 	driver->fence_wait(p_transfer_worker->command_fence);
 	if (on_render_thread) {
 		stall_gpu_wait_since_usec.set(0);
@@ -9286,6 +9438,59 @@ void RenderingDevice::_wait_for_transfer_workers() {
 			_wait_for_transfer_worker(worker);
 		}
 	}
+}
+
+// Copies buffers into p_dst (memory the processor reads) on the transfer queue and waits for that copy alone. Reading
+// them with the frame's commands would end the frame early and wait for every frame in flight, 40 to 90 ms with a slow
+// card, and whichever node makes the next server call pays for a read a worker thread asked for. Only for buffers that
+// still hold what they were made with, whatever the card is still drawing. Else false, with nothing done.
+// docs/ideas/buffer-reads-aside.md.
+bool RenderingDevice::_read_buffers_aside(const LocalVector<BufferRead> &p_reads, RDD::BufferID p_dst) {
+	perf_feature_add(PERF_BUFFER_READS, 1);
+	// Direct3D 12 without enhanced barriers moves a buffer between states to copy it, which a copy queue can't do.
+	bool aside = is_main_instance && driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS);
+	for (const BufferRead &read : p_reads) {
+		const Buffer *buffer = read.buffer;
+		// Made with contents (the graph can't see what is written through a device address: buffers made empty are for that),
+		// and neither the processor nor a command wrote it since.
+		aside = aside && buffer->contents_worker_index >= 0 && !buffer->usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT) && (buffer->draw_tracker == nullptr || !buffer->draw_tracker->written);
+	}
+	if (!aside) {
+		return false;
+	}
+
+	// Their first contents may still be on the way.
+	for (const BufferRead &read : p_reads) {
+		TransferWorker *worker = transfer_worker_pool[read.buffer->contents_worker_index];
+		MutexLock worker_lock(worker->thread_mutex);
+		{
+			MutexLock lock(worker->operations_mutex);
+			if (worker->operations_processed >= read.buffer->transfer_worker_operation) {
+				continue;
+			}
+		}
+		if (worker->recording) {
+			_end_transfer_worker(worker);
+			_submit_transfer_worker(worker);
+		}
+		if (worker->submitted) {
+			_wait_for_transfer_worker(worker);
+		}
+	}
+
+	uint32_t staging_offset = 0;
+	TransferWorker *worker = _acquire_transfer_worker(16, 16, staging_offset); // For its command buffer: p_dst takes the data.
+	const RDD::MemoryAccessBarrier uploads = { RDD::BARRIER_ACCESS_COPY_WRITE_BIT, RDD::BARRIER_ACCESS_COPY_READ_BIT };
+	driver->command_pipeline_barrier(worker->command_buffer, RDD::PIPELINE_STAGE_COPY_BIT, RDD::PIPELINE_STAGE_COPY_BIT, uploads, {}, {}, {});
+	for (const BufferRead &read : p_reads) {
+		driver->command_copy_buffer(worker->command_buffer, read.buffer->driver_id, p_dst, read.region);
+	}
+	_end_transfer_worker(worker);
+	_submit_transfer_worker(worker);
+	_wait_for_transfer_worker(worker, "transfer worker fence (buffers read aside)");
+	_release_transfer_worker(worker);
+	perf_feature_add(PERF_BUFFER_READS_ASIDE, 1);
+	return true;
 }
 
 void RenderingDevice::_free_transfer_workers() {
@@ -9736,6 +9941,7 @@ void RenderingDevice::texture_replace_rid(RID p_old_texture, RID p_new_texture) 
 		us->attachable_textures = new_us->attachable_textures;
 		us->draw_trackers = new_us->draw_trackers;
 		us->draw_trackers_usage = new_us->draw_trackers_usage;
+		us->draw_trackers_binding = new_us->draw_trackers_binding;
 		us->untracked_usage = new_us->untracked_usage;
 		us->shared_textures_to_update = new_us->shared_textures_to_update;
 		us->pending_clear_textures = new_us->pending_clear_textures;
@@ -10117,7 +10323,9 @@ void RenderingDevice::_free_pending_resources(int p_frame) {
 	while (frames[p_frame].buffers_to_dispose_of.front()) {
 		Buffer &buffer = frames[p_frame].buffers_to_dispose_of.front()->get();
 		driver->buffer_free(buffer.driver_id);
-		buffer_memory.sub(buffer.size);
+		if (!buffer.is_range) {
+			buffer_memory.sub(buffer.size);
+		}
 
 		frames[p_frame].buffers_to_dispose_of.pop_front();
 	}
@@ -10285,7 +10493,7 @@ void RenderingDevice::_log_memory_report() {
 	}
 	for (const RID &rid : index_buffer_owner.get_owned_list()) {
 		const IndexBuffer *buffer = index_buffer_owner.get_or_null(rid);
-		if (buffer == nullptr || !buffer->driver_id) {
+		if (buffer == nullptr || !buffer->driver_id || buffer->is_range) {
 			continue;
 		}
 		Entry entry;
@@ -10487,6 +10695,9 @@ void RenderingDevice::_update_recording_settings() {
 	if (async_fill_settings_follow) {
 		draw_graph.set_async_fill(GLOBAL_GET("rendering/rendering_device/async_compute_fill"));
 	}
+	if (async_builds_settings_follow) {
+		draw_graph.set_async_builds_beside_draws(GLOBAL_GET("rendering/rendering_device/async_compute_builds_beside_draws"));
+	}
 	if (async_quiet_settings_follow) {
 		draw_graph.set_async_quiet(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue"));
 	}
@@ -10495,6 +10706,9 @@ void RenderingDevice::_update_recording_settings() {
 	}
 	if (engine_order_settings_follow) {
 		draw_graph.set_engine_order(GLOBAL_GET("rendering/rendering_device/engine_order"));
+	}
+	if (pass_overlap_settings_follow) {
+		draw_graph.set_pass_overlap(GLOBAL_GET("rendering/rendering_device/pass_overlap"));
 	}
 }
 
@@ -10515,6 +10729,10 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 		FrameCpuStats::add(FrameCpuStats::DRAW_END_FRAME_WAIT, OS::get_singleton()->get_ticks_usec() - wait_begin);
 	} else {
 		_stall_for_frame(frame);
+	}
+
+	if (unlikely(SlowCallTrace::enabled) && is_main_instance) {
+		SlowCallTrace::frame_uploads_done();
 	}
 
 	if (recording_settings_dirty.is_set()) {
@@ -10616,6 +10834,20 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	}
 	frames[frame].timestamp_count = 0;
 	frames[frame].index = Engine::get_singleton()->get_frames_drawn();
+
+	// Downloads that callbacks asked for while others landed. (Not where a full wait begins the frame again: a download may be
+	// halfway through its parts there.)
+	if (p_presented && !downloads_asked_landing.is_empty()) {
+		LocalVector<DownloadAskedLanding> asked = std::move(downloads_asked_landing);
+		downloads_asked_landing.clear();
+		for (const DownloadAskedLanding &download : asked) {
+			if (download.texture) {
+				texture_get_data_async(download.rid, download.offset_or_layer, download.callback);
+			} else {
+				buffer_get_data_async(download.rid, download.callback, download.offset_or_layer, download.size);
+			}
+		}
+	}
 }
 
 void RenderingDevice::_end_frame(bool p_frame_goes_on) {
@@ -10828,9 +11060,73 @@ void RenderingDevice::_execute_frame(bool p_present) {
 	}
 }
 
-void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
-	thread_local PackedByteArray packed_byte_array;
+// Of the arrays downloads leave to later ones (DownloadArrays): from how many bytes on they are kept (the allocator hands
+// out smaller ones at no cost worth saving), how many (those a reader still holds are among them, and a valley's waters hold
+// some fifty), for how many frames without a download that uses them, and how many bytes of them may lie idle: downloads
+// whose size changes every frame each leave one that no other can use.
+static constexpr uint32_t DOWNLOAD_ARRAY_SIZE_MIN = 16384;
+static constexpr uint32_t DOWNLOAD_ARRAYS_MAX = 128;
+static constexpr uint64_t DOWNLOAD_ARRAY_FRAMES_MAX = 120;
+static constexpr uint64_t DOWNLOAD_ARRAYS_IDLE_BYTES_MAX = 64 * 1024 * 1024;
 
+Vector<uint8_t> RenderingDevice::DownloadArrays::take(uint32_t p_size) {
+	Vector<uint8_t> data;
+	if (p_size >= DOWNLOAD_ARRAY_SIZE_MIN) {
+		perf_feature_add(PERF_DOWNLOADS_LARGE, 1);
+		for (uint32_t i = 0; i < kept.size(); i++) {
+			if (kept[i].data.size() == int64_t(p_size) && !kept[i].data.is_shared()) {
+				data = std::move(kept[i].data);
+				kept.remove_at_unordered(i);
+				perf_feature_add(PERF_DOWNLOADS_REUSED, 1);
+				return data;
+			}
+		}
+	}
+	data.resize_uninitialized(p_size);
+	return data;
+}
+
+void RenderingDevice::DownloadArrays::give(const Vector<uint8_t> &p_data, uint64_t p_frame) {
+	if (p_data.size() < int64_t(DOWNLOAD_ARRAY_SIZE_MIN)) {
+		return;
+	}
+	if (kept.size() >= DOWNLOAD_ARRAYS_MAX) {
+		uint32_t oldest = 0;
+		for (uint32_t i = 1; i < kept.size(); i++) {
+			if (kept[i].frame < kept[oldest].frame) {
+				oldest = i;
+			}
+		}
+		kept.remove_at_unordered(oldest);
+	}
+	kept.push_back({ p_data, p_frame });
+}
+
+void RenderingDevice::DownloadArrays::trim(uint64_t p_frame) {
+	uint64_t idle_bytes = 0; // Of those nobody else holds: letting go of the others frees nothing.
+	for (uint32_t i = kept.size(); i > 0; i--) {
+		if (p_frame - kept[i - 1].frame > DOWNLOAD_ARRAY_FRAMES_MAX) {
+			kept.remove_at_unordered(i - 1);
+		} else if (!kept[i - 1].data.is_shared()) {
+			idle_bytes += kept[i - 1].data.size();
+		}
+	}
+	while (idle_bytes > DOWNLOAD_ARRAYS_IDLE_BYTES_MAX) {
+		int64_t oldest = -1;
+		for (uint32_t i = 0; i < kept.size(); i++) {
+			if (!kept[i].data.is_shared() && (oldest < 0 || kept[i].frame < kept[oldest].frame)) {
+				oldest = i;
+			}
+		}
+		if (oldest < 0) {
+			break;
+		}
+		idle_bytes -= MIN(idle_bytes, uint64_t(kept[oldest].data.size())); // A reader may have let go of one since the sum.
+		kept.remove_at_unordered(oldest);
+	}
+}
+
+void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 	if (frames[p_frame].fence_signaled) {
 		GodotProfileZoneGroupedFirst(_profile_zone, "driver->fence_wait");
 		const uint64_t wait_start = OS::get_singleton()->get_ticks_usec();
@@ -10839,15 +11135,22 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 		stall_gpu_wait_since_usec.set(0);
 		OS::get_singleton()->add_frame_wait(OS::get_singleton()->get_ticks_usec() - wait_start);
 		frames[p_frame].fence_signaled = false;
+		download_arrays.trim(frames_drawn);
 
 		// Flush any pending requests for asynchronous buffer downloads.
 		if (!frames[p_frame].download_buffer_get_data_requests.is_empty()) {
 			GodotProfileZoneGrouped(_profile_zone, "flush asynchronous buffer downloads");
 			for (uint32_t i = 0; i < frames[p_frame].download_buffer_get_data_requests.size(); i++) {
 				const BufferGetDataRequest &request = frames[p_frame].download_buffer_get_data_requests[i];
-				packed_byte_array.resize(request.size);
+				PackedByteArray packed_byte_array;
+				if (request.landed_size > 0) {
+					packed_byte_array = request.landed;
+					packed_byte_array.resize(request.size);
+				} else {
+					packed_byte_array = download_arrays.take(request.size);
+				}
 
-				uint32_t array_offset = 0;
+				uint32_t array_offset = request.landed_size;
 				for (uint32_t j = 0; j < request.frame_local_count; j++) {
 					uint32_t local_index = request.frame_local_index + j;
 					const RDD::BufferCopyRegion &region = frames[p_frame].download_buffer_copy_regions[local_index];
@@ -10857,7 +11160,15 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 					array_offset += region.size;
 				}
 
-				request.callback.call(packed_byte_array);
+				if (request.callback.is_null()) {
+					download_landed = packed_byte_array; // A part: its request goes on with it.
+				} else {
+					const bool landing_already = downloads_landing; // A callback may itself wait for frames.
+					downloads_landing = true;
+					request.callback.call(packed_byte_array);
+					downloads_landing = landing_already;
+					download_arrays.give(packed_byte_array, frames_drawn);
+				}
 			}
 
 			frames[p_frame].download_buffer_staging_buffers.clear();
@@ -10871,7 +11182,13 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 			for (uint32_t i = 0; i < frames[p_frame].download_texture_get_data_requests.size(); i++) {
 				const TextureGetDataRequest &request = frames[p_frame].download_texture_get_data_requests[i];
 				uint32_t texture_size = get_image_format_required_size(request.format, request.width, request.height, request.depth, request.mipmaps);
-				packed_byte_array.resize(texture_size);
+				PackedByteArray packed_byte_array;
+				if (!request.landed.is_empty()) {
+					packed_byte_array = request.landed;
+					packed_byte_array.resize(texture_size);
+				} else {
+					packed_byte_array = download_arrays.take(texture_size);
+				}
 
 				// Find the block size of the texture's format.
 				uint32_t block_w = 0;
@@ -10908,7 +11225,15 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 					driver->buffer_unmap(frames[p_frame].download_texture_staging_buffers[local_index]);
 				}
 
-				request.callback.call(packed_byte_array);
+				if (request.callback.is_null()) {
+					download_landed = packed_byte_array; // A part: its request goes on with it.
+				} else {
+					const bool landing_already = downloads_landing; // A callback may itself wait for frames.
+					downloads_landing = true;
+					request.callback.call(packed_byte_array);
+					downloads_landing = landing_already;
+					download_arrays.give(packed_byte_array, frames_drawn);
+				}
 			}
 
 			GodotProfileZoneGrouped(_profile_zone, "clear buffers");
@@ -10997,6 +11322,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	}
 
 	device = context->device_get(device_index);
+	big_pipelines_one_at_a_time = OS::get_singleton()->has_feature("mobile") || OS::get_singleton()->has_environment("BERLENGA_BIG_PIPELINES_ONE_AT_A_TIME");
 	driver->set_is_main_device(singleton == this);
 	err = driver->initialize(device_index, frame_count);
 	ERR_FAIL_COND_V_MSG(err != OK, FAILED, "Failed to initialize driver for device.");
@@ -11074,17 +11400,14 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 				if (async_compute_queue) {
 					async_compute_queue_family = family;
 					if (family != main_queue_family) {
-						// Buffers are shared by both families without ownership transfers (none to lose: buffers
-						// have no compression). Images stay exclusive: async passes may not use them yet.
-						const RDD::CommandQueueFamilyID families[2] = { main_queue_family, family };
-						driver->buffer_set_sharing_queue_families(VectorView<RDD::CommandQueueFamilyID>(families, 2));
-						// Images too where sharing is free: NVIDIA ignores VkSharingMode ("Vulkan dos and don'ts"), so
+						// Buffers are shared below. Images too where sharing is free: NVIDIA ignores VkSharingMode ("Vulkan dos and don'ts"), so
 						// CONCURRENT costs nothing there. Elsewhere CONCURRENT may turn off compression, so images stay
 						// exclusive and passes that use images stay on the main queue (async-sky.md).
 						// RD_ASYNC_COMPUTE_IMAGES=1 shares them on any vendor, for testing.
 						const String images_env = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE_IMAGES");
 						const bool share_images = images_env.is_empty() ? device.vendor == RenderingContextDriver::Vendor::VENDOR_NVIDIA : images_env.to_int() != 0;
 						if (share_images) {
+							const RDD::CommandQueueFamilyID families[2] = { main_queue_family, family };
 							driver->texture_set_sharing_queue_families(VectorView<RDD::CommandQueueFamilyID>(families, 2));
 							async_compute_images_shared = true;
 						}
@@ -11093,6 +11416,13 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 					}
 				}
 			}
+		}
+		// Buffers are shared by every family that touches them, without ownership transfers (none to lose: buffers have no
+		// compression). The transfer family writes their first contents and reads them back (_read_buffers_aside()): were it
+		// left out, what it reads would be undefined on a card where it is a family of its own.
+		{
+			const RDD::CommandQueueFamilyID families[3] = { main_queue_family, transfer_queue_family, async_compute_queue ? async_compute_queue_family : main_queue_family };
+			driver->buffer_set_sharing_queue_families(VectorView<RDD::CommandQueueFamilyID>(families, 3));
 		}
 		if (async_compute_queue) {
 			// One queue per long-lived lane: the AS batch takes the first, the sky its own where there is one, the fog and the screen-space
@@ -11300,6 +11630,11 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		const String quiet_env = OS::get_singleton()->get_environment("RD_ASYNC_QUIET");
 		draw_graph.set_async_quiet(quiet_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue")) : quiet_env.to_int() != 0);
 		async_quiet_settings_follow = quiet_env.is_empty();
+		// Structure builds with no draw beside them on the main queue (frame-graph.md): RD_ASYNC_BUILDS_BESIDE_DRAWS=0/1
+		// overrides the setting.
+		const String builds_env = OS::get_singleton()->get_environment("RD_ASYNC_BUILDS_BESIDE_DRAWS");
+		draw_graph.set_async_builds_beside_draws(builds_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_builds_beside_draws")) : builds_env.to_int() != 0);
+		async_builds_settings_follow = builds_env.is_empty();
 		// Async groups beside the previous frame's tail (async-frame-overlap.md): RD_FRAME_OVERLAP=0/1 overrides the setting.
 		// GPU markers on: name what is recorded outside every label (unlabelled compute and copies).
 		draw_graph.set_list_names(context->is_debug_utils_enabled());
@@ -11310,17 +11645,22 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		const String engine_order_env = OS::get_singleton()->get_environment("RD_ENGINE_ORDER");
 		draw_graph.set_engine_order(engine_order_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/engine_order")) : engine_order_env.to_int() != 0);
 		engine_order_settings_follow = engine_order_env.is_empty();
+		// A pass's vertex work beside the last pass's fragments (pass-overlap.md): RD_PASS_OVERLAP=0/1 overrides the setting.
+		const String pass_overlap_env = OS::get_singleton()->get_environment("RD_PASS_OVERLAP");
+		draw_graph.set_pass_overlap(pass_overlap_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/pass_overlap")) : pass_overlap_env.to_int() != 0);
+		pass_overlap_settings_follow = pass_overlap_env.is_empty();
 		// Without an environment override both follow their settings at run time too, so an A/B can switch them
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();
 		async_settings_follow = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE").is_empty();
-		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow || async_quiet_settings_follow || frame_overlap_settings_follow) && ProjectSettings::get_singleton()) {
+		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow || async_quiet_settings_follow || async_builds_settings_follow || frame_overlap_settings_follow || pass_overlap_settings_follow) && ProjectSettings::get_singleton()) {
 			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingDevice::_on_project_settings_changed));
 		}
 		draw_graph.set_profile_async(OS::get_singleton()->get_environment("RD_PROFILE_ASYNC").to_int() != 0);
 		draw_graph.set_pass_census(uint32_t(MAX(0, OS::get_singleton()->get_environment("RD_PASS_CENSUS").to_int())));
 		const String graph_stats_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS");
-		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2, graph_stats_env.to_int() >= 3);
+		const String graph_stats_every_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS_EVERY");
+		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2, graph_stats_env.to_int() >= 3, graph_stats_every_env.is_empty() ? 120 : uint32_t(MAX(1, graph_stats_every_env.to_int())));
 		const String memory_report_env = OS::get_singleton()->get_environment("RD_MEMORY_REPORT");
 		if (!memory_report_env.is_empty()) {
 			memory_report_interval = MAX(memory_report_env.to_int(), 0);
@@ -11489,7 +11829,9 @@ void RenderingDevice::_free_rids(T &p_owner, const char *p_type) {
 				print_line(String(" - ") + resource_names[rid]);
 			}
 #endif
-			free_rid(rid);
+			if (p_owner.owns(rid)) { // Not gone with one before it, as a part of an index buffer goes with the whole.
+				free_rid(rid);
+			}
 		}
 	}
 }
@@ -12757,6 +13099,8 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV);
 	BIND_ENUM_CONSTANT(SUPPORTS_VERTEX_PIPELINE_STORES);
 	BIND_ENUM_CONSTANT(SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT);
+	BIND_ENUM_CONSTANT(SUPPORTS_FRAGMENT_PIPELINE_STORES);
+	BIND_ENUM_CONSTANT(SUPPORTS_PARTIAL_DEPTH_COPIES);
 
 	BIND_ENUM_CONSTANT(LIMIT_MAX_BOUND_UNIFORM_SETS);
 	BIND_ENUM_CONSTANT(LIMIT_MAX_FRAMEBUFFER_COLOR_ATTACHMENTS);

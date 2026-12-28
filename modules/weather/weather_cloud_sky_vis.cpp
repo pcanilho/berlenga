@@ -97,7 +97,7 @@ void WeatherMap3D::_free_cloud_sky_vis() {
 	}
 }
 
-void WeatherMap3D::_update_cloud_sky_vis(double p_dt) {
+void WeatherMap3D::_update_cloud_sky_vis() {
 	if (!cloud_sky_vis || active != this || !is_inside_tree()) {
 		return;
 	}
@@ -108,7 +108,6 @@ void WeatherMap3D::_update_cloud_sky_vis(double p_dt) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID sky_rid = sky->get_rid();
 	const int n = kSkyVisResolution;
-	sky_vis_timer += p_dt;
 	// A bake is drawn with the frame after it was set up; a frame later it is in the texture whatever the order.
 	if (sky_vis_baking >= 0 && Engine::get_singleton()->get_frames_drawn() >= sky_vis_frame + 2) {
 		sky_vis_ready = sky_vis_baking;

@@ -35,6 +35,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/main/scene_tree.h"
+#include "scene/resources/shader_replacement.h"
 #include "scene/resources/texture.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/shader_language.h"
@@ -56,8 +57,7 @@ Shader::Mode Shader::get_mode() const {
 void Shader::_check_shader_rid() const {
 	MutexLock lock(shader_rid_mutex);
 	if (shader_rid.is_null() && !preprocessed_code.is_empty()) {
-		shader_rid = RenderingServer::get_singleton()->shader_create_from_code(preprocessed_code, get_path());
-		RenderingServer::get_singleton()->shader_set_code_rt(shader_rid, preprocessed_code_rt);
+		shader_rid = RenderingServer::get_singleton()->shader_create_from_code(preprocessed_code, get_path(), preprocessed_code_rt);
 		preprocessed_code = String();
 		preprocessed_code_rt = String();
 	}
@@ -86,7 +86,50 @@ void Shader::set_include_path(const String &p_path) {
 	include_path = p_path;
 }
 
+void Shader::set_code_when_ready(const String &p_code) {
+	if (code_replacement.is_valid() && code_replacement->is_pending() && code_wanted == p_code) {
+		return;
+	}
+	if (shader_rid.is_null() || !ShaderReplacement::is_wanted()) {
+		set_code(p_code); // Nothing drawn with it to wait for.
+		return;
+	}
+	if (code_replacement.is_valid()) {
+		code_replacement->cancel();
+	}
+	Ref<Shader> next;
+	next.instantiate();
+	next->set_include_path(get_path().is_empty() ? include_path : get_path());
+	code_wanted = p_code;
+	code_replacement.instantiate();
+	code_replacement->add(next, shader_rid, p_code);
+	code_replacement->start(callable_mp(this, &Shader::_code_replacement_ready));
+}
+
+void Shader::_code_replacement_ready() {
+	const Ref<Shader> next = code_replacement->get_shader(0);
+	code_replacement.unref();
+	code_wanted = String();
+
+	for (const Ref<ShaderInclude> &E : include_dependencies) {
+		E->disconnect_changed(callable_mp(this, &Shader::_dependency_changed));
+	}
+	code = next->code;
+	mode = next->mode;
+	include_dependencies = next->include_dependencies;
+	for (const Ref<ShaderInclude> &E : include_dependencies) {
+		E->connect_changed(callable_mp(this, &Shader::_dependency_changed));
+	}
+	RenderingServer::get_singleton()->shader_take_code(shader_rid, next->get_rid());
+	emit_changed();
+}
+
 void Shader::set_code(const String &p_code) {
+	if (code_replacement.is_valid()) {
+		code_replacement->cancel();
+		code_replacement.unref();
+		code_wanted = String();
+	}
 	for (const Ref<ShaderInclude> &E : include_dependencies) {
 		E->disconnect_changed(callable_mp(this, &Shader::_dependency_changed));
 	}
@@ -288,6 +331,7 @@ void Shader::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_mode"), &Shader::get_mode);
 
 	ClassDB::bind_method(D_METHOD("set_code", "code"), &Shader::set_code);
+	ClassDB::bind_method(D_METHOD("set_code_when_ready", "code"), &Shader::set_code_when_ready);
 	ClassDB::bind_method(D_METHOD("get_code"), &Shader::get_code);
 
 	ClassDB::bind_method(D_METHOD("set_default_texture_parameter", "name", "texture", "index"), &Shader::set_default_texture_parameter, DEFVAL(0));

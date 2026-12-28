@@ -253,6 +253,8 @@ void WeatherMap3D::_apply_sky_aerosol(float p_extinction, float p_from) {
 }
 
 void WeatherMap3D::_apply_haze() {
+	const float dt = haze_due;
+	haze_due = 0.0f; // taken before _update_aerosol(), which can come back here
 	if (!drive_environment_fog || Engine::get_singleton()->is_editor_hint() || active != this) {
 		return;
 	}
@@ -478,7 +480,7 @@ void WeatherMap3D::_apply_haze() {
 			h.follow_material.unref();
 		}
 		if (follow) {
-			_apply_follow_layer(h, float(get_physics_process_delta_time()));
+			_apply_follow_layer(h, dt);
 			continue;
 		}
 		if (!h.volume) {
@@ -510,8 +512,8 @@ void WeatherMap3D::_apply_haze() {
 	}
 	_apply_traced_haze(traced_medium, traced_medium.x > 0.0f ? froxel_reach : 0.0f);
 	_apply_valley_fog(valley_active);
-	_apply_ground_mist(mist_active, at, env->get_volumetric_fog_length(), float(get_physics_process_delta_time()));
-	_apply_curtains(curtain_sigma, curtain_albedo, curtain_fall, get_rainfall_at(at) + get_snowfall_at(at), at, env->get_volumetric_fog_length(), float(get_physics_process_delta_time()));
+	_apply_ground_mist(mist_active, at, env->get_volumetric_fog_length(), dt);
+	_apply_curtains(curtain_sigma, curtain_albedo, curtain_fall, get_rainfall_at(at) + get_snowfall_at(at), at, env->get_volumetric_fog_length(), dt);
 }
 
 // Rain and snow fall in curtains (docs/ideas/engine-gaps-from-game.md, C): under a storm the heavier rain falls in

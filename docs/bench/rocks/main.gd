@@ -2230,10 +2230,10 @@ func _caves(cam: Camera3D) -> void:
 						var cp := cam.global_position
 						for ob in rocks.get_obstacles(Rect2(cp.x - 8.0, cp.z - 8.0, 16.0, 16.0), 0.1):
 							print("    field stone at (%.2f, %.2f, %.2f) r %.2f, camera y %.2f" % [ob.x, ob.y, ob.z, ob.w, cp.y])
-						for mmi in rocks.find_children("*", "MultiMeshInstance3D", true, false):
-							var ab: AABB = (mmi as MultiMeshInstance3D).global_transform * (mmi as MultiMeshInstance3D).get_aabb()
+						for g in rocks.get_drawn_groups():
+							var ab: AABB = (g["multimesh"] as MultiMesh).get_aabb()
 							if ab.grow(1.0).has_point(cp) or ab.intersects(AABB(cp - Vector3(6, 3, 6), Vector3(12, 6, 12))):
-								print("    field group %s aabb %s" % [mmi.name, ab])
+								print("    field group %s aabb %s" % [g["library"], ab])
 					_screen_reflections(net))
 			elif args.get("cave-view", "outside") == "top":
 				cam.position = pos + o * 10.0 + Vector3(0, float(args.get("dist", "70")), 0)
@@ -2881,7 +2881,7 @@ func _densest(layer: int) -> Vector3:
 			best = k
 	print("%s: %d stones in the middle 1.6 km, densest 40 m square %d (%d ms)" % [LAYERS[layer], stones.size(), best_n, Time.get_ticks_msec() - t0])
 	if layer == RockField3D.LAYER_CLIFF:
-		# The cliff kit's squares: built or loaded from the world cache, and a hash of every box (cold and warm agree).
+		# The cliff kit's squares: built or loaded from the world cache, and a hash of every box held (cold and warm agree while all fit).
 		print("cliff kit: ", rocks.get_kit_stats())
 	if best_n <= 0:
 		return Vector3.ZERO
@@ -3028,6 +3028,43 @@ func _test_parts() -> void:
 		check(good >= 6 and bonds.size() >= good - 1 and absf(sum / whole - 1.0) < 0.12, "%s fracture: %d pieces, %d bonds, pieces fill %.2f of the stone (field volume %.3f, mesh %.3f), %d triangles, %d ms" % [TYPES[ti], good, bonds.size(), sum / whole, vol, whole, tris, Time.get_ticks_msec() - tf])
 
 
+# Until the network's chunks round its target are there: by time, as frames without drawing pass faster than they land.
+func _streamed(net: CaveNetwork3D) -> void:
+	var t0 := Time.get_ticks_msec()
+	for i in 3:
+		await get_tree().process_frame
+	while net.is_streaming() and Time.get_ticks_msec() - t0 < 120000:
+		await get_tree().process_frame
+
+
+# The ground has a height, and every fallen block stands on one, up to the edge of the world (the checks after it keep
+# 24 m away). A waterfall's pool centred past the edge left a hole without a height inside it.
+func _world_edge_check() -> void:
+	const STRIP := 8.0
+	const STEP := 0.5
+	var half: float = WORLD * 0.5
+	var along := int(WORLD / STEP)
+	var holes := 0
+	var hole := Vector2()
+	for i in along + 1:
+		var a := -half + i * STEP
+		for k in int(STRIP / STEP) + 1:
+			var b := half - k * STEP
+			for q in [Vector2(a, b), Vector2(a, -b), Vector2(b, a), Vector2(-b, a)]:
+				if not is_finite(gen.get_height(Vector3(q.x, 0, q.y))):
+					holes += 1
+					hole = q
+	check(holes == 0, "the ground has a height up to the world's edge (%d samples without one%s)" % [holes, ", one at %s" % hole if holes > 0 else ""])
+	var stones := 0
+	var lost := 0
+	for side: Rect2 in [Rect2(-half, -half, WORLD, 64), Rect2(-half, half - 64, WORLD, 64), Rect2(-half, -half, 64, WORLD), Rect2(half - 64, -half, 64, WORLD)]:
+		for s in rocks.get_stones(RockField3D.LAYER_ROCKFALL, side):
+			stones += 1
+			if not (s["position"] as Vector3).is_finite():
+				lost += 1
+	check(stones > 0 and lost == 0, "every fallen block by the world's edge stands at a height (%d of %d do not)" % [lost, stones])
+
+
 func _test() -> void:
 	if not args.has("test-world"): # --test-world: only part 3 (the field on a generated world)
 		_test_parts()
@@ -3041,6 +3078,7 @@ func _test() -> void:
 	if args.has("test-streaming"): # --test --test-world --test-streaming: only the streaming sources check
 		await _test_streaming()
 		return
+	_world_edge_check()
 	var wr := Rect2(-1000, -1000, 2000, 2000)
 	var scree_at := _densest(RockField3D.LAYER_SCREE)
 	for l in LAYERS.size():
@@ -3251,19 +3289,13 @@ func _test() -> void:
 		net.stream_radius = 32.0
 		net.follow_target = net.get_path_to(walker)
 		var t_stream := Time.get_ticks_msec()
-		for i in 3000:
-			await get_tree().process_frame
-			if i > 2 and not net.is_streaming():
-				break
+		await _streamed(net)
 		var near_chunks := net.get_mesh_chunk_count()
 		var stream_ms := Time.get_ticks_msec() - t_stream
 		# (Why, when it finds nothing: where the target stands against the rock, and whether the network has caves.)
 		print("  cave streaming target %s: %.2f m from the rock (negative in air), %d caves, follow %s, streaming %s" % [walker.global_position, net.get_rock_distance(walker.global_position), net.get_cave_count(), net.get_node_or_null(net.follow_target) != null, net.is_streaming()])
 		walker.global_position += Vector3(400, 0, 0)
-		for i in 3000:
-			await get_tree().process_frame
-			if i > 2 and not net.is_streaming():
-				break
+		await _streamed(net)
 		var far_chunks := net.get_mesh_chunk_count()
 		check(near_chunks > far_chunks and far_chunks > 0, "cave streaming: %d chunks round a target 30 m in (%d ms with frames running), %d left (the entrance patch) with it 400 m away" % [near_chunks, stream_ms, far_chunks])
 		net.follow_target = NodePath()
@@ -3389,6 +3421,7 @@ func _test() -> void:
 	var t2 := Time.get_ticks_msec()
 	var obs2: PackedVector4Array = rocks.get_obstacles(Rect2(scree_at.x - 128, scree_at.z - 128, 256, 256), 0.25)
 	check(obs2 == obs and Time.get_ticks_msec() - t2 < 100, "obstacles again from the cache: same %d stones in %d ms" % [obs2.size(), Time.get_ticks_msec() - t2])
+	check(rocks.get_obstacle_memory() > 0 and rocks.get_obstacle_memory() <= 16 * 1024 * 1024, "obstacles kept: %.1f MB of 16" % (rocks.get_obstacle_memory() / 1048576.0))
 	var t3 := Time.get_ticks_msec()
 	var wind: Array = rocks.get_wind_obstacles(Rect2(scree_at.x - 128, scree_at.z - 128, 256, 256))
 	var tall := 0
@@ -3416,13 +3449,13 @@ func _test() -> void:
 		if n is MultiMeshInstance3D and n.has_meta("rock_close_up"):
 			var cm: Mesh = (n as MultiMeshInstance3D).multimesh.mesh
 			close_meshes[cm.get_rid()] = cm
-		elif n is MultiMeshInstance3D:
-			var mm: MultiMesh = (n as MultiMeshInstance3D).multimesh
-			instances += mm.instance_count
-			meshes[mm.mesh.get_rid()] = mm.mesh
 		elif n is StaticBody3D:
 			bodies += 1
-			shapes += n.get_child_count()
+			shapes += (n as StaticBody3D).get_shape_owners().size()
+	for g in rocks.get_drawn_groups():
+		var mm: MultiMesh = g["multimesh"]
+		instances += mm.instance_count
+		meshes[mm.mesh.get_rid()] = mm.mesh
 	var mesh_bytes := _mesh_bytes(meshes)
 	var close_bytes := _mesh_bytes(close_meshes)
 	var inst_bytes := instances * (48 + 16)
@@ -4182,7 +4215,7 @@ func _repetition_audit(p_rect: Rect2) -> void:
 		print("repetition: layer %d, %d stones, %d with a neighbour; same shape %.1f %%, twins %.1f %%" % [lay, sts.size(), with_nb, 100.0 * same / maxf(with_nb, 1), 100.0 * twins / maxf(with_nb, 1)])
 
 
-# --prim-report: the rock MultiMeshInstance3D nodes ranked by the triangles they draw, with the LOD each one gets by
+# --prim-report: the rock groups ranked by the triangles they draw, with the LOD each one gets by
 # the renderer's rule (nearest point of the instance's AABB to the camera, model scale * lod_bias, 1 px threshold).
 func _prim_report(rocks: Node) -> void:
 	var cam := get_viewport().get_camera_3d()
@@ -4193,23 +4226,28 @@ func _prim_report(rocks: Node) -> void:
 	var lodmul: float = 2.0 / cam.get_camera_projection().x.x
 	var rows := []
 	var lod_cache := {}
+	# [MultiMesh, its transform, LOD scale, name]: the stones' groups, then what is drawn by nodes.
+	var drawn := []
+	if rocks.is_visible_in_tree():
+		for g: Dictionary in rocks.get_drawn_groups():
+			drawn.append([g["multimesh"], Transform3D(), g["lod_record_scale"], g["library"]])
 	var stack: Array = [rocks]
 	while stack.size() > 0:
 		var n: Node = stack.pop_back()
 		stack.append_array(n.get_children(true))
-		if not (n is MultiMeshInstance3D) or not (n as MultiMeshInstance3D).is_visible_in_tree():
-			continue
 		var mi := n as MultiMeshInstance3D
-		var mm := mi.multimesh
+		if mi and mi.is_visible_in_tree():
+			drawn.append([mi.multimesh, mi.global_transform, mi.global_transform.basis.get_scale().abs().x * mi.lod_bias * mi.lod_record_scale, mi.name])
+	for item: Array in drawn:
+		var mm: MultiMesh = item[0]
 		if mm == null or mm.mesh == null:
 			continue
 		var cnt := mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count
-		var ab := mi.get_aabb()
-		ab = mi.global_transform * ab
+		var ab: AABB = item[1] * mm.get_aabb()
 		var d := Vector3.ZERO.max(ab.position - cp).max(cp - ab.end).length()
 		var tris := 0
 		var lods := ""
-		var scale: float = mi.global_transform.basis.get_scale().abs().x * mi.lod_bias * mi.lod_record_scale
+		var scale: float = item[2]
 		for si in mm.mesh.get_surface_count():
 			var key := str(mm.mesh.get_rid()) + ":" + str(si)
 			if not lod_cache.has(key):
@@ -4229,13 +4267,13 @@ func _prim_report(rocks: Node) -> void:
 				li = k + 1
 			tris += t
 			lods += "%d/%d " % [li, (c[1] as Array).size()]
-		rows.append([tris * cnt, cnt, tris, d, lods, str(mi.name), ab.size])
+		rows.append([tris * cnt, cnt, tris, d, lods, str(item[3]), ab.size])
 	rows.sort_custom(func(a, b): return a[0] > b[0])
 	var tot := 0
 	for r in rows:
 		tot += r[0]
-	print("prim report: %d rock instances nodes, %d triangles at their LODs (all, not culled)" % [rows.size(), tot])
-	# By the node's footprint (the cell layers: 2, 4 and 8 m ground detail, 32 m scree, 128 m coarse).
+	print("prim report: %d rock groups, %d triangles at their LODs (all, not culled)" % [rows.size(), tot])
+	# By the group's footprint (the cell layers: 2, 4 and 8 m ground detail, 32 m scree, 128 m coarse).
 	var by := {}
 	for r in rows:
 		var w: float = max(r[6].x, r[6].z)
@@ -4246,7 +4284,7 @@ func _prim_report(rocks: Node) -> void:
 		by[c][1] += 1
 		by[c][2] += r[1]
 	for c in by:
-		print("  footprint %s: %d triangles, %d nodes, %d stones" % [c, by[c][0], by[c][1], by[c][2]])
+		print("  footprint %s: %d triangles, %d groups, %d stones" % [c, by[c][0], by[c][1], by[c][2]])
 	for i in min(20, rows.size()):
 		var r: Array = rows[i]
 		print("  %12d = %6d x %7d tris, dist %.1f m, lod %s, %s, aabb %s" % r)

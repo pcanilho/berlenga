@@ -1,0 +1,14 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://materials/stone.gdshader" id="1_y60cj"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1_y60cj")
+shader_parameter/stone = Color(0.7, 0.62, 0.5, 1)
+shader_parameter/joint = null
+shader_parameter/weed = null
+shader_parameter/block = Vector2(0.9, 0.45)
+shader_parameter/gap = null
+shader_parameter/tide = null
+shader_parameter/object_space = true

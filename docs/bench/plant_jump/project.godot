@@ -1,0 +1,11 @@
+config_version=5
+
+[application]
+
+config/name="Plant jump"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+renderer/rendering_method="mobile"
+textures/vram_compression/import_etc2_astc=false

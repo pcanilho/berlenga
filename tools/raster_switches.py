@@ -4,7 +4,8 @@
 A speed-up must not change the picture. Each switch is flipped from its default in an override.cfg, in a launch of its
 own; the stills are compared with the plain run's, and the plain run with a second one for the noise between launches.
 
-    tools/raster_switches.py --godot BIN [--out DIR] [--jobs N] [--only NAME,NAME] [--min DB] [-- bench options]
+    tools/raster_switches.py --godot BIN [--out DIR] [--jobs N] [--only NAME,NAME] [--min DB]
+        [--most-depth-time N] [-- bench options]
 """
 
 import argparse
@@ -28,10 +29,14 @@ GPU = "gpu_driven/"
 # Name: the settings to flip, as (setting under rendering/, value).
 SWITCHES = {
     "visibility_resolve": [("forward_clustered/visibility_resolve", "true")],
+    "visibility_resolve_multimesh": [("forward_clustered/visibility_resolve", "true"), ("forward_clustered/visibility_resolve_multimesh", "true")],
+    "prepass_compute_raster": [("forward_clustered/visibility_resolve", "true"), ("forward_clustered/visibility_resolve_multimesh", "true"), (GPU + "prepass_compute_raster", "true")],
     "software_raster": [(GPU + "software_raster", "true")],
     "resolve_and_software": [("forward_clustered/visibility_resolve", "true"), (GPU + "software_raster", "true")],
     "clusters": [(GPU + "cluster_culling", "false")],
+    "cluster_batch": [(GPU + "cluster_culling_batched", "false")],
     "multimesh_culling": [(GPU + "multimesh_culling", "false")],
+    "joined_draws": [(GPU + "multimesh_joined_draws", "false")],
     "occlusion": [(GPU + "occlusion_culling", "false")],
     "color_occlusion": [(GPU + "color_pass_occlusion", "false")],
     "prepass_occlusion": [(GPU + "prepass_occlusion", "false")],
@@ -50,6 +55,8 @@ SWITCHES = {
     "lamp_rate": [(LAMP + "moving_caster_update", "0")],
     "rigid_reuse": [(LAMP + "rigid_motion_reuse", "false")],
 }
+# What a switch needs in its launch's environment: a CPU device rasterizes in compute only when told to.
+ENVIRONMENT = {"prepass_compute_raster": {"BERLENGA_COMPUTE_RASTER": "2"}}
 NOISE = re.compile(r"ALSA|audio|leaked|still in use at exit", re.IGNORECASE)
 
 
@@ -60,11 +67,12 @@ def launch(name, settings, args):
     with open(os.path.join(project, "override.cfg"), "w", encoding="utf-8") as f:
         f.write("[rendering]\n" + "".join(f"{key}={value}\n" for key, value in settings))
     command = [args.godot, "--audio-driver", "Dummy", "--path", project, "--rendering-driver", "vulkan"]
-    command += ["--rendering-method", "forward_plus", "--resolution", args.resolution, "--fixed-fps", "30", "--"]
+    command += ["--rendering-method", "forward_plus", "--resolution", args.resolution, "--fixed-fps", "30"]
+    command += ["--gpu-profile", "--"] if args.most_depth_time else ["--"]
     command += [*args.bench, "--out=" + os.path.join(args.out, name)]
     if not os.environ.get("DISPLAY"):
         command = ["xvfb-run", "-a", *command]
-    env = dict(os.environ, XDG_DATA_HOME=os.path.join(args.out, "data", name))
+    env = dict(os.environ, XDG_DATA_HOME=os.path.join(args.out, "data", name), **ENVIRONMENT.get(name, {}))
     log_path = os.path.join(args.out, name + ".log")
     with open(log_path, "wb") as f:
         # A session of its own: past the time limit the bench goes too, not only the xvfb-run around it.
@@ -88,6 +96,13 @@ def launch(name, settings, args):
     return errors
 
 
+def depth_pass_ms(name, args):
+    """The depth prepass's median time in a launch with --gpu-profile, the first frames (pipelines still compile) left out."""
+    with open(os.path.join(args.out, name + ".log"), encoding="utf-8", errors="replace") as f:
+        times = [float(ms) for ms in re.findall(r"-Render Depth Pre-Pass: *([\d.]+)ms", f.read())][5:]
+    return float(np.median(times)) if times else 0.0
+
+
 def compare(a, b):
     a = np.asarray(Image.open(a).convert("RGB"), dtype=np.float32)
     b = np.asarray(Image.open(b).convert("RGB"), dtype=np.float32)
@@ -106,6 +121,12 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--only", default="")
     parser.add_argument("--min", type=float, default=0.0, help="fail under this PSNR")
+    parser.add_argument(
+        "--most-depth-time",
+        type=float,
+        default=0.0,
+        help="fail when one launch's depth prepass takes this many times as long as another's",
+    )
     parser.add_argument("--resolution", default="480x270")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args(argv)
@@ -115,7 +136,7 @@ def main():
     names = [n for n in args.only.split(",") if n] or list(SWITCHES)
     runs = {"plain": [], "plain_again": [], **{n: SWITCHES[n] for n in names}}
     shots = next((a.split("=")[1] for a in bench if a.startswith("--shots=")), "20,40,60").split(",")
-    failed = False
+    failed, depth_ms = False, {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         jobs = {name: pool.submit(launch, name, settings, args) for name, settings in runs.items()}
         for name, job in jobs.items():
@@ -132,7 +153,13 @@ def main():
                         line += f"  {shot}: missing"
                         failed = True
             failed |= bool(errors)
+            if args.most_depth_time:
+                depth_ms[name] = depth_pass_ms(name, args)
+                line += f"  depth pass {depth_ms[name]:.1f} ms"
             print(line + (f"  {len(errors)} errors: {errors[0][:140]}" if errors else ""), flush=True)
+    if args.most_depth_time and (min(depth_ms.values()) <= 0.0 or max(depth_ms.values()) > args.most_depth_time * min(depth_ms.values())):
+        print(f"the depth prepass takes over {args.most_depth_time:g} times as long in one launch as in another, or was not timed")
+        failed = True
     return int(failed)
 
 

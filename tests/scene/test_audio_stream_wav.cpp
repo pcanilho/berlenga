@@ -37,6 +37,7 @@ TEST_FORCE_LINK(test_audio_stream_wav)
 #include "core/math/math_defs.h"
 #include "core/math/math_funcs.h"
 #include "scene/resources/audio_stream_wav.h"
+#include "servers/audio/audio_server.h"
 #include "tests/test_utils.h"
 
 namespace TestAudioStreamWAV {
@@ -217,6 +218,49 @@ TEST_CASE("[Audio][AudioStreamWAV] Saving IMA ADPCM is not supported") {
 	ERR_PRINT_OFF;
 	CHECK(stream->save_to_wav(save_path) == ERR_UNAVAILABLE);
 	ERR_PRINT_ON;
+}
+
+// The samples a mono 16-bit stream of p_count samples plays, each named by its place (from 1; 0 is silence).
+static Vector<int> play_loop(AudioStreamWAV::LoopMode p_mode, int p_begin, int p_end, int p_count, int p_frames) {
+	Vector<uint8_t> data;
+	data.resize(p_count * 2);
+	for (int i = 0; i < p_count; i++) {
+		encode_uint16((i + 1) * 100, data.ptrw() + i * 2);
+	}
+	Ref<AudioStreamWAV> stream;
+	stream.instantiate();
+	stream->set_format(AudioStreamWAV::FORMAT_16_BITS);
+	stream->set_mix_rate(AudioServer::get_singleton()->get_mix_rate()); // Not resampled.
+	stream->set_data(data);
+	stream->set_loop_mode(p_mode);
+	stream->set_loop_begin(p_begin);
+	stream->set_loop_end(p_end);
+	Ref<AudioStreamPlayback> playback = stream->instantiate_playback();
+	playback->start();
+	Vector<AudioFrame> frames;
+	frames.resize_initialized(p_frames + 8);
+	playback->mix(frames.ptrw(), 1.0, frames.size());
+	Vector<int> heard;
+	for (int i = 0; i < frames.size() && heard.size() < p_frames; i++) {
+		const int place = Math::round(frames[i].left * 32767.0f / 100.0f);
+		if (place != 0 || !heard.is_empty()) { // (The resampler starts a few frames late.)
+			heard.push_back(place);
+		}
+	}
+	return heard;
+}
+
+TEST_CASE("[Audio][AudioStreamWAV] A loop ends before its end point and stays inside the data") {
+	CHECK(play_loop(AudioStreamWAV::LOOP_FORWARD, 0, 4, 4, 10) == Vector<int>({ 1, 2, 3, 4, 1, 2, 3, 4, 1, 2 }));
+	CHECK(play_loop(AudioStreamWAV::LOOP_FORWARD, 1, 3, 4, 8) == Vector<int>({ 1, 2, 3, 2, 3, 2, 3, 2 }));
+	CHECK(play_loop(AudioStreamWAV::LOOP_PINGPONG, 0, 4, 4, 10) == Vector<int>({ 1, 2, 3, 4, 3, 2, 1, 2, 3, 4 }));
+	CHECK(play_loop(AudioStreamWAV::LOOP_PINGPONG, 0, 1, 4, 4) == Vector<int>({ 1, 1, 1, 1 }));
+	CHECK(play_loop(AudioStreamWAV::LOOP_BACKWARD, 0, 4, 4, 10) == Vector<int>({ 1, 4, 3, 2, 1, 4, 3, 2, 1, 4 }));
+
+	// Points past the data, before it, or in the wrong order.
+	CHECK(play_loop(AudioStreamWAV::LOOP_FORWARD, -5, 1000, 4, 6) == Vector<int>({ 1, 2, 3, 4, 1, 2 }));
+	CHECK(play_loop(AudioStreamWAV::LOOP_FORWARD, 0, 0, 4, 6) == Vector<int>({ 1, 2, 3, 4, 0, 0 }));
+	CHECK(play_loop(AudioStreamWAV::LOOP_BACKWARD, 3, 2, 4, 6) == Vector<int>({ 1, 2, 3, 4, 0, 0 }));
 }
 
 } // namespace TestAudioStreamWAV

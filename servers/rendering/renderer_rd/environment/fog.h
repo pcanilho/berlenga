@@ -373,7 +373,7 @@ public:
 		~VolumetricFog();
 	};
 
-	void init_fog_shader(uint32_t p_max_directional_lights, int p_roughness_layers, bool p_is_using_radiance_octmap_array);
+	void init_fog_shader(uint32_t p_max_directional_lights);
 	void free_fog_shader();
 
 	const String &get_process_shader_defines() const { return volumetric_fog.process_shader_defines; }

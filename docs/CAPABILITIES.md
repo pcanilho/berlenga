@@ -82,6 +82,7 @@ in the scene.
 - **World cache** (`world/cache/enabled`): generated terrain, clouds and plants are stored and reloaded on the next launch.
 - **Geometry streaming** (`rendering/streaming/geometry_streaming`, opt-in): mesh detail loads in fixed pages into one memory pool, drawn by raster and path tracing.
 - **Software rasterizer** (`rendering/gpu_driven/software_raster`, opt-in): clusters of tiny triangles rasterized in compute.
+- **Visibility buffer shading** (`rendering/forward_clustered/visibility_resolve`, `visibility_resolve_multimesh`, opt-in): the colour pass shades each pixel once from the triangle the depth prepass recorded there.
 - **Paged leaves** (`rendering/gpu_driven/cluster_foliage_coverage_error`, opt-in): plant fields draw their leaves from streamed geometry pages.
 - **Far from the origin** (`rendering/pathtracing/relative_origin_grid`): camera-relative tracing; double precision editor and templates.
 
@@ -100,7 +101,7 @@ in the scene.
 - **Partitioned structures** (`partitioned_tlas`, opt-in): each frame rebuilds only the parts of the scene's top-level structure whose instances changed.
 - **Far plants** (`mesh_lod_ray_cards`, `mesh_lod_plane_aggregates`, `bone_part_merge`): plants step from full parts to ray cards to crossed planes, swaying as rigid parts.
 - **Plants as one structure** (`merge_plant_parts`): a plant's parts traced together, resting or swaying.
-- **Pipeline list** (`precompile/project_list`): a project ships its path tracing pipelines, built behind the first loading screen.
+- **Pipeline and shader lists** (`precompile/project_list`, `shader_cache/project_list`): a project ships its path tracing pipelines and the shaders it writes at run time, so players' devices don't compile them in play.
 - **Grass tiles** (`grass_patches`): a resting tile of grass traced as one structure.
 - **Tessellated displacement** (`tessellated_displacement`): shader relief split finely by its size on screen, the same in Forward+ and path traced.
 - **Inline shadow rays** (`inline_shadow_rays_auto`): shadow rays run inline when no material needs its own shadow test.
@@ -114,7 +115,7 @@ in the scene.
 - **DLSS Frame Generation** (`rendering/streamline/frame_generation`): generated frames with the UI kept sharp (Windows).
 
 ### Raster
-- **Ray-traced GI tier** (`rendering/raytraced_gi/enabled`, opt-in): ray-traced diffuse bounce and reflections for raster frames.
+- **Ray-traced GI tier** (`rendering/raytraced_gi/enabled`, opt-in): ray-traced diffuse bounce and reflections for raster frames. It can lose the graphics card in large landscapes. Leave it off there; path tracing isn't affected.
 - **Sun shadows** (`directional_shadow/screen_space_shadows`, on by default): screen-space contact shadows; every cascade cached and redrawn only where it changed.
 - **Lamp shadows** (`positional_shadow/single_pass_lamps`): what moves in all lamps' shadows drawn in one pass.
 - **Exposure** (`CameraAttributes`): histogram auto exposure, local exposure, eye adaptation, night vision and natural vignetting.
@@ -128,6 +129,7 @@ in the scene.
 - **Plant culling** (`rendering/gpu_driven/multimesh_culling_mobile`): MultiMesh culling, level of detail and range fades per instance, in VR too.
 - **Upscaling** (`Viewport.SCALING_3D_MODE_GSR`, `SCALING_3D_MODE_FSR`): GSR 1 and FSR 1, with dynamic resolution.
 - **Mesh clusters** (`rendering/gpu_driven/cluster_culling_mobile`): heavy meshes draw only the clusters in view.
+- **Mesh level streaming** (`rendering/streaming/mesh_levels`): heavy meshes load their near levels of detail inside a memory budget.
 - **Float colours** (`rendering/viewport/mobile_color_format`): glow and tonemapping see bright lights as on Forward+.
 - **Thermal steps** (`rendering/quality/thermal/enabled`, opt-in): a hot phone lowers the render size first, then the frame rate.
 - **Compressed scans** (`rendering/textures/scans/compress`): scanned textures as ASTC and EAC on phones.
@@ -152,7 +154,7 @@ in the scene.
 ## Tools and platforms
 - **Editor tools**: generate, sculpt, paint masks, draw rivers, World Map, shot lists; long builds show progress.
 - **Boot splash** (`application/boot_splash/show_progress`): the splash draws while the main scene loads, with progress through warm-up.
-- **Platforms**: editor on Windows and Linux (x86_64, arm64), macOS raster only; export templates for Windows, Linux, Web, Android, macOS and iOS (PhysX on Windows, Linux, Android and iOS; Jolt on Web and macOS).
+- **Platforms**: editor on Windows and Linux (x86_64, arm64), macOS raster only; export templates for Windows, Linux, Web, Android, macOS and iOS (PhysX on Windows, Linux, Android, macOS and iOS; Jolt on the Web).
 - **C++ and Rust** (GDExtension): the fork's API file ships with each release, single and double precision.
 - **Quality levels** (`rendering/quality/level`): Low to Ultra, with a first-run pick.
 - **Phone haptics** (`Haptics`, `HapticPattern`, `.ahap` loader; settings `input_devices/haptics/enabled`, `intensity`, `min_interval_ms`, `low_power_scale`, `debug_log`): presets, transients, continuous events and patterns with intensity and sharpness curves; capability queries and a tier. iOS: Core Haptics and UIKit feedback generators, everything (live parameter changes too). Android, richest first: primitive compositions (API 31+, transients only; sharpness picks the primitive), basic envelopes (API 36, sharpness kept, transients become 2 shortest ramps), amplitude waveforms (sharpness dropped, transients become 12 ms pulses, curves in 20 ms steps), on/off waveforms (strength dropped, 20 ms pulses); attack, decay and release are dropped. Presets below API 33 use View haptic feedback. Web: `navigator.vibrate()` on/off timings. Desktop, editor and headless: silent no-ops. `Input.vibrate_handheld()` keeps its platform calls behind the same switches.

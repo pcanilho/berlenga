@@ -99,6 +99,9 @@ layout(set = 0, binding = 0, std140) uniform Params {
 	vec4 cloth_misc; // cloth: x triangles (0: none), y its position texture's width, z the first of them in tris[], w its thickness (m)
 	mat4 cloth_xform; // the cloth's position texture space -> world
 	vec4 bind_misc; // skinning binding: x 1 when the roots follow the binding mesh's triangles (bind_slots, bind_pose)
+	// Where each array starts in the groom's buffer (vec4; rest at 0).
+	ivec4 groom_starts; // x follow, y strands, z render_points, w point_strand
+	ivec4 groom_starts2; // x ranked, y vol_rest, z the binding's slots, w unused
 };
 
 layout(push_constant, std430) uniform Pass {
@@ -116,13 +119,53 @@ pass;
 #define SORT_BLOCK 1024 // strands one thread group sorts, 16 a thread (8 KB of the 16 every device has)
 shared vec2 sort_block[SORT_BLOCK];
 
-layout(set = 0, binding = 1, std430) restrict readonly buffer Rest {
-	vec4 rest[]; // groom-space position, w the length of the segment from the previous point
+// The groom as built, one array after another, each starting on a vec4. One buffer for the seven of them: phones bind
+// few (many Adreno ones 24 a stage, Vulkan promises 4).
+layout(set = 0, binding = 1, std430) restrict readonly buffer Groom {
+	uvec4 groom[];
 };
 
-layout(set = 0, binding = 2, std430) restrict readonly buffer Strands {
-	ivec2 strands[]; // first point, point count
-};
+int groom_int(int p_start, int i) {
+	return int(groom[p_start + (i >> 2)][i & 3]);
+}
+
+// groom-space position, w the length of the segment from the previous point
+vec4 rest(int i) {
+	return uintBitsToFloat(groom[i]);
+}
+
+// per strand, two: guide strands (x, y, z; w < 0 for a guide itself), then their weights
+vec4 follow(int i) {
+	return uintBitsToFloat(groom[groom_starts.x + i]);
+}
+
+// first point, point count
+ivec2 strands(int i) {
+	uvec4 two = groom[groom_starts.y + (i >> 1)];
+	return ivec2((i & 1) == 0 ? two.xy : two.zw);
+}
+
+// per strand (first, count) into the list after them: the points drawn (local indices)
+int render_points(int i) {
+	return groom_int(groom_starts.z, i);
+}
+
+// per point: its strand
+int point_strand(int i) {
+	return groom_int(groom_starts.w, i);
+}
+
+// The strands in the order they are left out of the draw (screen LOD), last first: the hair cards' strands, then the
+// guides, then the followers, each by its fixed random rank, so the first N are an even random subset. Then each strand's
+// place in that order, then the guides' points.
+int ranked(int i) {
+	return groom_int(groom_starts2.x, i);
+}
+
+// per cell: the groom's own density (guide points), from the CPU
+float vol_rest(int i) {
+	return intBitsToFloat(groom_int(groom_starts2.y, i));
+}
 
 layout(set = 0, binding = 3, std430) restrict buffer Pos {
 	vec4 pos[]; // world
@@ -166,14 +209,6 @@ layout(set = 0, binding = 10, std430) restrict buffer Vol {
 	int vol[]; // per cell: density, momentum xyz (fixed point, VOL_SCALE)
 };
 
-layout(set = 0, binding = 11, std430) restrict readonly buffer VolRest {
-	float vol_rest[]; // per cell: the groom's own density (guide points), from the CPU
-};
-
-layout(set = 0, binding = 17, std430) restrict readonly buffer RenderPoints {
-	int render_points[]; // per strand (first, count) into the list after them: the points drawn (local indices)
-};
-
 layout(set = 0, binding = 18, std430) restrict buffer CollCells {
 	int coll_cells[]; // per hash bucket: point count, then COLL_BUCKET point indices
 };
@@ -188,40 +223,34 @@ layout(set = 0, binding = 22, std430) restrict readonly buffer ClothTris {
 	ivec4 cloth_tris[]; // three particles a triangle
 };
 
-layout(set = 0, binding = 20, std430) restrict readonly buffer PointStrand {
-	int point_strand[]; // per point: its strand
-};
-
-layout(set = 0, binding = 6, std430) restrict readonly buffer Follow {
-	vec4 follow[]; // per strand, two: guide strands (x, y, z; w < 0 for a guide itself), then their weights
-};
-
 // Skinning binding (PhysXHair3D.binding_mesh; Unreal's groom binding, "Skinning"): each strand's root
 // sits on a triangle of the deforming mesh at its barycentric coordinates, and the strand is carried
 // rigidly by the triangle's frame (origin at the root, x along the first edge, z the face normal), so
 // it keeps its groomed angle to the skin as the face moves (morphs) and the body bends (skinning).
-layout(set = 0, binding = 23, std430) restrict readonly buffer BindSlots {
-	ivec4 bind_slots[]; // per strand: the triangle's three vertices (slots), w 1 when bound
+// Four arrays in one buffer.
+layout(set = 0, binding = 23, std430) restrict readonly buffer Binding {
+	uvec4 binding[];
 };
 
-layout(set = 0, binding = 24, std430) restrict readonly buffer BindBary {
-	vec4 bind_bary[]; // per strand: the root's barycentric coordinates
-};
+// per strand: the triangle's three vertices (slots), w 1 when bound
+ivec4 bind_slots(int i) {
+	return ivec4(binding[i]);
+}
 
-layout(set = 0, binding = 25, std430) restrict readonly buffer BindRest {
-	vec4 bind_rest[]; // per slot: the vertex at rest, groom space
-};
+// per strand: the root's barycentric coordinates
+vec4 bind_bary(int i) {
+	return uintBitsToFloat(binding[counts.x + i]);
+}
 
-layout(set = 0, binding = 26, std430) restrict readonly buffer BindPose {
-	vec4 bind_pose[]; // per slot, two: the vertex last frame and this frame (world, morphed and skinned)
-};
+// per slot: the vertex at rest, groom space
+vec4 bind_rest(int i) {
+	return uintBitsToFloat(binding[counts.x * 2 + i]);
+}
 
-// The strands in the order they are left out of the draw (screen LOD), last first: the hair cards' strands, then the
-// guides, then the followers, each by its fixed random rank, so the first N are an even random subset. Then each strand's
-// place in that order, then the guides' points.
-layout(set = 0, binding = 27, std430) restrict readonly buffer Ranked {
-	int ranked[];
-};
+// per slot, two: the vertex last frame and this frame (world, morphed and skinned)
+vec4 bind_pose(int i) {
+	return uintBitsToFloat(binding[counts.x * 2 + groom_starts2.z + i]);
+}
 
 // How far the drawn points are from where they were anchored, in the render copy's space, for the path tracer
 // (RenderingServer::instance_geometry_set_rt_travel()): counts, bucket b from 2^(b/2) micrometres. Read back each frame.
@@ -267,15 +296,15 @@ mat4 strand_xform(int p_strand, mat4 p_node, float p_frac) {
 	if (bind_misc.x < 0.5) {
 		return p_node;
 	}
-	ivec4 sl = bind_slots[p_strand];
+	ivec4 sl = bind_slots(p_strand);
 	if (sl.w == 0) {
 		return p_node;
 	}
-	vec3 bary = bind_bary[p_strand].xyz;
-	mat4 r = triangle_frame(bind_rest[sl.x].xyz, bind_rest[sl.y].xyz, bind_rest[sl.z].xyz, bary);
-	vec3 a = mix(bind_pose[sl.x * 2].xyz, bind_pose[sl.x * 2 + 1].xyz, p_frac);
-	vec3 b = mix(bind_pose[sl.y * 2].xyz, bind_pose[sl.y * 2 + 1].xyz, p_frac);
-	vec3 c = mix(bind_pose[sl.z * 2].xyz, bind_pose[sl.z * 2 + 1].xyz, p_frac);
+	vec3 bary = bind_bary(p_strand).xyz;
+	mat4 r = triangle_frame(bind_rest(sl.x).xyz, bind_rest(sl.y).xyz, bind_rest(sl.z).xyz, bary);
+	vec3 a = mix(bind_pose(sl.x * 2).xyz, bind_pose(sl.x * 2 + 1).xyz, p_frac);
+	vec3 b = mix(bind_pose(sl.y * 2).xyz, bind_pose(sl.y * 2 + 1).xyz, p_frac);
+	vec3 c = mix(bind_pose(sl.z * 2).xyz, bind_pose(sl.z * 2 + 1).xyz, p_frac);
 	mat4 now = triangle_frame(a, b, c, bary);
 	// The rest frame is orthonormal: its inverse is the transposed rotation and the moved origin.
 	mat3 rt = transpose(mat3(r));
@@ -308,7 +337,7 @@ bool is_card_strand(int s) {
 }
 
 bool skipped_by_cards(int s) {
-	return sdf_misc.w < 0.0 && s < card_first() && follow[s * 2].w >= 0.0;
+	return sdf_misc.w < 0.0 && s < card_first() && follow(s * 2).w >= 0.0;
 }
 
 // A fixed random rank in 0..1 per strand (PCG hash), for the LOD subset. rt_build() ranks the strands by the same hash.
@@ -456,7 +485,7 @@ float vol_excess(vec3 q) {
 		float w = wv.x * wv.y * wv.z;
 		int i = vol_index(cc);
 		cur += w * float(vol[i * 4]) / VOL_SCALE;
-		rest += w * vol_rest[i];
+		rest += w * vol_rest(i);
 	}
 	return max(cur - max(rest, 0.5 * vol_misc.z), 0.0) / max(vol_misc.z, 1e-3);
 }
@@ -520,8 +549,8 @@ float dom_cell(vec3 p) {
 void dom_strand(int s, int p_slot, bool accumulate) {
 	int n = int(dom_misc.x);
 	int cells = n * n;
-	int first = strands[s].x;
-	int count = strands[s].y;
+	int first = strands(s).x;
+	int count = strands(s).y;
 	for (int i = 0; i + 1 < count; i++) {
 		vec3 a = pos[first + i].xyz;
 		vec3 b = pos[first + i + 1].xyz;
@@ -589,7 +618,7 @@ void main() {
 		} else if (pass.mode == MODE_DOM_FRONT || pass.mode == MODE_DOM_ACCUM) {
 			// The cards' strands make the maps while the hair is drawn as cards, the others otherwise.
 			if (id < pass.count) {
-				int s = ranked[pass.first + id];
+				int s = ranked(pass.first + id);
 				if ((sdf_misc.w < 0.0) == is_card_strand(s)) {
 					dom_strand(s, slot, pass.mode == MODE_DOM_ACCUM);
 				}
@@ -690,9 +719,9 @@ void main() {
 		if (id >= pass.count) {
 			return;
 		}
-		id = ranked[counts.x * 2 + id]; // the guides' points
-		int s = point_strand[id];
-		int local_i = id - strands[s].x;
+		id = ranked(counts.x * 2 + id); // the guides' points
+		int s = point_strand(id);
+		int local_i = id - strands(s).x;
 		if (pass.mode == MODE_COLL_APPLY) {
 			// Position based: the correction also becomes velocity (position minus previous), so
 			// the strands part instead of grinding through each other next step.
@@ -730,7 +759,7 @@ void main() {
 			int nb = min(coll_cells[b], COLL_BUCKET);
 			for (int j = 0; j < nb; j++) {
 				int o = coll_cells[b + 1 + j];
-				if (point_strand[o] == s) {
+				if (point_strand(o) == s) {
 					continue;
 				}
 				vec3 q = pos[o].xyz;
@@ -771,12 +800,12 @@ void main() {
 		if (id >= pass.count) {
 			return;
 		}
-		id = ranked[pass.first + id];
+		id = ranked(pass.first + id);
 		int g = int(vol_misc.w);
 		mat4 to_groom = inverse(xform_cur);
 		float inv_dt = step.x > 0.0 ? 1.0 / step.x : 0.0;
-		int first = strands[id].x;
-		int n = strands[id].y;
+		int first = strands(id).x;
+		int n = strands(id).y;
 		for (int i = 1; i < n; i++) {
 			vec3 p = pos[first + i].xyz;
 			vec3 v = (p - prev[first + i].xyz) * inv_dt;
@@ -917,10 +946,10 @@ void main() {
 		if (id >= pass.count) {
 			return;
 		}
-		id = ranked[pass.first + id];
-		int first = strands[id].x;
-		int n = strands[id].y;
-		float card_margin = is_card_strand(id) ? rest[first].w : 0.0; // see MODE_FOLLOW
+		id = ranked(pass.first + id);
+		int first = strands(id).x;
+		int n = strands(id).y;
+		float card_margin = is_card_strand(id) ? rest(first).w : 0.0; // see MODE_FOLLOW
 		vec3 lo = sdf_origin.xyz;
 		vec3 hi = sdf_origin.xyz + vec3(sdf_dims.xyz) * sdf_origin.w;
 		float h = 0.5 * sdf_origin.w;
@@ -955,10 +984,10 @@ void main() {
 			return;
 		}
 		// Past the drawn strands: padding up to the power of two (counts.x: no strand).
-		int s = pass.pad1 > 0 ? card_first() + id : (id < pass.active_now ? ranked[id] : counts.x);
+		int s = pass.pad1 > 0 ? card_first() + id : (id < pass.active_now ? ranked(id) : counts.x);
 		float key = 3.0e38; // padding sorts last
-		if (s < counts.x && strands[s].y > 0) {
-			vec3 mid = pos[strands[s].x + strands[s].y / 2].xyz;
+		if (s < counts.x && strands(s).y > 0) {
+			vec3 mid = pos[strands(s).x + strands(s).y / 2].xyz;
 			key = (world_to_view * vec4(mid, 1.0)).z; // more negative is farther
 			if (is_card_strand(s)) {
 				// Hair cards' strands take the first slots (the card mesh draws them), far to near
@@ -1064,11 +1093,11 @@ void main() {
 		// The slot's k-th texel is the strand's k-th drawn point (straight runs leave some out).
 		int strand = int(order[id / slot_points].y + 0.5);
 		int k = id % slot_points;
-		int sn = strands[strand].y;
-		int rn = render_points[strand * 2 + 1];
-		int ri = render_points[strand * 2] + clamp(k, 0, max(rn - 1, 0));
-		int local_k = clamp(render_points[counts.x * 2 + ri], 0, max(sn - 1, 0));
-		int sp = strands[strand].x + local_k;
+		int sn = strands(strand).y;
+		int rn = render_points(strand * 2 + 1);
+		int ri = render_points(strand * 2) + clamp(k, 0, max(rn - 1, 0));
+		int local_k = clamp(render_points(counts.x * 2 + ri), 0, max(sn - 1, 0));
+		int sp = strands(strand).x + local_k;
 		float along = k < rn ? float(local_k) / float(max(sn - 1, 1)) : -1.0;
 		// Distance LOD (TressFX): a fixed random subset of the strands is left out of the raster
 		// draw, flagged by along + 2; the render shader widens the rest to keep the hair's opacity.
@@ -1085,7 +1114,7 @@ void main() {
 		if (k < rn) {
 			// One texel per real point (padding past the end only repeats the last one), so each
 			// point's history is read and replaced by a single thread.
-			before = history && ranked[counts.x + strand] < pass.active_last ? last[sp].xyz : o;
+			before = history && ranked(counts.x + strand) < pass.active_last ? last[sp].xyz : o;
 			count_moved(sp, o);
 			last[sp] = vec4(o, 1.0);
 		}
@@ -1096,7 +1125,7 @@ void main() {
 		// A strand's slot with cards: its card (clump) rides on w, along + 8 (card + 1), from its first
 		// rest point's w (0: none), so the render shader can hand its segments to the clump's thick
 		// strand (docs/ideas/hair.md, stage 3).
-		float clump = sdf_misc.w != 0.0 ? rest[strands[strand].x].w : 0.0;
+		float clump = sdf_misc.w != 0.0 ? rest(strands(strand).x).w : 0.0;
 		imageStore(prev_image, ivec2(id % w, id / w), vec4(before, is_card_strand(strand) ? -2.0 - float(strand - card_first()) : along + 8.0 * clump));
 		return;
 	}
@@ -1104,22 +1133,22 @@ void main() {
 	if (id >= pass.count) {
 		return;
 	}
-	id = ranked[pass.first + id];
-	int first = strands[id].x;
-	int n = strands[id].y;
+	id = ranked(pass.first + id);
+	int first = strands(id).x;
+	int n = strands(id).y;
 	if (n <= 0) {
 		return;
 	}
-	bool is_guide = follow[id * 2].w < 0.0;
+	bool is_guide = follow(id * 2).w < 0.0;
 	// A hair card's strand is the centre of a slab of strands: it keeps half the slab's
 	// thickness (held in its first rest point's w, unused otherwise) more off the body, so the
 	// card's strands rest on it rather than half inside it.
-	float card_margin = is_card_strand(id) ? rest[first].w : 0.0;
+	float card_margin = is_card_strand(id) ? rest(first).w : 0.0;
 
 	if (pass.mode == MODE_RESET) {
 		mat4 mr = strand_xform(id, xform_cur, 1.0);
 		for (int i = 0; i < n; i++) {
-			vec3 p = to_world(mr, rest[first + i].xyz);
+			vec3 p = to_world(mr, rest(first + i).xyz);
 			pos[first + i] = vec4(p, 1.0);
 			prev[first + i] = vec4(p, 1.0);
 		}
@@ -1141,8 +1170,8 @@ void main() {
 		if (is_guide || skipped_by_cards(id)) {
 			return;
 		}
-		vec4 gi = follow[id * 2];
-		vec4 gw = follow[id * 2 + 1];
+		vec4 gi = follow(id * 2);
+		vec4 gw = follow(id * 2 + 1);
 		// Wet hair clumps: the water between neighbouring fibres pulls them together where their
 		// free length beats their bending stiffness (elastocapillary coalescence, Bico et al. 2004),
 		// so the clumps close from a little past the root out to the tips. Each follower's groomed
@@ -1157,7 +1186,7 @@ void main() {
 		for (int i = 0; i < n; i++) {
 			float t = float(i) / float(max(n - 1, 1));
 			float keep = 1.0 - clump * smoothstep(0.0, 0.3, t);
-			vec3 own = to_world(m, rest[first + i].xyz);
+			vec3 own = to_world(m, rest(first + i).xyz);
 			vec3 p = vec3(0.0);
 			vec3 g_now[3];
 			vec3 g_rest[3];
@@ -1169,17 +1198,17 @@ void main() {
 					continue;
 				}
 				int g = int(gi[c] + 0.5);
-				int gf = strands[g].x;
-				int gn = strands[g].y;
+				int gf = strands(g).x;
+				int gn = strands(g).y;
 				float fi = t * float(gn - 1);
 				int i0 = min(int(fi), gn - 1);
 				int i1 = min(i0 + 1, gn - 1);
 				float f = fi - float(i0);
 				int s0 = i0 == i1 ? max(i0 - 1, 0) : i0;
 				vec3 gp = mix(pos[gf + i0].xyz, pos[gf + i1].xyz, f);
-				vec3 gr = to_world(gm[c], mix(rest[gf + i0].xyz, rest[gf + i1].xyz, f));
+				vec3 gr = to_world(gm[c], mix(rest(gf + i0).xyz, rest(gf + i1).xyz, f));
 				vec3 d_cur = pos[gf + i1].xyz - pos[gf + s0].xyz;
-				vec3 d_rest = mat3(gm[c]) * (rest[gf + i1].xyz - rest[gf + s0].xyz);
+				vec3 d_rest = mat3(gm[c]) * (rest(gf + i1).xyz - rest(gf + s0).xyz);
 				g_now[c] = gp;
 				g_rest[c] = gr;
 				vec3 off = (own - gr) * keep;
@@ -1232,7 +1261,7 @@ void main() {
 
 	// The first two points are pinned to the head (TressFX's immovable vertices).
 	vec3 old0 = pos[first].xyz;
-	vec3 new0 = to_world(m, rest[first].xyz);
+	vec3 new0 = to_world(m, rest(first).xyz);
 	prev[first] = vec4(old0, 1.0);
 	pos[first] = vec4(new0, 1.0);
 	if (n < 2) {
@@ -1240,7 +1269,7 @@ void main() {
 	}
 	vec3 old1 = pos[first + 1].xyz;
 	vec3 oldold1 = prev[first + 1].xyz;
-	vec3 new1 = to_world(m, rest[first + 1].xyz);
+	vec3 new1 = to_world(m, rest(first + 1).xyz);
 	prev[first + 1] = vec4(old1, 1.0);
 	pos[first + 1] = vec4(new1, 1.0);
 	if (n < 3) {
@@ -1292,7 +1321,7 @@ void main() {
 		// Global shape: pulled toward the groomed pose carried by the head, over the first
 		// global_range share of the strand.
 		if (float(i) < global_range) {
-			np += step.z * (to_world(m, rest[k].xyz) - np);
+			np += step.z * (to_world(m, rest(k).xyz) - np);
 		}
 		prev[k] = vec4(p, 1.0);
 		pos[k] = vec4(np, 1.0);
@@ -1329,8 +1358,8 @@ void main() {
 			vec3 p = pos[k].xyz;
 			vec3 next = pos[k + 1].xyz;
 			vec3 last = p - pos[k - 1].xyz;
-			vec3 bind_last = basis * (rest[k].xyz - rest[k - 1].xyz);
-			vec3 bind = basis * (rest[k + 1].xyz - rest[k].xyz);
+			vec3 bind_last = basis * (rest(k).xyz - rest(k - 1).xyz);
+			vec3 bind = basis * (rest(k + 1).xyz - rest(k).xyz);
 			if (dot(last, last) > 1e-14 && dot(bind_last, bind_last) > 1e-14) {
 				bind = rotate_between(normalize(bind_last), normalize(last), bind);
 			}
@@ -1351,7 +1380,7 @@ void main() {
 			vec3 p1 = pos[k + 1].xyz;
 			vec3 d = p1 - p0;
 			float len = max(length(d), 1e-7);
-			d *= 1.0 - rest[k + 1].w / len;
+			d *= 1.0 - rest(k + 1).w / len;
 			if (i >= 2) {
 				pos[k].xyz = p0 + 0.5 * d;
 				pos[k + 1].xyz = p1 - 0.5 * d;

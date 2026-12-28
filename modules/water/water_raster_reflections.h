@@ -25,6 +25,7 @@
 #include "core/object/object.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "modules/water/water_foam_shared.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/shader.h"
 
@@ -447,6 +448,32 @@ vec3 water_lamp_bed(vec3 p_bed, float p_level, vec3 p_st, vec3 p_amb) {
 // p_exposure (here and in the screen reflections): the fragment's EXPOSURE. The screen holds the scene already
 // scaled by the camera's exposure, and EMISSION is scaled by it again: re-emitted as it was, the bed and the mirrored
 // banks were scaled twice, 136,000 times too bright under a night's exposure (pure white rivers).
+// The light a thin sheet of water (a breaking lip) sends back over p_len metres, in the same medium and light as
+// water_clear_through_ex() at the surface: what is scattered once, and in turbid water the diffuse light. r_through: the
+// share of what lies behind that it lets through.
+vec3 water_sheet_light(vec3 p_ab, vec3 p_sc, float p_g, vec3 p_v, vec3 p_sun_dir, vec3 p_sun_irr, vec3 p_sky, float p_len, out float r_through) {
+	vec3 aa = max(p_ab, vec3(0.0));
+	vec3 sc = max(p_sc, vec3(0.0));
+	vec3 st = aa + sc;
+	vec3 gone = 1.0 - exp(-st * p_len);
+	float g2 = p_g * p_g;
+	float hg = (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * p_g * dot(p_sun_dir, -p_v), 1e-4), 1.5));
+	vec3 light = sc / max(st, vec3(1e-6)) * gone * (p_sun_irr * hg + p_sky * 0.5);
+	vec3 bb = sc * (1.0 - p_g);
+	float turbid = smoothstep(0.1, 1.0, max(bb.r, max(bb.g, bb.b)));
+	if (turbid > 0.0) {
+		vec3 wp = bb / max(aa + bb, vec3(1e-6));
+		vec3 gam = sqrt(max(1.0 - wp, vec3(0.0)));
+		float wpm = max(max(wp.r, max(wp.g, wp.b)), 1e-4);
+		vec3 rd = (1.0 - gam) / (1.0 + gam) * pow(wp / wpm, vec3(0.2)) * 0.8;
+		vec3 held = 1.0 - exp(-2.0 * sqrt(3.0 * aa * (aa + bb)) * p_len);
+		light = mix(light, rd * (p_sun_irr * max(-p_sun_dir.y, 0.05) + p_sky * PI) / PI * held, turbid);
+		gone = mix(gone, held, turbid);
+	}
+	r_through = 1.0 - dot(gone, vec3(1.0 / 3.0));
+	return light;
+}
+
 vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec3 v, vec3 n, vec2 uv, float z_bed,
 		vec3 p_ab, vec3 p_sc, float p_g, vec3 p_sun_dir, vec3 p_sun_irr, vec3 p_sky, float p_jitter, mat4 proj,
 		mat4 view, mat4 inv_proj, mat4 inv_view, bool p_march, out vec3 r_seen, out vec3 r_bed, out float r_sun_share,
@@ -640,27 +667,27 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 	// Scattered along the path (closed form, as the underwater pass): depth grows as -t.y per metre.
 	vec3 a = st / mu;
 	vec3 ka = st - a * t.y;
-	// The sun's share marched in steps over the near water (shadows in the water: a cliff's or a cloud's shadow
-	// darkens the water body, not only its surface), each step lit as far as the light reached where its
-	// refracted ray entered the water (sun_visibility there), integrated in closed form within the step and
-	// jittered per pixel; past the march the last step's light carries on (as the underwater pass, #287).
-	const int STEPS = 12;
-	float reach = min(len, 4.0 / max(dot(st, vec3(1.0 / 3.0)), 1e-3));
-	float dt = reach / float(STEPS);
+	// The sun's share in steps along the whole path (shadows in the water: a cliff's or a cloud's shadow darkens the
+	// water body, not only its surface), each lit as far as the light reached where its refracted ray entered the
+	// water (sun_visibility there), integrated in closed form within the step and jittered per pixel. The steps end
+	// where equal shares of the light have been scattered (distance sampling by transmittance, Kulla and Fajardo
+	// 2012), so none counts for more than its share; unshadowed, any number of steps gives the same light.
+	const int STEPS = 4;
+	float far = min(len, 1e4);
+	float k_mean = max(dot(ka, vec3(1.0 / 3.0)), 1e-3);
+	float spent = (1.0 - exp(-k_mean * far)) / float(STEPS);
+	float s0 = 0.0;
+	vec3 e0 = vec3(1.0);
 	vec3 seg_sun = vec3(0.0);
 	vec3 vis = vec3(1.0);
 	for (int i = 0; i < STEPS; i++) {
-		float s0 = float(i) * dt;
-		float sj = s0 + p_jitter * dt;
-		float z = max(-t.y * sj, 0.0);
-		vis = sun_visibility(p_s + t * sj - p_sun_dir * (z / mu));
-		vec3 seg = mix(vec3(dt), (1.0 - exp(-ka * dt)) / ka, step(vec3(1e-4), abs(ka * dt)));
-		seg_sun += vis * exp(-ka * s0) * seg;
-	}
-	if (len > reach) {
-		float rest = min(len - reach, 1e4);
-		vec3 seg = mix(vec3(rest), (1.0 - exp(-ka * rest)) / ka, step(vec3(1e-4), abs(ka * rest)));
-		seg_sun += vis * exp(-ka * reach) * seg;
+		float sj = min(-log(1.0 - spent * (float(i) + p_jitter)) / k_mean, far);
+		float s1 = i + 1 < STEPS ? min(-log(1.0 - spent * float(i + 1)) / k_mean, far) : far;
+		vis = sun_visibility(p_s + t * sj - p_sun_dir * (max(-t.y * sj, 0.0) / mu));
+		vec3 e1 = exp(-ka * s1);
+		seg_sun += vis * mix(vec3(s1 - s0), (e0 - e1) / max(ka, vec3(1e-9)), step(vec3(1e-4), ka * (s1 - s0)));
+		s0 = s1;
+		e0 = e1;
 	}
 	vec3 kb = st - st * 1.2 * t.y;
 	vec3 seg_sky = mix(vec3(len), (1.0 - exp(-kb * len)) / kb, step(vec3(1e-4), abs(kb * len)));
@@ -858,19 +885,39 @@ vec3 water_clear_through(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec3 v
 // path tracer's hit groups), so a scene of small pools or many rivers paid for the whole water shader once per node,
 // about half a gigabyte each on a CPU driver. The materials (each node's uniforms) stay per node. Held by the
 // materials only: the cache keeps ids, so a shader is freed with the last node using it.
-inline Ref<Shader> water_shared_shader(const String &p_code) {
+inline HashMap<String, ObjectID> &_water_shared_shaders() {
 	static HashMap<String, ObjectID> cache;
-	const ObjectID *id = cache.getptr(p_code);
-	if (id != nullptr) {
-		Shader *existing = ObjectDB::get_instance<Shader>(*id);
-		if (existing != nullptr) {
-			return Ref<Shader>(existing);
-		}
+	return cache;
+}
+
+// The shared shader of this code if one is alive.
+inline Ref<Shader> water_shared_shader_find(const String &p_code) {
+	const ObjectID *id = _water_shared_shaders().getptr(p_code);
+	return id != nullptr ? Ref<Shader>(ObjectDB::get_instance<Shader>(*id)) : Ref<Shader>();
+}
+
+// Shares a shader compiled elsewhere (ShaderReplacement); returns the one shared already if there is one.
+inline Ref<Shader> water_shared_shader_add(const Ref<Shader> &p_shader) {
+	const String code = p_shader->get_code();
+	const Ref<Shader> existing = water_shared_shader_find(code);
+	if (existing.is_valid()) {
+		return existing;
+	}
+	water_foam_set_lattice(p_shader);
+	_water_shared_shaders()[code] = p_shader->get_instance_id();
+	return p_shader;
+}
+
+inline Ref<Shader> water_shared_shader(const String &p_code) {
+	const Ref<Shader> existing = water_shared_shader_find(p_code);
+	if (existing.is_valid()) {
+		return existing;
 	}
 	Ref<Shader> shader;
 	shader.instantiate();
 	shader->set_code(p_code);
-	cache[p_code] = shader->get_instance_id();
+	water_foam_set_lattice(shader);
+	_water_shared_shaders()[p_code] = shader->get_instance_id();
 	return shader;
 }
 
@@ -896,15 +943,52 @@ public:
 class WaterRasterReflections {
 	ObjectID sun;
 	int sun_search = 0;
-	RID sky_baked;
-	int sky_rebake = 0;
-	int sky_black_reads = 0; // readbacks in a row that came back black
-	Ref<WaterSkyReadback> sky_readback;
-	Ref<ImageTexture> sky_texture;
+	Ref<ImageTexture> sky_texture; // what the material holds: the shared bake of its sky
 	float sky_energy = 0.0f;
 	Vector3 sky_irradiance; // the baked sky's irradiance on a level surface
 	LocalVector<ObjectID> lamps; // the omni and spot lights nearest the camera, at most four
 	int lamp_scan = 0;
+
+	static constexpr int MAX_LAMPS = 4; // raster_lamp_pos and the others
+	template <typename T>
+	struct LampValues {
+		T v[MAX_LAMPS] = {}; // an unused place is zero, so it never reads as a change
+		bool operator==(const LampValues &p_other) const {
+			for (int i = 0; i < MAX_LAMPS; i++) {
+				if (v[i] != p_other.v[i]) {
+					return false;
+				}
+			}
+			return true;
+		}
+		operator Variant() const {
+			Vector<T> values;
+			values.resize(MAX_LAMPS);
+			memcpy(values.ptrw(), v, sizeof(v));
+			return values;
+		}
+	};
+	// What the material holds of the values set every frame.
+	struct Sent {
+		template <typename T>
+		struct Value {
+			T value = T();
+			bool known = false;
+		};
+		ObjectID material;
+		Value<Vector3> sun_travel;
+		Value<Vector3> sun_irradiance;
+		Value<float> sky_energy;
+		Value<Vector3> sky_irradiance;
+		Value<int> lamp_count;
+		Value<LampValues<Vector4>> lamp_pos;
+		Value<LampValues<Vector4>> lamp_dir;
+		Value<LampValues<Vector4>> lamp_color;
+		Value<LampValues<float>> lamp_rim;
+	};
+	Sent sent;
+	template <typename T>
+	static void _send(const Ref<ShaderMaterial> &p_material, const StringName &p_name, const T &p_value, Sent::Value<T> &r_sent);
 	void _update_lamps(Node3D *p_node, const Camera3D *p_camera, const Ref<ShaderMaterial> &p_material);
 
 public:

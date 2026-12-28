@@ -140,6 +140,39 @@ void RenderingShaderContainer::_set_from_shader_reflection_post(const ReflectSha
 	// Do nothing.
 }
 
+// Which ids the functions of a SPIR-V module name. A shader's includes declare far more bindings than its stage uses, and the
+// module lists them all. Every word after an opcode counts, literals too, so an id may be found that isn't there but never
+// the other way round. False when that isn't known: all may be used.
+static bool _spirv_ids_named_in_functions(const Vector<uint8_t> &p_spirv, LocalVector<bool> &r_named) {
+	constexpr uint32_t HEADER_WORDS = 5;
+	constexpr uint32_t OP_FUNCTION = 54;
+	const uint32_t *words = reinterpret_cast<const uint32_t *>(p_spirv.ptr());
+	const uint32_t word_count = p_spirv.size() / sizeof(uint32_t);
+	if (word_count <= HEADER_WORDS) {
+		return false;
+	}
+	r_named.resize_initialized(words[3]); // The bound: every id is below it.
+	constexpr uint32_t OP_CAPABILITY = 17;
+	constexpr uint32_t CAPABILITY_BUFFER_ADDRESSES = 5347;
+	bool in_functions = false;
+	for (uint32_t at = HEADER_WORDS; at < word_count;) {
+		const uint32_t length = words[at] >> 16;
+		ERR_FAIL_COND_V_MSG(length == 0 || at + length > word_count, false, "A SPIR-V instruction ends past its module.");
+		if ((words[at] & 0xFFFF) == OP_CAPABILITY && length > 1 && words[at + 1] == CAPABILITY_BUFFER_ADDRESSES) {
+			// It reads memory by address, which no binding shows: it waits for all that is bound, as the best there is.
+			return false;
+		}
+		in_functions = in_functions || (words[at] & 0xFFFF) == OP_FUNCTION;
+		for (uint32_t i = at + 1; in_functions && i < at + length; i++) {
+			if (words[i] < r_named.size()) {
+				r_named[words[i]] = true;
+			}
+		}
+		at += length;
+	}
+	return true;
+}
+
 static RenderingDeviceCommons::TextureType _spv_image_dim_to_texture_type(SpvDim p_dim, bool p_arrayed) {
 	switch (p_dim) {
 		case SpvDim1D:
@@ -329,10 +362,10 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 					RDC::SHADER_STAGE_MISS_BIT |
 					RDC::SHADER_STAGE_INTERSECTION_BIT |
 					RDC::SHADER_STAGE_CALLABLE_BIT;
-		} else if (stage == RDC::SHADER_STAGE_VERTEX || stage == RDC::SHADER_STAGE_FRAGMENT || stage == RDC::SHADER_STAGE_TASK || stage == RDC::SHADER_STAGE_MESH) {
+		} else if (stage == RDC::SHADER_STAGE_VERTEX || stage == RDC::SHADER_STAGE_FRAGMENT || stage == RDC::SHADER_STAGE_TASK || stage == RDC::SHADER_STAGE_MESH || p_spirv[i].raster_set_layouts) {
 			// Raster uniforms are visible to the vertex and fragment stages whichever uses them, so that the vertex and
 			// mesh shading variants of a shader share uniform set formats; the Vulkan driver makes vertex visibility
-			// cover the task and mesh stages where mesh shading is enabled.
+			// cover the task and mesh stages where mesh shading is enabled, and the compute stage (raster_set_layouts).
 			uniform_stage_flags = RDC::SHADER_STAGE_VERTEX_BIT | RDC::SHADER_STAGE_FRAGMENT_BIT;
 		} else {
 			uniform_stage_flags = stage_flag;
@@ -365,6 +398,13 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 			if (binding_count > 0) {
 				// Parse bindings.
 
+				LocalVector<bool> named_ids;
+				bool ids_known = false;
+				const bool pre_raster_stage = stage != RDC::SHADER_STAGE_FRAGMENT;
+				if (pre_raster_stage && pipeline_type == RDC::PIPELINE_TYPE_RASTERIZATION) {
+					ids_known = _spirv_ids_named_in_functions(p_spirv[i].spirv, named_ids);
+				}
+
 				Vector<SpvReflectDescriptorBinding *> bindings;
 				bindings.resize(binding_count);
 				result = spvReflectEnumerateDescriptorBindings(&module, &binding_count, bindings.ptrw());
@@ -377,6 +417,7 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 
 					ReflectUniform uniform;
 					uniform.set_spv_reflect(stage, &binding);
+					uniform.pre_raster = pre_raster_stage && (!ids_known || (binding.spirv_id < named_ids.size() && named_ids[binding.spirv_id]));
 
 					bool need_array_dimensions = false;
 					bool need_block_size = false;
@@ -516,6 +557,8 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 									break;
 								}
 
+								reflection.uniform_sets[set][k].pre_raster |= uniform.pre_raster;
+
 								// Verify that it's the same size (unless unbounded).
 								ERR_FAIL_COND_V_MSG(reflection.uniform_sets[set][k].length != uniform.length && !uniform.unbounded, FAILED,
 										"On shader stage '" + String(RDC::SHADER_STAGE_NAMES[stage]) + "', uniform '" + binding.name + "' trying to reuse location for set=" + itos(set) + ", binding=" + itos(uniform.binding) + " with different uniform size.");
@@ -540,7 +583,7 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 						}
 					}
 
-					if (pipeline_type == RDC::PIPELINE_TYPE_RASTERIZATION) {
+					if (pipeline_type == RDC::PIPELINE_TYPE_RASTERIZATION || p_spirv[i].raster_set_layouts) {
 						// Exactly vertex + fragment, also when the task or mesh stage declares it first.
 						uniform.stages = uniform_stage_flags;
 					} else {
@@ -704,7 +747,7 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 						"Reflection of SPIR-V shader stage '" + String(RDC::SHADER_STAGE_NAMES[p_spirv[i].shader_stage]) + "': Push constant block must be the same across shader stages.");
 
 				reflection.push_constant_size = pconstants[0]->size;
-				reflection.push_constant_stages.set_flag(uniform_stage_flags);
+				reflection.push_constant_stages.set_flag(p_spirv[i].raster_set_layouts ? BitField<RDC::ShaderStage>(stage_flag) : uniform_stage_flags);
 
 				//print_line("Stage: " + String(RDC::SHADER_STAGE_NAMES[stage]) + " push constant of size=" + itos(push_constant.push_constant_size));
 			}
@@ -752,6 +795,7 @@ void RenderingShaderContainer::set_from_shader_reflection(const ReflectShader &p
 			binding_data.unbounded = uint32_t(uniform.unbounded);
 			binding_data.texture_type = uniform.texture_type;
 			binding_data.texture_format = uniform.texture_format;
+			binding_data.pre_raster = uint32_t(uniform.pre_raster);
 			reflection_binding_set_uniforms_data.push_back(binding_data);
 		}
 
@@ -824,6 +868,7 @@ RenderingDeviceCommons::ShaderReflection RenderingShaderContainer::get_shader_re
 			uniform.stages = binding.stages;
 			uniform.texture_type = binding.texture_type;
 			uniform.texture_format = binding.texture_format;
+			uniform.pre_raster = binding.pre_raster;
 		}
 	}
 
@@ -1072,7 +1117,7 @@ bool RenderingShaderContainer::compress_code(const uint8_t *p_decompressed_bytes
 	return true;
 }
 
-bool RenderingShaderContainer::decompress_code(const uint8_t *p_compressed_bytes, uint32_t p_compressed_size, uint32_t p_compressed_flags, uint8_t *p_decompressed_bytes, uint32_t p_decompressed_size) const {
+bool RenderingShaderContainer::decompress_code(const uint8_t *p_compressed_bytes, uint32_t p_compressed_size, uint32_t p_compressed_flags, uint8_t *p_decompressed_bytes, uint32_t p_decompressed_size) {
 	DEV_ASSERT(p_compressed_bytes != nullptr);
 	DEV_ASSERT(p_compressed_size > 0);
 	DEV_ASSERT(p_decompressed_bytes != nullptr);

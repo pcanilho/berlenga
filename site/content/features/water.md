@@ -9,6 +9,7 @@ share: "ocean-swell.jpg"
 ## Light in water
 
 - **Water on phones** (no setting): water surfaces, rivers, waterfalls, wakes and floating bodies need no PhysX, so they build for Android, iOS, macOS and the web, and render with their reflections on the Mobile renderer.
+- **Water in VR** (no setting): the sea and lakes draw for both eyes in Forward+ and Mobile.
 - **Shadows on water** (always on): rivers, lakes and the sea take shadows from terrain, objects and clouds in raster, as they already do under path tracing, on the surface and inside the water, seen from above or below; path traced shadows pass through the water, so a shallow bed takes the depth's tint on the way down as well as up. The open sea's raster colour matches the path tracer's. At a low sun, waves shade their own lee sides (`wave_shadows`).
 - **Refraction** (`rendering/pathtracing/refraction`): water and glass blocks bend light by their IOR, with total internal reflection and depth tint; glTF `KHR_materials_volume`, `KHR_materials_ior`.
 - **Two-layer refraction** (`rendering/transparency/refraction_second_layer`): in raster, water and glass refract the water or glass behind them, so a pool shows through a falling stream.
@@ -26,7 +27,7 @@ share: "ocean-swell.jpg"
 
   *Murky water: a green glow fills the deep end.*
 
-- **Caustics** (`rendering/pathtracing/caustics`; raster `caustics_enabled`, `foam_shade`; `physics/physx_3d/water/caustics_map_size`): sunlight lines under rippled water. In raster, sunlight focused by the waves moves over the bed under clear water, following the scene's sun, and foam shades the sand beneath it while gaps in the swash lace stay lit, as under path tracing.
+- **Caustics** (`rendering/pathtracing/caustics`, `caustics_by_need`; raster `caustics_enabled`, `foam_shade`; `physics/physx_3d/water/caustics_map_size`): sunlight lines under rippled water. In raster, sunlight focused by the waves moves over the bed under clear water, following the scene's sun, and foam shades the sand beneath it while gaps in the swash lace stay lit, as under path tracing.
 
   ![A rippled pool, caustics off and on](media/caustics.jpg)
 
@@ -61,7 +62,7 @@ share: "ocean-swell.jpg"
 
   *Wave spreading: cos² gave long parallel crests; the measured spreading breaks them up, and swell adds long crests back.*
 
-- **One-pass ocean transform** (`physics/physx_3d/water/shared_memory_fft`): each wave layer's transform runs whole in shared memory, two passes a step instead of one per stage; the same waves.
+- **One-pass ocean transform** (`physics/physx_3d/water/shared_memory_fft`): each wave layer's transform runs whole in shared memory, two passes a step instead of one per stage, eight points at a time in registers; the same waves.
 
 - **Whitecaps by wind speed** (`whitecap_auto`; `whitecap_cover_scale`): whitecap cover follows the wind speed as measured at sea (Monahan 1980), whatever the wave settings.
 
@@ -167,7 +168,7 @@ share: "ocean-swell.jpg"
   *Run-up: the wash climbs the sand and drains back.*
 
 - **Wave groups** (`shore_wave_groups`): shore waves arrive in sets with their own Rayleigh heights, so each breaks at its own place.
-- **Plunging breakers** (`shore_wave_curl`, `shore_spray`, `shore_spray_amount`): the crest throws a sheet of water that lands ahead and sinks into the bore, with spray where it is thin and where it lands.
+- **Plunging breakers** (`shore_wave_curl`, `shore_spray`, `shore_spray_amount`): the crest throws a sheet of water that lands ahead and sinks into the bore, with spray where it is thin and where it lands. Torn foam streams with the thrown water, and the sheet has ridges and a ragged edge.
 
   ![A plunging breaker throwing a sheet of water with spray, raster](media/shore-curl.jpg)
 

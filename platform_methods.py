@@ -167,8 +167,11 @@ def combine_libs_apple_embedded(target, source, env):
         libtool = "$APPLE_TOOLCHAIN_PATH/usr/bin/${apple_target_triple}libtool"
     else:
         libtool = "$APPLE_TOOLCHAIN_PATH/usr/bin/libtool"
+    # Prebuilt libraries (PhysX for the simulators) can hold several architectures: keep only this build's, or
+    # lipo() finds the same architecture in two archives.
     env.Execute(
-        libtool + ' -static -o "' + lib_path + '" ' + " ".join([('"' + lib.srcnode().abspath + '"') for lib in source])
+        f'{libtool} -static -arch_only {env["arch"]} -o "{lib_path}" '
+        + " ".join([('"' + lib.srcnode().abspath + '"') for lib in source])
     )
 
 

@@ -125,6 +125,8 @@ public:
 		API_AVAILABLE(macos(26.0), ios(26.0))
 		virtual MTL::ResidencySet *get_residency_set() const = 0;
 		void set_max_fps(int p_max_fps) { present_minimum_duration = p_max_fps ? 1.0 / p_max_fps : 0.0; }
+		// How long the next frame stays on screen at least. On iPhone and iPad also tells SteadyFrameRate when the drawable got there.
+		double pace_drawable(MTL::Drawable *p_drawable) const;
 	};
 
 	MTL::Device *get_metal_device() const {

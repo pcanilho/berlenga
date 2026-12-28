@@ -1412,7 +1412,7 @@ RDD::TextureID RenderingDeviceDriverD3D12::texture_create(const TextureFormat &p
 	// Usage.
 	if ((p_format.usage_bits & TEXTURE_USAGE_COLOR_ATTACHMENT_BIT)) {
 		resource_desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-	} else {
+	} else if (!(p_format.usage_bits & TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) { // Depth-stencil and unordered access exclude each other.
 		if ((p_format.usage_bits & TEXTURE_USAGE_CAN_COPY_TO_BIT) && _unordered_access_supported_by_format(p_format.format)) {
 			resource_desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS; // For clearing via UAV.
 		}
@@ -1428,6 +1428,8 @@ RDD::TextureID RenderingDeviceDriverD3D12::texture_create(const TextureFormat &p
 		ERR_FAIL_V_MSG(TextureID(), "CPU readable textures are unsupported on D3D12.");
 	}
 	if ((p_format.usage_bits & TEXTURE_USAGE_VRS_ATTACHMENT_BIT) && (p_format.usage_bits & TEXTURE_USAGE_VRS_FRAGMENT_SHADING_RATE_BIT)) {
+		// A shading rate image can't be a render target (DirectX-Specs, Variable Rate Shading, "Screen Space Image").
+		ERR_FAIL_COND_V_MSG(p_format.usage_bits & TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, TextureID(), "A shading rate image can't be a color attachment on Direct3D 12.");
 		// For VRS images we can't use the typeless format.
 		resource_desc.Format = DXGI_FORMAT_R8_UINT;
 	}
@@ -2319,6 +2321,32 @@ static void _rd_stages_and_access_to_d3d12(BitField<RDD::PipelineStageBits> p_st
 	}
 }
 
+// A global barrier can't name accesses on one side only: with D3D12_BARRIER_ACCESS_COMMON before it, any other access after
+// it fails the whole command list (debug layer message 1331). The generic memory accesses (what the graph asks for when it
+// doesn't know the writer) have no bit of their own here, so they take in every access on both sides.
+static void _rd_memory_barrier_to_d3d12(BitField<RDD::PipelineStageBits> p_src_stages, BitField<RDD::PipelineStageBits> p_dst_stages, const RDD::MemoryAccessBarrier &p_barrier, D3D12_GLOBAL_BARRIER &r_barrier) {
+	_rd_stages_and_access_to_d3d12(p_src_stages, RDD::TEXTURE_LAYOUT_MAX, p_barrier.src_access, r_barrier.SyncBefore, r_barrier.AccessBefore);
+	_rd_stages_and_access_to_d3d12(p_dst_stages, RDD::TEXTURE_LAYOUT_MAX, p_barrier.dst_access, r_barrier.SyncAfter, r_barrier.AccessAfter);
+
+	const BitField<RDD::BarrierAccessBits> accesses = p_barrier.src_access | p_barrier.dst_access;
+	const bool generic = accesses.has_flag(RDD::BARRIER_ACCESS_MEMORY_READ_BIT) || accesses.has_flag(RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT);
+	if (!generic && r_barrier.AccessBefore != D3D12_BARRIER_ACCESS_COMMON && r_barrier.AccessAfter != D3D12_BARRIER_ACCESS_COMMON) {
+		return;
+	}
+
+	// The stages as they are, not only those of the accesses that were named. The scope of storage clears can't go with
+	// D3D12_BARRIER_ACCESS_COMMON (the debug layer refuses it, whatever the specification's list says): all work includes it.
+	const auto any_access_scope = [](BitField<RDD::PipelineStageBits> p_stages) {
+		D3D12_BARRIER_SYNC sync = D3D12_BARRIER_SYNC_NONE;
+		_rd_stages_to_d3d12(p_stages, sync);
+		return sync == D3D12_BARRIER_SYNC_NONE || (sync & D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW) ? D3D12_BARRIER_SYNC_ALL : sync;
+	};
+	r_barrier.SyncBefore = any_access_scope(p_src_stages);
+	r_barrier.SyncAfter = any_access_scope(p_dst_stages);
+	r_barrier.AccessBefore = D3D12_BARRIER_ACCESS_COMMON;
+	r_barrier.AccessAfter = D3D12_BARRIER_ACCESS_COMMON;
+}
+
 static D3D12_BARRIER_LAYOUT _rd_texture_layout_to_d3d12_barrier_layout(RDD::TextureLayout p_texture_layout, D3D12_COMMAND_LIST_TYPE p_list_type) {
 	// Copy queues can only use COMMON or UNDEFINED layouts - they don't support COPY_SOURCE/COPY_DEST with enhanced barriers.
 	if (p_list_type == D3D12_COMMAND_LIST_TYPE_COPY) {
@@ -2394,9 +2422,7 @@ void RenderingDeviceDriverD3D12::command_pipeline_barrier(CommandBufferID p_cmd_
 
 	D3D12_GLOBAL_BARRIER global_barrier = {};
 	for (uint32_t i = 0; i < p_memory_barriers.size(); i++) {
-		const MemoryAccessBarrier &memory_barrier = p_memory_barriers[i];
-		_rd_stages_and_access_to_d3d12(p_src_stages, RDD::TEXTURE_LAYOUT_MAX, memory_barrier.src_access, global_barrier.SyncBefore, global_barrier.AccessBefore);
-		_rd_stages_and_access_to_d3d12(p_dst_stages, RDD::TEXTURE_LAYOUT_MAX, memory_barrier.dst_access, global_barrier.SyncAfter, global_barrier.AccessAfter);
+		_rd_memory_barrier_to_d3d12(p_src_stages, p_dst_stages, p_memory_barriers[i], global_barrier);
 		global_barriers.push_back(global_barrier);
 	}
 
@@ -3283,7 +3309,7 @@ RDD::FramebufferID RenderingDeviceDriverD3D12::_framebuffer_create(RenderPassID 
 	fb_info->dsv_alloc = dsv_alloc;
 
 	fb_info->attachments_handle_inds.resize(p_attachments.size());
-	fb_info->attachments.reserve(num_color + num_depth_stencil);
+	fb_info->attachments.resize(p_attachments.size()); // By the render pass's indices; none for the shading rate image.
 
 	uint32_t color_idx = 0;
 	uint32_t depth_stencil_idx = 0;
@@ -3299,14 +3325,14 @@ RDD::FramebufferID RenderingDeviceDriverD3D12::_framebuffer_create(RenderPassID 
 			device->CreateRenderTargetView(tex_info->resource, &rtv_desc, get_cpu_handle(fb_info->rtv_alloc.cpu_handle, color_idx, rtv_descriptor_heap_pool.increment_size));
 
 			fb_info->attachments_handle_inds[i] = color_idx;
-			fb_info->attachments.push_back(p_attachments[i]);
+			fb_info->attachments[i] = p_attachments[i];
 			color_idx++;
 		} else if ((tex_info->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) {
 			D3D12_DEPTH_STENCIL_VIEW_DESC dsv_desc = _make_dsv_for_texture(tex_info, 0, 0, UINT32_MAX);
 			device->CreateDepthStencilView(tex_info->resource, &dsv_desc, get_cpu_handle(fb_info->dsv_alloc.cpu_handle, depth_stencil_idx, dsv_descriptor_heap_pool.increment_size));
 
 			fb_info->attachments_handle_inds[i] = depth_stencil_idx;
-			fb_info->attachments.push_back(p_attachments[i]);
+			fb_info->attachments[i] = p_attachments[i];
 			depth_stencil_idx++;
 		} else if (i == vrs_index) {
 			fb_info->vrs_attachment = p_attachments[i];
@@ -3315,7 +3341,7 @@ RDD::FramebufferID RenderingDeviceDriverD3D12::_framebuffer_create(RenderPassID 
 		}
 	}
 
-	DEV_ASSERT(fb_info->attachments.size() == color_idx + depth_stencil_idx);
+	DEV_ASSERT(color_idx == num_color && depth_stencil_idx == num_depth_stencil);
 	DEV_ASSERT((fb_info->vrs_attachment.id != 0) == (vrs_index != UINT32_MAX));
 
 	return FramebufferID(fb_info);
@@ -3943,13 +3969,15 @@ void RenderingDeviceDriverD3D12::command_clear_buffer(CommandBufferID p_cmd_buff
 	}
 
 	D3D12_UNORDERED_ACCESS_VIEW_DESC uav_desc = {};
-	uav_desc.Format = DXGI_FORMAT_R32_TYPELESS;
+	// A raw view starts at a multiple of 16 bytes, a typed one at any element.
+	const bool raw = p_offset % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT == 0;
+	uav_desc.Format = raw ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_R32_UINT;
 	uav_desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
 	uav_desc.Buffer.FirstElement = p_offset / 4;
 	uav_desc.Buffer.NumElements = p_size / 4;
 	uav_desc.Buffer.StructureByteStride = 0;
 	uav_desc.Buffer.CounterOffsetInBytes = 0;
-	uav_desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+	uav_desc.Buffer.Flags = raw ? D3D12_BUFFER_UAV_FLAG_RAW : D3D12_BUFFER_UAV_FLAG_NONE;
 	device->CreateUnorderedAccessView(
 			buf_info->resource,
 			nullptr,
@@ -4438,6 +4466,9 @@ void RenderingDeviceDriverD3D12::command_begin_render_pass(CommandBufferID p_cmd
 		// Screen framebuffers must perform this transition even if enhanced barriers are supported.
 		for (uint32_t i = 0; i < fb_info->attachments.size(); i++) {
 			TextureInfo *tex_info = (TextureInfo *)fb_info->attachments[i].id;
+			if (!tex_info) {
+				continue; // The shading rate image, below.
+			}
 			if ((tex_info->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) {
 				_transition_subresources(tex_info, D3D12_RESOURCE_STATE_RENDER_TARGET);
 			} else if ((tex_info->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) {
@@ -4474,7 +4505,7 @@ void RenderingDeviceDriverD3D12::command_begin_render_pass(CommandBufferID p_cmd
 			aspect_layout.expected_layout = attachment.initial_layout;
 		}
 
-		if (attachment.load_op == ATTACHMENT_LOAD_OP_DONT_CARE) {
+		if (attachment.load_op == ATTACHMENT_LOAD_OP_DONT_CARE && fb_info->attachments[i]) {
 			const TextureInfo *tex_info = (const TextureInfo *)fb_info->attachments[i].id;
 			_discard_texture_subresources(tex_info, cmd_buf_info);
 		}
@@ -4485,6 +4516,7 @@ void RenderingDeviceDriverD3D12::command_begin_render_pass(CommandBufferID p_cmd
 			D3D12_SHADING_RATE_COMBINER_PASSTHROUGH,
 			D3D12_SHADING_RATE_COMBINER_OVERRIDE,
 		};
+		cmd_buf_info->cmd_list_5->RSSetShadingRateImage(((const TextureInfo *)fb_info->vrs_attachment.id)->resource);
 		cmd_buf_info->cmd_list_5->RSSetShadingRate(D3D12_SHADING_RATE_1X1, COMBINERS);
 		cmd_buf_info->render_pass_state.full_rate_shading = false;
 	}
@@ -4583,6 +4615,9 @@ void RenderingDeviceDriverD3D12::_render_pass_enhanced_barriers_flush(CommandBuf
 		RenderPassState::AttachmentLayout &attachment_layout = cmd_buf_info->render_pass_state.attachment_layouts[i];
 		TextureID tex = cmd_buf_info->render_pass_state.fb_info->attachments[i];
 		TextureInfo *tex_info = (TextureInfo *)tex.id;
+		if (!tex_info) {
+			continue; // The shading rate image keeps its layout.
+		}
 
 		for (uint32_t j = 0; j < TEXTURE_ASPECT_MAX; j++) {
 			RenderPassState::AttachmentLayout::AspectLayout &aspect_layout = attachment_layout.aspect_layouts[j];
@@ -4732,7 +4767,7 @@ void RenderingDeviceDriverD3D12::command_end_render_pass(CommandBufferID p_cmd_b
 
 	if (!barrier_capabilities.enhanced_barriers_supported) {
 		for (uint32_t i = 0; i < pass_info->attachments.size(); i++) {
-			if (pass_info->attachments[i].store_op == ATTACHMENT_STORE_OP_DONT_CARE) {
+			if (pass_info->attachments[i].store_op == ATTACHMENT_STORE_OP_DONT_CARE && fb_info->attachments[i]) {
 				TextureInfo *tex_info = (TextureInfo *)fb_info->attachments[i].id;
 				if ((tex_info->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) {
 					_transition_subresources(tex_info, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -4758,7 +4793,7 @@ void RenderingDeviceDriverD3D12::command_end_render_pass(CommandBufferID p_cmd_b
 	_render_pass_enhanced_barriers_flush(p_cmd_buffer);
 
 	for (uint32_t i = 0; i < pass_info->attachments.size(); i++) {
-		if (pass_info->attachments[i].store_op == ATTACHMENT_STORE_OP_DONT_CARE) {
+		if (pass_info->attachments[i].store_op == ATTACHMENT_STORE_OP_DONT_CARE && fb_info->attachments[i]) {
 			const TextureInfo *tex_info = (const TextureInfo *)fb_info->attachments[i].id;
 			_discard_texture_subresources(tex_info, cmd_buf_info);
 		}
@@ -5343,6 +5378,7 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 		(&pipeline_desc.RasterizerState)->DepthBias = p_rasterization_state.depth_bias_constant_factor;
 		(&pipeline_desc.RasterizerState)->DepthBiasClamp = p_rasterization_state.depth_bias_clamp;
 		(&pipeline_desc.RasterizerState)->SlopeScaledDepthBias = p_rasterization_state.depth_bias_slope_factor;
+	} else {
 		(&pipeline_desc.RasterizerState)->DepthBias = 0;
 		(&pipeline_desc.RasterizerState)->DepthBiasClamp = 0.0f;
 		(&pipeline_desc.RasterizerState)->SlopeScaledDepthBias = 0.0f;
@@ -6057,13 +6093,17 @@ bool RenderingDeviceDriverD3D12::has_feature(Features p_feature) {
 		case SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS:
 			return true;
 		case SUPPORTS_BUFFER_DEVICE_ADDRESS:
-			return true;
+			return false; // Buffers have addresses, but DXIL has no pointers: shaders can't read through them.
+		case SUPPORTS_PARTIAL_DEPTH_COPIES:
+			return misc_features_support.partial_depth_copies_supported;
 		case SUPPORTS_IMAGE_ATOMIC_32_BIT:
 			return true;
 		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
 			return true; // Device creation requires TypedUAVLoadAdditionalFormats.
 		case SUPPORTS_VULKAN_MEMORY_MODEL:
 			return false;
+		case SUPPORTS_FRAGMENT_PIPELINE_STORES:
+			return true;
 		case SUPPORTS_POINT_SIZE:
 			return false;
 		case SUPPORTS_HDR_OUTPUT:
@@ -6361,6 +6401,7 @@ Error RenderingDeviceDriverD3D12::_check_capabilities() {
 	res = device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, &options2, sizeof(options2));
 	if (SUCCEEDED(res)) {
 		misc_features_support.depth_bounds_supported = options2.DepthBoundsTestSupported;
+		misc_features_support.partial_depth_copies_supported = options2.ProgrammableSamplePositionsTier != D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED;
 	}
 
 	D3D12_FEATURE_DATA_D3D12_OPTIONS3 options3 = {};
@@ -6392,7 +6433,9 @@ Error RenderingDeviceDriverD3D12::_check_capabilities() {
 				fsr_capabilities.primitive_supported = true;
 				fsr_capabilities.attachment_supported = true;
 				fsr_capabilities.min_texel_size = Size2i(options6.ShadingRateImageTileSize, options6.ShadingRateImageTileSize);
-				fsr_capabilities.max_texel_size = Size2i(8, 8);
+				fsr_capabilities.max_texel_size = fsr_capabilities.min_texel_size; // The device has one tile size.
+				fsr_capabilities.max_fragment_size = options6.AdditionalShadingRatesSupported ? Size2i(4, 4) : Size2i(2, 2);
+				fsr_capabilities.attachment_drawable = false;
 			}
 		}
 	}

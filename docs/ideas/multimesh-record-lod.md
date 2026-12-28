@@ -51,3 +51,21 @@ builds and caches each level once per surface for static meshes.
 
 On the meadow and valley with `multimesh_merged_blas_max_triangles=256` and `mesh_lod` on: `mesh_lod_per_record`
 on vs off, trace time and a perf_gate still at 2560x1440. The default for `mesh_lod` itself stays off until then.
+
+## Mesh instances (24 Dec 2026)
+
+A mesh instance with levels of detail was refused a persistent slot, because its level follows the camera, so it was
+gathered and written every frame, camera still or not. In the path traced valley (4090 log) about 3,500 entries a frame
+were, and the plants' own nodes are the largest group: 1,145 mesh instances with 27 of the slope's 335 plant tiles loaded.
+
+They now use the rule the MultiMesh slots above have: a slot keeps, beside the camera's position, the shortest distance
+from its instance to a level's switch, and is written again once the camera or the instance has moved that far. It is
+the usual hysteresis-free bound on a distance-based level (a moved point's distance changes by at most the move), so the
+level never differs from a fresh one. `persistent_mm --scene=lods` walks a camera past the switches with slots on and
+off: 0 px differ, and `BERLENGA_PERSISTENT_VALIDATE=1` finds a wrong bound at once (it did, with the bound removed).
+
+A log line naming why each mesh instance was written (`RT_TLAS_MESH_REFUSE`, `BERLENGA_TLAS_CPU_STATS`) then showed that
+the valley's 1,145 were not these: 1,104 of them are terrain and sward pieces whose vertex() makes their shape, traced
+from a capture. Those keep their slots too now, for as long as every surface keeps the capture it was written with
+(`RenderRaytracing::mesh_captures_rest()`): no new capture this frame, its last positions caught up, and a BLAS nothing
+rebuilds. `persistent_mm --scene=shaped`: 32 of 40 pieces kept, the 8 that sway written, 0 px differ.

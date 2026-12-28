@@ -40,6 +40,7 @@
 #include "core/os/os.h"
 #include "core/version.h"
 #include "scene/main/scene_tree.h"
+#include "scene/resources/shader_replacement.h"
 #include "scene/resources/texture.h"
 #include "servers/rendering/rain_ripples_glsl.gen.h"
 #include "servers/rendering/rendering_rt_material_state.h"
@@ -387,7 +388,32 @@ bool ShaderMaterial::_property_get_revert(const StringName &p_name, Variant &r_p
 	return false;
 }
 
+void ShaderMaterial::set_shader_when_ready(const Ref<Shader> &p_shader) {
+	if (shader_replacement.is_valid() && shader_replacement->is_pending() && shader_replacement->get_shader(0) == p_shader) {
+		return;
+	}
+	if (p_shader.is_null() || p_shader == shader || shader.is_null() || _get_material().is_null() || !ShaderReplacement::is_wanted()) {
+		set_shader(p_shader);
+		return;
+	}
+	if (shader_replacement.is_valid()) {
+		shader_replacement->cancel();
+	}
+	shader_replacement.instantiate();
+	shader_replacement->add(p_shader, shader->get_rid());
+	shader_replacement->start(callable_mp(this, &ShaderMaterial::_shader_replacement_ready));
+}
+
+void ShaderMaterial::_shader_replacement_ready() {
+	set_shader(Ref<Shader>(shader_replacement->get_shader(0)));
+}
+
 void ShaderMaterial::set_shader(const Ref<Shader> &p_shader) {
+	if (shader_replacement.is_valid()) {
+		shader_replacement->cancel();
+		shader_replacement.unref();
+	}
+
 	// Only connect/disconnect the signal when running in the editor.
 	// This can be a slow operation, and `notify_property_list_changed()` (which is called by `_shader_changed()`)
 	// does nothing in non-editor builds anyway. See GH-34741 for details.
@@ -494,6 +520,7 @@ void ShaderMaterial::_check_material_rid() const {
 
 void ShaderMaterial::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_shader", "shader"), &ShaderMaterial::set_shader);
+	ClassDB::bind_method(D_METHOD("set_shader_when_ready", "shader"), &ShaderMaterial::set_shader_when_ready);
 	ClassDB::bind_method(D_METHOD("get_shader"), &ShaderMaterial::get_shader);
 	ClassDB::bind_method(D_METHOD("set_shader_parameter", "param", "value"), &ShaderMaterial::set_shader_parameter);
 	ClassDB::bind_method(D_METHOD("get_shader_parameter", "param"), &ShaderMaterial::get_shader_parameter);
@@ -614,6 +641,15 @@ void BaseMaterial3D::init_shaders() {
 		map_rect["type"] = "vec4";
 		map_rect["value"] = Vector4();
 		GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/weather_map_rect", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), map_rect);
+		{
+			// Whether anything lies on each of these maps (EmptyEffectMaps): true until a map's node says otherwise.
+			Dictionary lies;
+			lies["type"] = "bool";
+			lies["value"] = true;
+			for (const char *g : { "weather_wet_lies", "weather_frost_lies", "weather_rain_lies", "weather_contact_lies", "weather_spray_lies", "plant_mud_lies", "snow_near_lies", "snow_world_lies" }) {
+				GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, String("shader_globals/") + g, PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), lies);
+			}
+		}
 		// Its contact wetness (wet where water has been): a fine square round the camera.
 		GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/weather_contact_map", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), state_map);
 		GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/weather_contact_rect", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), map_rect);
@@ -793,10 +829,11 @@ void BaseMaterial3D::finish_shaders() {
 // hit shader.
 String BaseMaterial3D::get_frost_sampling_code() {
 	return R"(global uniform sampler2D weather_frost_map;
+global uniform bool weather_frost_lies; // something is frosted or rimed (EmptyEffectMaps), as the other maps' own
 
 // Hoarfrost on exposed surfaces (WeatherMap3D dew_and_frost), mm of water; 0 with no weather map.
 float weather_frost_at(vec3 p_world_pos) {
-	if (weather_map_rect.z <= 0.0) {
+	if (weather_map_rect.z <= 0.0 || !weather_frost_lies) {
 		return 0.0;
 	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_frost_map, 0));
@@ -807,7 +844,7 @@ float weather_frost_at(vec3 p_world_pos) {
 // Rime on twigs and edges (WeatherMap3D rime): mm along the horizontal way into the wind it grew from (x, z); zero
 // with no weather map.
 vec2 weather_rime_at(vec3 p_world_pos) {
-	if (weather_map_rect.z <= 0.0) {
+	if (weather_map_rect.z <= 0.0 || !weather_frost_lies) {
 		return vec2(0.0);
 	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_frost_map, 0));
@@ -817,11 +854,12 @@ vec2 weather_rime_at(vec3 p_world_pos) {
 
 global uniform sampler2D weather_spray_map;
 global uniform vec4 weather_spray_rect;
+global uniform bool weather_spray_lies;
 
 // Sea salt on surfaces (WeatherMap3D sea_spray) as 1 - exp(-g/m2 / 10), 0..1; 0 outside its square, easing out over
 // the square's outer twentieth.
 float weather_salt_at(vec3 p_world_pos) {
-	if (weather_spray_rect.z <= 0.0) {
+	if (weather_spray_rect.z <= 0.0 || !weather_spray_lies) {
 		return 0.0;
 	}
 	vec2 uv = (p_world_pos.xz - weather_spray_rect.xy) / weather_spray_rect.zw;
@@ -839,11 +877,13 @@ String BaseMaterial3D::get_wetness_functions_code(bool p_from_weather) {
 global uniform vec4 weather_map_rect;
 global uniform sampler2D weather_contact_map;
 global uniform vec4 weather_contact_rect;
+global uniform bool weather_wet_lies;
+global uniform bool weather_contact_lies;
 
 // Wet where water has been (WeatherMap3D contact wetness, 0..1); 0 outside its square, easing out
 // over the square's outer tenth so its edge never shows.
 float weather_contact_wetness_at(vec3 p_world_pos) {
-	if (weather_contact_rect.z <= 0.0) {
+	if (weather_contact_rect.z <= 0.0 || !weather_contact_lies) {
 		return 0.0;
 	}
 	vec2 uv = (p_world_pos.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
@@ -878,9 +918,13 @@ float weather_wetness_at(vec3 p_world_pos, float p_contact_shape) {
 	if (weather_map_rect.z <= 0.0) {
 		return 0.0;
 	}
+	float contact = weather_contact_wetness_at(p_world_pos) * p_contact_shape;
+	if (!weather_wet_lies) {
+		return max(contact, 0.0);
+	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
 	vec2 uv = clamp((p_world_pos.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-	return max(textureLod(weather_state_map, uv, 0.0).g, weather_contact_wetness_at(p_world_pos) * p_contact_shape);
+	return max(textureLod(weather_state_map, uv, 0.0).g, contact);
 }
 float weather_wetness_at(vec3 p_world_pos) {
 	return weather_wetness_at(p_world_pos, 1.0);
@@ -1005,12 +1049,13 @@ String BaseMaterial3D::get_rain_functions_code(bool p_from_weather) {
 		code += R"(
 global uniform sampler2D weather_rain_map; // precipitation mm/h, canopy wetness, canopy drip mm/h
 global uniform vec4 weather_rain_rect; // x, z, size; size 0 = no weather
+global uniform bool weather_rain_lies; // it rains, or canopies hold or drip water, somewhere on the map
 global uniform vec4 weather_precip_phase; // ground air temperature (C), lapse (K/m), humidity, ground height (m)
 global uniform vec4 weather_warm_nose; // warm layer aloft: peak (C, 0 none), base (m above the ground)
 global uniform vec4 weather_rain_fallback; // with no weather map: x the rain RainFall3D falls (mm/h liquid)
 
 vec4 weather_rain_sample(vec3 p_world_pos) {
-	if (weather_rain_rect.z <= 0.0) {
+	if (weather_rain_rect.z <= 0.0 || !weather_rain_lies) {
 		return vec4(0.0);
 	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_rain_map, 0));
@@ -1121,14 +1166,14 @@ float weather_glaze_apply(float p_mm, float p_porosity, float p_metallic, inout 
 
 String BaseMaterial3D::get_snow_functions_code(bool p_from_weather) {
 	String code;
-	// Read by snow_glint_apply_specular() under the path tracer, with or without a snowpack.
-	code += "global uniform bool snow_exact_glints;\n";
 	if (p_from_weather) {
 		code += R"(global uniform sampler2D snow_map;
 global uniform sampler2D snow_catch_map;
 global uniform vec4 snow_map_rect;
 global uniform sampler2D snow_world_map;
 global uniform vec4 snow_world_rect;
+global uniform bool snow_near_lies; // on the ground or in the crowns, anywhere in the near square; and in the world tier
+global uniform bool snow_world_lies;
 
 // A cover map read with a cubic B-spline (four bilinear taps, Sigg and Hadwiger 2005, GPU Gems 2 ch. 20), so a
 // cell's edge is a smooth curve, not the corners and straight runs of the bilinear read.
@@ -1223,6 +1268,9 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 	float crown = 0.0;
 	float crown_load = 0.0;
 	float cell = 1.0; // m, the cell of the map that answers (blended across the square's fade)
+	if (!snow_near_lies && !snow_world_lies) {
+		return vec4(0.0, 0.85, 0.0, 0.0); // both only when both are bare: the near square hides the world tier's snow
+	}
 	if (snow_world_rect.z > 0.0) {
 		vec2 wuv = (p_world_pos.xz - snow_world_rect.xy) / snow_world_rect.zw;
 		if (all(greaterThanEqual(wuv, vec2(0.0))) && all(lessThanEqual(wuv, vec2(1.0)))) {
@@ -1257,6 +1305,9 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 	if (!have) {
 		return vec4(0.0, 0.85, 0.0, 0.0);
 	}
+	if (s.r <= 0.0 && crown * crown_load <= 0.0) {
+		return vec4(0.0, s.g, clamp(s.b, 0.0, 1.0), 1.0); // bare here: the drifts below only scale the depth
+	}
 	// Snow-covered fraction from depth and density, Niu and Yang (2007):
 	// tanh(depth / (2.5 z0 (rho / rho_new)^m)), rho_new 100 kg/m3, m 1. Their z0 of 0.01 m is a model cell's: it
 	// holds the cell's spread of depths. Here that spread is drawn (snow_subgrid), so what is left is the ground's
@@ -1270,6 +1321,9 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 // The snowpack's depth (m) and density (kg/m3) at a world position, (0, 0) where no pack answers: the near square
 // over the world tier, as snow_cover_at() reads them. For what the pack's weight does (plants pressed under it).
 vec2 snow_pack_at(vec3 p_world_pos) {
+	if (!snow_near_lies && !snow_world_lies) {
+		return vec2(0.0);
+	}
 	vec4 s = vec4(0.0);
 	if (snow_world_rect.z > 0.0) {
 		vec2 wuv = (p_world_pos.xz - snow_world_rect.xy) / snow_world_rect.zw;
@@ -1547,10 +1601,11 @@ vec3 snow_grain_facet(vec3 p_pos, vec3 p_n, float p_hoar) {
 }
 
 // snow_glint_apply that also owns the snow's specular (call it in place of snow_glint_apply): under the path
-// tracer (with snow_exact_glints) the base specular lies on the facet of the grain hit (SPECULAR_NORMAL, view
-// space; the diffuse keeps NORMAL) at the facet's own roughness; elsewhere as above.
+// tracer the base specular lies on the facet of the grain hit (SPECULAR_NORMAL, view space; the diffuse keeps
+// NORMAL) at the facet's own roughness; elsewhere as above. No setting picks between the two: with the grid still
+// reachable, every hit shader would carry the coat lobe it needs, snow or not (docs/ideas/snow.md).
 void snow_glint_apply_specular(vec3 p_world_pos, vec3 p_geo_normal, float p_footprint, float p_snow, float p_wet, mat4 p_view, vec3 p_tangent, vec3 p_binormal, inout vec3 r_normal, inout vec3 r_normal_map, inout float r_normal_map_depth, inout float r_clearcoat, inout float r_clearcoat_roughness, inout float r_roughness, inout vec3 r_specular_normal) {
-	if (!(IN_PATH_TRACER && snow_exact_glints)) {
+	if (!IN_PATH_TRACER) {
 		snow_glint_apply(p_world_pos, p_geo_normal, p_footprint, p_snow, p_wet, p_view, p_tangent, p_binormal, r_normal, r_normal_map, r_normal_map_depth, r_clearcoat, r_clearcoat_roughness);
 		return;
 	}
@@ -4201,7 +4256,7 @@ void fragment() {)";
 		}
 		code += R"(		float snow_pix = 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
 		float snow_fp = PROJECTION_MATRIX[3][3] != 0.0 ? snow_pix : length(VERTEX) * snow_pix;
-		snow_glint_apply((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, snow_n_geo, snow_fp, snow, snow_wet, VIEW_MATRIX, TANGENT, BINORMAL, NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, CLEARCOAT, CLEARCOAT_ROUGHNESS);
+		snow_glint_apply_specular((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, snow_n_geo, snow_fp, snow, snow_wet, VIEW_MATRIX, TANGENT, BINORMAL, NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, CLEARCOAT, CLEARCOAT_ROUGHNESS, ROUGHNESS, SPECULAR_NORMAL);
 	}
 )";
 	}

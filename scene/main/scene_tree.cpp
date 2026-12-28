@@ -2259,11 +2259,11 @@ void SceneTree::set_disable_node_threading(bool p_disable) {
 SceneTree::SceneTree() {
 	if (OS::get_singleton()->has_environment("BERLENGA_SLOW_TICK_MS")) {
 		slow_tick.threshold_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0);
-		SlowCallTrace::enable_from_environment();
-		SlowCallTrace::owner_name = &_slow_tick_owner_name;
 	}
+	SlowCallTrace::enable_from_environment();
+	SlowCallTrace::owner_name = &_slow_tick_owner_name;
 	ServerSyncStats::init_from_environment();
-	if (OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS")) {
+	if (OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS") || OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_LONG_MS")) {
 		FrameCpuStats::init_from_environment();
 		FrameCpuStats::owner_name = &_frame_cpu_owner_name;
 	}
@@ -2370,7 +2370,7 @@ SceneTree::SceneTree() {
 	root->set_snap_2d_vertices_to_pixel(snap_2d_vertices);
 
 	// We setup VRS for the main viewport here, in the editor this will have little effect.
-	// Berlenga: Adaptive (content-adaptive shading from the previous frame, docs/ideas/adaptive-vrs.md) by default.
+	// Berlenga: Adaptive (content-adaptive shading from the previous frame, docs/ideas/adaptive-vrs.md), off by default.
 	const int vrs_mode = GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/vrs/mode", PROPERTY_HINT_ENUM, String::utf8("Disabled,Texture,XR,Adaptive")), 0);
 	root->set_vrs_mode(Viewport::VRSMode(vrs_mode));
 	const String vrs_texture_path = String(GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/vrs/texture", PROPERTY_HINT_FILE, "*.bmp,*.png,*.tga,*.webp"), String())).strip_edges();

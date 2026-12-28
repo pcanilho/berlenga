@@ -169,6 +169,10 @@ uint32_t PixelFormats::getBytesPerBlock(MTL::PixelFormat p_format) {
 	return getDataFormatDesc(p_format).bytesPerBlock;
 }
 
+Extent2D PixelFormats::getBlockTexelSize(MTL::PixelFormat p_format) {
+	return getDataFormatDesc(p_format).blockTexelSize;
+}
+
 uint8_t PixelFormats::getChromaSubsamplingPlaneCount(DataFormat p_format) {
 	return getDataFormatDesc(p_format).chromaSubsamplingPlaneCount;
 }

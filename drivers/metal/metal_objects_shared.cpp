@@ -88,7 +88,7 @@ void MDTimestampLog::commit(MTL::CommandBuffer *p_command_buffer, uint32_t p_seg
 		MDTimestampPool::Query committed;
 		committed.index = query.index;
 		committed.passes_before = first + query.passes_before;
-		committed.last = query.passes_before == pass_count;
+		committed.share = pass_count > 0 ? double(query.passes_before) / double(pass_count) : 1.0;
 		committed.command_buffer = NS::RetainPtr(p_command_buffer);
 		pool->queries.push_back(committed);
 	}
@@ -127,7 +127,7 @@ MTL::CounterSampleBuffer *MDTimestampPool::_take_block(uint32_t &r_block) {
 		NS::Error *error = nullptr;
 		NS::SharedPtr<MTL::CounterSampleBuffer> sample_buffer = NS::TransferPtr(device->newCounterSampleBuffer(desc.get(), &error));
 		if (!sample_buffer) {
-			WARN_PRINT(vformat("Metal: no buffer for GPU timestamps (%s), so they show the time of the whole frame.", error ? String(error->localizedDescription()->utf8String()) : String("unknown error")));
+			WARN_PRINT(vformat("Metal: no buffer for GPU timestamps (%s), so the time of each pass is an estimate.", error ? String(error->localizedDescription()->utf8String()) : String("unknown error")));
 			buffer_failed = true;
 			return nullptr;
 		}
@@ -177,8 +177,9 @@ void MDTimestampPool::_calibrate() {
 void MDTimestampPool::_get_command_buffer_times(uint32_t p_count, uint64_t *r_nanoseconds) const {
 	uint64_t latest = 0;
 	for (const Query &query : queries) {
-		const CFTimeInterval seconds = query.last ? query.command_buffer->GPUEndTime() : query.command_buffer->GPUStartTime();
-		latest = MAX(latest, uint64_t(seconds * 1e9));
+		const CFTimeInterval start = query.command_buffer->GPUStartTime();
+		const CFTimeInterval end = query.command_buffer->GPUEndTime();
+		latest = MAX(latest, uint64_t((start + (end - start) * query.share) * 1e9));
 		if (query.index < p_count) {
 			r_nanoseconds[query.index] = latest;
 		}

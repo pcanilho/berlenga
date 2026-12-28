@@ -165,6 +165,7 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 		bool uses_screen_texture_mipmaps = false;
 		bool uses_sdf = false;
 		bool uses_time = false;
+		bool uses_vertex_id = false;
 
 		void _clear_vertex_input_mask_cache();
 		void _create_pipeline(PipelineKey p_pipeline_key);

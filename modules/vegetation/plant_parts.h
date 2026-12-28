@@ -63,6 +63,10 @@ float best_of(int p_attempts, float p_good, G &&p_grow, K &&p_keep) {
 // Whether site p_site is kept, with chance p_keep: the same sites for the same seed and salt, whatever else changes.
 bool kept(uint32_t p_site, uint32_t p_seed, uint32_t p_salt, float p_keep);
 
+// Half of a part's records, the first ones (shuffled, so a fair sample), grown to keep their area (Cook et al. 2007): a far
+// mesh made at its first thinned level.
+void halve(LocalVector<Transform3D> &r_records);
+
 // A part: p_mesh placed by p_records (the owner's space), with a custom value each when p_custom is given (as many as
 // the records). Written as one buffer, so a headless server keeps it too (its per-record setters are dropped there) and
 // the part saves and bakes from it. Traced as one merged structure that every owner of the part shares
