@@ -1,0 +1,5700 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+#pragma clang diagnostic ignored "-Wmissing-braces"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+template<typename T, size_t Num>
+struct spvUnsafeArray
+{
+    T elements[Num ? Num : 1];
+    
+    thread T& operator [] (size_t pos) thread
+    {
+        return elements[pos];
+    }
+    constexpr const thread T& operator [] (size_t pos) const thread
+    {
+        return elements[pos];
+    }
+    
+    device T& operator [] (size_t pos) device
+    {
+        return elements[pos];
+    }
+    constexpr const device T& operator [] (size_t pos) const device
+    {
+        return elements[pos];
+    }
+    
+    constexpr const constant T& operator [] (size_t pos) const constant
+    {
+        return elements[pos];
+    }
+    
+    threadgroup T& operator [] (size_t pos) threadgroup
+    {
+        return elements[pos];
+    }
+    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup
+    {
+        return elements[pos];
+    }
+};
+
+// Implementation of the GLSL mod() function, which is slightly different than Metal fmod()
+template<typename Tx, typename Ty>
+inline Tx mod(Tx x, Ty y)
+{
+    return x - y * floor(x / y);
+}
+
+// Implementation of signed integer mod accurate to SPIR-V specification
+template<typename Tx, typename Ty>
+inline Tx spvSMod(Tx x, Ty y)
+{
+    Tx remainder = x - y * (x / y);
+    return select(Tx(remainder + y), remainder, remainder == 0 || (x >= 0) == (y >= 0));
+}
+
+// Returns the determinant of a 2x2 matrix.
+static inline __attribute__((always_inline))
+float spvDet2x2(float a1, float a2, float b1, float b2)
+{
+    return a1 * b2 - b1 * a2;
+}
+
+// Returns the inverse of a matrix, by using the algorithm of calculating the classical
+// adjoint and dividing by the determinant. The contents of the matrix are changed.
+static inline __attribute__((always_inline))
+float3x3 spvInverse3x3(float3x3 m)
+{
+    float3x3 adj;	// The adjoint matrix (inverse after dividing by determinant)
+
+    // Create the transpose of the cofactors, as the classical adjoint of the matrix.
+    adj[0][0] =  spvDet2x2(m[1][1], m[1][2], m[2][1], m[2][2]);
+    adj[0][1] = -spvDet2x2(m[0][1], m[0][2], m[2][1], m[2][2]);
+    adj[0][2] =  spvDet2x2(m[0][1], m[0][2], m[1][1], m[1][2]);
+
+    adj[1][0] = -spvDet2x2(m[1][0], m[1][2], m[2][0], m[2][2]);
+    adj[1][1] =  spvDet2x2(m[0][0], m[0][2], m[2][0], m[2][2]);
+    adj[1][2] = -spvDet2x2(m[0][0], m[0][2], m[1][0], m[1][2]);
+
+    adj[2][0] =  spvDet2x2(m[1][0], m[1][1], m[2][0], m[2][1]);
+    adj[2][1] = -spvDet2x2(m[0][0], m[0][1], m[2][0], m[2][1]);
+    adj[2][2] =  spvDet2x2(m[0][0], m[0][1], m[1][0], m[1][1]);
+
+    // Calculate the determinant as a combination of the cofactors of the first row.
+    float det = (adj[0][0] * m[0][0]) + (adj[0][1] * m[1][0]) + (adj[0][2] * m[2][0]);
+
+    // Divide the classical adjoint matrix by the determinant.
+    // If determinant is zero, matrix is not invertable, so leave it unchanged.
+    return (det != 0.0f) ? (adj * (1.0f / det)) : m;
+}
+
+constant uint pso_sc_packed_0_tmp [[function_constant(0)]];
+constant uint pso_sc_packed_0 = is_function_constant_defined(pso_sc_packed_0_tmp) ? pso_sc_packed_0_tmp : 0u;
+constant uint pso_sc_packed_1_tmp [[function_constant(1)]];
+constant uint pso_sc_packed_1 = is_function_constant_defined(pso_sc_packed_1_tmp) ? pso_sc_packed_1_tmp : 0u;
+constant float pso_sc_packed_2_tmp [[function_constant(2)]];
+constant float pso_sc_packed_2 = is_function_constant_defined(pso_sc_packed_2_tmp) ? pso_sc_packed_2_tmp : 2.0;
+constant uint pso_sc_packed_3_tmp [[function_constant(4)]];
+constant uint pso_sc_packed_3 = is_function_constant_defined(pso_sc_packed_3_tmp) ? pso_sc_packed_3_tmp : 0u;
+
+struct SceneData
+{
+    float4x4 projection_matrix;
+    float4x4 inv_projection_matrix;
+    float3x4 inv_view_matrix;
+    float3x4 view_matrix;
+    float4x4 projection_matrix_view[2];
+    float4x4 inv_projection_matrix_view[2];
+    float4 eye_offset[2];
+    float4x4 main_cam_inv_view_matrix;
+    float2 viewport_size;
+    float2 screen_pixel_size;
+    float4 directional_penumbra_shadow_kernel[32];
+    float4 directional_soft_shadow_kernel[32];
+    float4 penumbra_shadow_kernel[32];
+    float4 soft_shadow_kernel[32];
+    float2 shadow_atlas_pixel_size;
+    float2 directional_shadow_pixel_size;
+    float radiance_pixel_size;
+    float radiance_border_size;
+    float2 reflection_atlas_border_size;
+    uint directional_light_count;
+    float dual_paraboloid_side;
+    float z_far;
+    float z_near;
+    float roughness_limiter_amount;
+    float roughness_limiter_limit;
+    float opaque_prepass_threshold;
+    uint flags;
+    float3x3 radiance_inverse_xform;
+    float4 ambient_light_color_energy;
+    float ambient_color_sky_mix;
+    float fog_density;
+    float fog_height;
+    float fog_height_density;
+    float fog_depth_curve;
+    float fog_depth_begin;
+    float fog_depth_end;
+    float fog_sun_scatter;
+    packed_float3 fog_light_color;
+    float fog_aerial_perspective;
+    float time;
+    float taa_frame_count;
+    float2 taa_jitter;
+    float emissive_exposure_normalization;
+    float IBL_exposure_normalization;
+    uint camera_visible_layers;
+    float pass_alpha_multiplier;
+    float fog_sky_affect;
+    uint frame_number;
+    float fog_height_falloff;
+    float fog_height_start;
+    float shadow_texel;
+    float volumetric_fog_inv_length;
+    float volumetric_fog_detail_spread;
+    uint volumetric_fog_sampling;
+    float buffer_uv_scale_x;
+    float buffer_uv_scale_y;
+    float ssao_light_affect;
+    float ssao_ao_affect;
+    float dice_spacing_per_metre;
+    float dice_spacing;
+    float dice_fade_scale;
+    float dice_fade_bias;
+    float dice_pixel_per_metre;
+    float dice_pixel;
+    float dice_off_view_scale;
+    float thin_caster_push;
+    float4 dice_view_sides;
+};
+
+struct SceneDataBlock
+{
+    SceneData data;
+    SceneData prev_data;
+};
+
+struct CloudSkyDataBlock
+{
+    float4 rect;
+    float4 info;
+};
+
+struct DirectionalLightData
+{
+    packed_float3 direction;
+    float energy;
+    packed_float3 color;
+    float size;
+    float specular;
+    uint mask;
+    float softshadow_angle;
+    float soft_shadow_scale;
+    uint blend_splits;
+    float shadow_opacity;
+    float fade_from;
+    float fade_to;
+    uint2 pad;
+    uint bake_mode;
+    float volumetric_fog_energy;
+    float4 shadow_bias;
+    float4 shadow_normal_bias;
+    float4 shadow_transmittance_bias;
+    float4 shadow_z_range;
+    float4 shadow_soft_reach;
+    float4 shadow_split_offsets;
+    float4x4 shadow_matrix1;
+    float4x4 shadow_matrix2;
+    float4x4 shadow_matrix3;
+    float4x4 shadow_matrix4;
+    float2 uv_scale1;
+    float2 uv_scale2;
+    float2 uv_scale3;
+    float2 uv_scale4;
+    float4 projector_rect;
+    float4 projector_u;
+    float4 projector_v;
+    float4 volume_shadow_u;
+    float4 volume_shadow_v;
+    float4 volume_shadow_w;
+    float4 smoke_shadow_u;
+    float4 smoke_shadow_v;
+    float4 smoke_shadow_w;
+    float4 smoke_shadow_params;
+};
+
+struct DirectionalLights
+{
+    DirectionalLightData data[8];
+};
+
+struct GlobalShaderUniformData
+{
+    float4 data[1];
+};
+
+struct MaterialUniforms
+{
+    float m_sward_height;
+    float m_season_height;
+    float2 m_shell_center;
+    float4 m_shell_band;
+    uint m_climate_bare;
+    uint m_terrain_climate_rect;
+    uint m_weather_climate;
+    uint m_terrain_frost_rect;
+    uint m_weather_climate_july;
+    uint m_grass_ground_rect;
+    uint m_grass_ground_color;
+    uint m_grass_ground_dry;
+    uint m_grass_ground_params;
+    uint m_grass_canopy;
+    uint m_grass_ground_fade;
+    uint m_grass_ground_far;
+    uint m_grass_ground_far_lobe1;
+    uint m_grass_ground_far_lobe2;
+    uint m_grass_ground_under;
+    uint m_grass_ground_under_far;
+    uint m_grass_ground_far_scale;
+    uint m_grass_ground_sun;
+    uint m_grass_ground_view;
+    uint m_grass_graze_rect;
+    uint m_grass_mow_rect;
+    uint m_crop_ground_rect;
+    uint m_crop_ground_sun;
+    uint m_crop_ground_lobe1;
+    uint m_crop_ground_lobe2;
+    uint m_crop_ground_view;
+    uint m_crop_ground_fade;
+    uint m_forest_floor_rect;
+    uint m_forest_scan_tile;
+    uint m_vegetation_far_rect;
+    uint m_vegetation_far_range;
+    uint m_vegetation_far_shade;
+    uint m_ground_wear_rect;
+    uint m_snow_map_rect;
+    uint m_snow_world_rect;
+    uint m_snow_near_lies;
+    uint m_snow_world_lies;
+    uint m_camera_cutout;
+    uint m_camera_cutout_floor;
+};
+
+struct LightData
+{
+    packed_float3 position;
+    float inv_radius;
+    packed_float3 direction;
+    float size;
+    packed_float3 color;
+    float attenuation;
+    packed_float3 area_width;
+    float cone_attenuation;
+    packed_float3 area_height;
+    float cone_angle;
+    float specular_amount;
+    float shadow_opacity;
+    float pad[2];
+    float4 atlas_rect;
+    float4x4 shadow_matrix;
+    float shadow_bias;
+    float shadow_normal_bias;
+    float transmittance_bias;
+    float soft_shadow_size;
+    float soft_shadow_scale;
+    uint mask;
+    float volumetric_fog_energy;
+    uint bake_mode;
+    float4 projector_rect;
+};
+
+struct OmniLights
+{
+    LightData data[1];
+};
+
+struct SpotLights
+{
+    LightData data[1];
+};
+
+struct AreaLights
+{
+    LightData data[1];
+};
+
+struct ReflectionData
+{
+    packed_float3 box_extents;
+    float index;
+    packed_float3 box_offset;
+    uint mask;
+    packed_float3 ambient;
+    float intensity;
+    float blend_distance;
+    uint exterior;
+    uint box_project;
+    uint ambient_mode;
+    float exposure_normalization;
+    float pad0;
+    float pad1;
+    float pad2;
+    float4x4 local_matrix;
+};
+
+struct ReflectionProbeData
+{
+    ReflectionData data[1];
+};
+
+struct SDFVoxelGICascadeData
+{
+    packed_float3 position;
+    float to_probe;
+    packed_int3 probe_world_offset;
+    float to_cell;
+    packed_float3 pad;
+    float exposure_normalization;
+};
+
+struct SDFGI
+{
+    packed_float3 grid_size;
+    uint max_cascades;
+    uint use_occlusion;
+    int probe_axis_size;
+    float probe_to_uvw;
+    float normal_bias;
+    packed_float3 lightprobe_tex_pixel_size;
+    float energy;
+    packed_float3 lightprobe_uv_offset;
+    float y_mult;
+    packed_float3 occlusion_clamp;
+    uint pad3;
+    packed_float3 occlusion_renormalize;
+    uint pad4;
+    packed_float3 cascade_probe_size;
+    uint pad5;
+    SDFVoxelGICascadeData cascades[8];
+};
+
+struct InstanceData
+{
+    float3x4 transform;
+    float4 compressed_aabb_position_pad;
+    packed_float3 compressed_aabb_size_pad;
+    uint material_feedback_index;
+    float4 uv_scale;
+    uint flags;
+    uint instance_uniforms_ofs;
+    uint gi_offset;
+    uint layer_mask;
+    float3x4 prev_transform;
+    float4 lightmap_uv_scale;
+    uint2 reflection_probes;
+    uint2 omni_lights;
+    uint2 spot_lights;
+    uint2 area_lights;
+    uint2 decals;
+    uint2 padding;
+};
+
+struct InstanceDataBuffer
+{
+    InstanceData data[1];
+};
+
+struct DrawCall
+{
+    uint uv_offset;
+    uint instance_index;
+    uint multimesh_motion_vectors_current_offset;
+    uint multimesh_motion_vectors_previous_offset;
+    uint assembly;
+    uint assembly_band_base;
+    uint assembly_band_parts;
+};
+
+struct DecalData
+{
+    float4x4 xform;
+    packed_float3 inv_extents;
+    float albedo_mix;
+    float4 albedo_rect;
+    float4 normal_rect;
+    float4 orm_rect;
+    float4 emission_rect;
+    float4 modulate;
+    float emission_energy;
+    uint mask;
+    float upper_fade;
+    float lower_fade;
+    float3x4 normal_xform;
+    packed_float3 normal;
+    float normal_fade;
+};
+
+struct Decals
+{
+    DecalData data[1];
+};
+
+constant bool sc_emulate_point_size_tmp [[function_constant(3)]];
+constant bool sc_emulate_point_size = is_function_constant_defined(sc_emulate_point_size_tmp) ? sc_emulate_point_size_tmp : false;
+
+struct Lightmap
+{
+    float3x3 normal_xform;
+    float2 light_texture_size;
+    float exposure_normalization;
+    uint flags;
+};
+
+struct Lightmaps
+{
+    Lightmap data[1];
+};
+
+struct LightmapCapture
+{
+    float4 sh[9];
+};
+
+struct LightmapCaptures
+{
+    LightmapCapture data[1];
+};
+
+struct PageFeedbackBuffer
+{
+    uint data[1];
+};
+
+struct Transforms
+{
+    float4 data[1];
+};
+
+struct InstanceStates
+{
+    float4 data[1];
+};
+
+struct AssemblyParts
+{
+    float4 data[1];
+};
+
+constant uint _926 = {};
+
+struct spvDescriptorSetBuffer0
+{
+    sampler shadow_sampler [[id(0)]];
+    const device OmniLights* __restrict omni_lights [[id(1)]];
+    const device SpotLights* __restrict spot_lights [[id(2)]];
+    const device AreaLights* __restrict area_lights [[id(3)]];
+    const device ReflectionProbeData* __restrict reflections [[id(4)]];
+    constant DirectionalLights* directional_lights [[id(5)]];
+    const device Lightmaps* __restrict lightmaps [[id(6)]];
+    const device LightmapCaptures* __restrict lightmap_captures [[id(7)]];
+    texture2d<float> decal_atlas [[id(8)]];
+    texture2d<float> decal_atlas_srgb [[id(9)]];
+    const device Decals* __restrict decals [[id(10)]];
+    const device GlobalShaderUniformData* __restrict global_shader_uniforms [[id(11)]];
+    sampler DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP [[id(12)]];
+    texture2d<float> ltc_lut1 [[id(13)]];
+    sampler ltc_lut1Smplr [[id(14)]];
+    texture2d<float> ltc_lut2 [[id(15)]];
+    sampler ltc_lut2Smplr [[id(16)]];
+    texture2d<float> area_light_atlas [[id(17)]];
+    constant SDFGI* sdfgi [[id(18)]];
+    texture3d<float> volume_shadow_texture [[id(19)]];
+    texture2d<float> smoke_shadow_a [[id(20)]];
+    texture2d<float> smoke_shadow_b [[id(21)]];
+    texture2d<float> cloud_sky_texture [[id(22)]];
+    constant CloudSkyDataBlock* cloud_sky_data [[id(23)]];
+};
+
+struct spvDescriptorSetBuffer1
+{
+    constant SceneDataBlock* scene_data_block [[id(0)]];
+    const device InstanceDataBuffer* __restrict instances [[id(1)]];
+    texture2d<float> radiance_octmap [[id(2)]];
+    texture2d_array<float> reflection_atlas [[id(3)]];
+    depth2d<float> shadow_atlas [[id(4)]];
+    depth2d<float> directional_shadow_atlas [[id(5)]];
+    array<texture2d_array<float>, 16> lightmap_textures [[id(6)]];
+    texture2d<float> depth_buffer [[id(22)]];
+    texture2d<float> color_buffer [[id(23)]];
+    sampler decal_sampler [[id(24)]];
+    sampler light_projector_sampler [[id(25)]];
+    sampler SAMPLER_NEAREST_CLAMP [[id(26)]];
+    sampler SAMPLER_LINEAR_CLAMP [[id(27)]];
+    sampler SAMPLER_NEAREST_WITH_MIPMAPS_CLAMP [[id(28)]];
+    sampler SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP [[id(29)]];
+    sampler SAMPLER_NEAREST_WITH_MIPMAPS_ANISOTROPIC_CLAMP [[id(30)]];
+    sampler SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_CLAMP [[id(31)]];
+    sampler SAMPLER_NEAREST_REPEAT [[id(32)]];
+    sampler SAMPLER_LINEAR_REPEAT [[id(33)]];
+    sampler SAMPLER_NEAREST_WITH_MIPMAPS_REPEAT [[id(34)]];
+    sampler SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT [[id(35)]];
+    sampler SAMPLER_NEAREST_WITH_MIPMAPS_ANISOTROPIC_REPEAT [[id(36)]];
+    sampler SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT [[id(37)]];
+    texture3d<float> volumetric_fog_texture [[id(38)]];
+    texture2d_array<float> volumetric_fog_noise [[id(39)]];
+    texture2d<float> ao_buffer [[id(40)]];
+    texture2d_array<float> sdfgi_lightprobe_texture [[id(41)]];
+    texture3d<float> sdfgi_occlusion_cascades [[id(42)]];
+    constant void* _m43_pad [[id(43)]];
+    const device PageFeedbackBuffer* __restrict page_feedback_buffer [[id(44)]];
+    texture2d<float> screen_space_shadow [[id(45)]];
+};
+
+struct spvDescriptorSetBuffer2
+{
+    const device Transforms* __restrict transforms [[id(0)]];
+    const device InstanceStates* __restrict instance_states [[id(1)]];
+    const device AssemblyParts* __restrict assembly_parts [[id(2)]];
+};
+
+struct spvDescriptorSetBuffer3
+{
+    constant MaterialUniforms* material [[id(0)]];
+    texture2d<float> m_terrain_climate_map [[id(1)]];
+    texture2d<float> m_terrain_frost_map [[id(2)]];
+    texture2d<float> m_grass_ground_map [[id(3)]];
+    texture2d<float> m_grass_ground_litter [[id(4)]];
+    texture2d<float> m_grass_graze_map [[id(5)]];
+    texture2d<float> m_grass_mow_map [[id(6)]];
+    texture2d<float> m_grass_mow_state [[id(7)]];
+    texture2d<float> m_crop_ground_map [[id(8)]];
+    texture2d<float> m_crop_ground_plots [[id(9)]];
+    texture2d<float> m_forest_floor_map [[id(10)]];
+    texture2d<float> m_forest_scan_leaves [[id(11)]];
+    texture2d<float> m_forest_scan_needles [[id(12)]];
+    texture2d<float> m_forest_scan_moss [[id(13)]];
+    texture2d<float> m_vegetation_far_map [[id(14)]];
+    texture2d<float> m_ground_wear_map [[id(15)]];
+    texture2d<float> m_snow_map [[id(16)]];
+    texture2d<float> m_snow_catch_map [[id(17)]];
+    texture2d<float> m_snow_world_map [[id(18)]];
+};
+
+constant spvUnsafeArray<float, 16> _1651 = spvUnsafeArray<float, 16>({ 0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0 });
+
+struct main0_out
+{
+    float4 frag_color [[color(0)]];
+};
+
+struct main0_in
+{
+    float3 vertex_interp [[user(locn0)]];
+    float3 normal_interp [[user(locn1)]];
+    float4 color_interp [[user(locn2)]];
+    float2 uv2_interp [[user(locn4)]];
+    uint record_fade_interp [[user(locn10)]];
+    float3 m_v_wp [[user(locn15)]];
+};
+
+static inline __attribute__((always_inline))
+uint sc_packed_0()
+{
+    return pso_sc_packed_0;
+}
+
+static inline __attribute__((always_inline))
+bool sc_multimesh()
+{
+    return ((sc_packed_0() >> uint(12)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+uint sc_packed_3()
+{
+    return pso_sc_packed_3;
+}
+
+static inline __attribute__((always_inline))
+bool sc_camera_cutout_off()
+{
+    return (sc_packed_3() & 32u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+float m_camera_cutout_weight(thread const float3& m_p_world, thread const float3& m_p_target, thread const float3& m_p_axis, thread const float& m_p_radius, thread const float& m_p_floor)
+{
+    float3 m_q = m_p_world - m_p_target;
+    float m_rel = dot(m_q, m_p_axis);
+    float m_d = length(m_q - (m_p_axis * m_rel));
+    return ((1.0 - smoothstep(0.699999988079071044921875 * m_p_radius, m_p_radius, m_d)) * (1.0 - smoothstep(-1.5, -0.5, m_rel))) * smoothstep(m_p_floor, m_p_floor + 0.300000011920928955078125, m_p_world.y);
+}
+
+static inline __attribute__((always_inline))
+bool m_camera_cutout_discard(thread const float3& m_p_world, thread const float4x4& m_p_inv_view, thread const float4x4& m_p_projection, thread const float2& m_p_frag, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material)
+{
+    bool _1564;
+    if (!false)
+    {
+        _1564 = !(!sc_camera_cutout_off());
+    }
+    else
+    {
+        _1564 = false;
+    }
+    if (_1564)
+    {
+        return false;
+    }
+    float3 m_target = global_shader_uniforms.data[material.m_camera_cutout].xyz;
+    float3 _1588;
+    if (m_p_projection[3].w == 1.0)
+    {
+        _1588 = -m_p_inv_view[2].xyz;
+    }
+    else
+    {
+        _1588 = fast::normalize(m_target - m_p_inv_view[3].xyz);
+    }
+    float3 m_axis = _1588;
+    float3 param = m_p_world;
+    float3 param_1 = m_target;
+    float3 param_2 = fast::normalize(m_axis);
+    float param_3 = ((device float*)&global_shader_uniforms.data[material.m_camera_cutout])[3u];
+    float param_4 = ((device float*)&global_shader_uniforms.data[material.m_camera_cutout_floor])[0u];
+    float m_w = m_camera_cutout_weight(param, param_1, param_2, param_3, param_4);
+    if (m_w <= 0.0)
+    {
+        return false;
+    }
+    int2 m_b = int2(m_p_frag) & int2(3);
+    return m_w > ((_1651[(m_b.y * 4) + m_b.x] + 0.5) / 16.0);
+}
+
+static inline __attribute__((always_inline))
+float m_wc_climate_mm(thread const float3& m_p, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_terrain_climate_map)
+{
+    float m_mm = -1.0;
+    if (((device float*)&global_shader_uniforms.data[material.m_terrain_climate_rect])[2u] > 0.0)
+    {
+        float2 m_uv = (m_p.xz - global_shader_uniforms.data[material.m_terrain_climate_rect].xy) / global_shader_uniforms.data[material.m_terrain_climate_rect].zw;
+        bool _4856 = all(m_uv >= float2(0.0));
+        bool _4862;
+        if (_4856)
+        {
+            _4862 = all(m_uv <= float2(1.0));
+        }
+        else
+        {
+            _4862 = _4856;
+        }
+        if (_4862)
+        {
+            m_mm = m_terrain_climate_map.sample(SAMPLER_LINEAR_REPEAT, m_uv, level(0.0)).y * 1000.0;
+        }
+    }
+    bool _4875 = m_mm < 0.0;
+    bool _4883;
+    if (_4875)
+    {
+        _4883 = ((device float*)&global_shader_uniforms.data[material.m_weather_climate])[3u] > 0.0;
+    }
+    else
+    {
+        _4883 = _4875;
+    }
+    if (_4883)
+    {
+        m_mm = ((device float*)&global_shader_uniforms.data[material.m_weather_climate])[0u];
+    }
+    return m_mm;
+}
+
+static inline __attribute__((always_inline))
+float m_wc_climate_july(thread const float3& m_p, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material)
+{
+    float _5064;
+    if (((device float*)&global_shader_uniforms.data[material.m_weather_climate_july])[3u] > 0.0)
+    {
+        _5064 = ((device float*)&global_shader_uniforms.data[material.m_weather_climate_july])[0u] - ((((device float*)&global_shader_uniforms.data[material.m_weather_climate_july])[1u] * (m_p.y - ((device float*)&global_shader_uniforms.data[material.m_weather_climate_july])[2u])) * 0.001000000047497451305389404296875);
+    }
+    else
+    {
+        _5064 = 99.0;
+    }
+    return _5064;
+}
+
+static inline __attribute__((always_inline))
+float m_wc_climate_bare(thread const float3& m_p, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_terrain_climate_map)
+{
+    float3 param = m_p;
+    float m_mm = m_wc_climate_mm(param, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_terrain_climate_map);
+    float _6679;
+    if (m_mm < 0.0)
+    {
+        _6679 = 0.0;
+    }
+    else
+    {
+        _6679 = 0.89999997615814208984375 * (1.0 - smoothstep(200.0, 700.0, m_mm));
+    }
+    float m_dry = _6679;
+    float3 param_1 = m_p;
+    float m_cold = 0.9700000286102294921875 * (1.0 - smoothstep(2.0, 11.0, m_wc_climate_july(param_1, global_shader_uniforms, material)));
+    return 1.0 - ((1.0 - m_dry) * (1.0 - m_cold));
+}
+
+static inline __attribute__((always_inline))
+float m_wc_vn_hash(thread const float3& m_p)
+{
+    uint3 m_q = uint3(int3(m_p));
+    uint m_h = ((m_q.x * 1597334677u) ^ (m_q.y * 3812015801u)) ^ (m_q.z * 2741598763u);
+    m_h ^= (m_h >> 16u);
+    m_h *= 2146121005u;
+    m_h ^= (m_h >> 15u);
+    m_h *= 2221713035u;
+    m_h ^= (m_h >> 16u);
+    return float(m_h >> 8u) * 5.9604644775390625e-08;
+}
+
+static inline __attribute__((always_inline))
+float m_wc_vn(thread const float3& m_p)
+{
+    float3 m_i = floor(m_p);
+    float3 m_f = fract(m_p);
+    m_f = (m_f * m_f) * (float3(3.0) - (m_f * 2.0));
+    float m_r = 0.0;
+    for (int m_k = 0; m_k < 8; m_k++)
+    {
+        float3 m_o = float3(int3(m_k, m_k >> 1, m_k >> 2) & int3(1));
+        float3 m_w = mix(float3(1.0) - m_f, m_f, m_o);
+        float3 param = m_i + m_o;
+        m_r += (m_wc_vn_hash(param) * ((m_w.x * m_w.y) * m_w.z));
+    }
+    return m_r;
+}
+
+static inline __attribute__((always_inline))
+float m_wc_bare_patch(thread const float3& m_p, thread const float& m_bare, thread const float& m_fp)
+{
+    if (m_bare <= 0.0)
+    {
+        return 0.0;
+    }
+    float3 param = float3(m_p.x / 4.0, 3.7000000476837158203125, m_p.z / 4.0);
+    float3 param_1 = float3(m_p.x / 1.2999999523162841796875, 8.1000003814697265625, m_p.z / 1.2999999523162841796875);
+    float m_v = (0.64999997615814208984375 * m_wc_vn(param)) + (0.3499999940395355224609375 * m_wc_vn(param_1));
+    float m_b = fast::clamp(m_bare, 0.00999999977648258209228515625, 0.9900000095367431640625);
+    float m_t = 0.5 + ((0.1599999964237213134765625 * log(m_b / (1.0 - m_b))) / 1.7000000476837158203125);
+    float m_e = fast::max(0.02999999932944774627685546875, m_fp * 0.20000000298023223876953125);
+    float m_px = 1.0 - smoothstep(m_t - m_e, m_t + m_e, m_v);
+    return mix(m_px, m_bare, smoothstep(0.1500000059604644775390625, 0.60000002384185791015625, m_fp));
+}
+
+static inline __attribute__((always_inline))
+float m_wc_sorted_keep(thread const float& m_stones)
+{
+    return 0.0199999995529651641845703125 + ((0.180000007152557373046875 * smoothstep(0.1500000059604644775390625, 0.4000000059604644775390625, m_stones)) * (1.0 - smoothstep(0.60000002384185791015625, 0.85000002384185791015625, m_stones)));
+}
+
+static inline __attribute__((always_inline))
+float2 m_forest_floor_at(thread const float3& m_world_pos, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_forest_floor_map)
+{
+    if (((device float*)&global_shader_uniforms.data[material.m_forest_floor_rect])[2u] <= 0.0)
+    {
+        return float2(0.0);
+    }
+    float2 m_uv = (m_world_pos.xz - global_shader_uniforms.data[material.m_forest_floor_rect].xy) / global_shader_uniforms.data[material.m_forest_floor_rect].zw;
+    bool _2835 = any(m_uv < float2(0.0));
+    bool _2842;
+    if (!_2835)
+    {
+        _2842 = any(m_uv > float2(1.0));
+    }
+    else
+    {
+        _2842 = _2835;
+    }
+    if (_2842)
+    {
+        return float2(0.0);
+    }
+    return m_forest_floor_map.sample(SAMPLER_LINEAR_REPEAT, m_uv, level(0.0)).xy;
+}
+
+static inline __attribute__((always_inline))
+float2 m_ff_hash2(thread float2& m_p)
+{
+    m_p = float2(dot(m_p, float2(127.09999847412109375, 311.70001220703125)), dot(m_p, float2(269.5, 183.3000030517578125)));
+    return fract(sin(m_p) * 43758.546875);
+}
+
+static inline __attribute__((always_inline))
+float m_ff_noise(thread const float2& m_p)
+{
+    float2 m_i = floor(m_p);
+    float2 m_f = fract(m_p);
+    m_f = (m_f * m_f) * (float2(3.0) - (m_f * 2.0));
+    float2 param = m_i;
+    float2 _2782 = m_ff_hash2(param);
+    float2 param_1 = m_i + float2(1.0, 0.0);
+    float2 _2787 = m_ff_hash2(param_1);
+    float2 param_2 = m_i + float2(0.0, 1.0);
+    float2 _2795 = m_ff_hash2(param_2);
+    float2 param_3 = m_i + float2(1.0);
+    float2 _2800 = m_ff_hash2(param_3);
+    return mix(mix(_2782.x, _2787.x, m_f.x), mix(_2795.x, _2800.x, m_f.x), m_f.y);
+}
+
+static inline __attribute__((always_inline))
+float4 m_ff_leaf_layer(thread const float2& m_xz, thread const float& m_s, thread const float& m_seed)
+{
+    float2 m_p = (m_xz / float2(m_s)) + float2(m_seed);
+    float2 m_cell = floor(m_p);
+    float m_best = -1.0;
+    float4 m_col = float4(0.0);
+    float3 _3011;
+    float3 _3021;
+    for (int m_j = -1; m_j <= 1; m_j++)
+    {
+        for (int m_i = -1; m_i <= 1; m_i++)
+        {
+            float2 m_c = m_cell + float2(float(m_i), float(m_j));
+            float2 param = m_c;
+            float2 _2913 = m_ff_hash2(param);
+            float2 m_h = _2913;
+            float2 param_1 = m_c + float2(17.3099994659423828125);
+            float2 _2920 = m_ff_hash2(param_1);
+            float2 m_h2 = _2920;
+            float2 m_centre = (m_c + float2(0.1500000059604644775390625)) + (m_h * 0.699999988079071044921875);
+            float m_ang = m_h.y * 6.283199787139892578125;
+            float2 m_dir = float2(cos(m_ang), sin(m_ang));
+            float2 m_q = m_p - m_centre;
+            float m_len = 0.550000011920928955078125 + (0.4000000059604644775390625 * m_h2.x);
+            float m_u = dot(m_q, m_dir) / m_len;
+            float m_v = dot(m_q, float2(-m_dir.y, m_dir.x)) / (m_len * 0.60000002384185791015625);
+            float m_wdt = ((1.0 - (m_u * m_u)) * (1.0 - (0.3499999940395355224609375 * m_u))) * (0.699999988079071044921875 + (0.300000011920928955078125 * m_h2.y));
+            float m_inside = m_wdt - (m_v * m_v);
+            bool _2986 = m_inside > 0.0;
+            bool _2993;
+            if (_2986)
+            {
+                _2993 = m_h2.y > m_best;
+            }
+            else
+            {
+                _2993 = _2986;
+            }
+            if (_2993)
+            {
+                m_best = m_h2.y;
+                float m_k = fract((m_h.x * 7.13000011444091796875) + (m_h2.x * 3.7000000476837158203125));
+                if (m_k < 0.550000011920928955078125)
+                {
+                    _3011 = float3(0.23999999463558197021484375, 0.115000002086162567138671875, 0.04500000178813934326171875);
+                }
+                else
+                {
+                    if (m_k < 0.800000011920928955078125)
+                    {
+                        _3021 = float3(0.1500000059604644775390625, 0.07999999821186065673828125, 0.037000000476837158203125);
+                    }
+                    else
+                    {
+                        _3021 = (m_k < 0.920000016689300537109375) ? float3(0.300000011920928955078125, 0.189999997615814208984375, 0.100000001490116119384765625) : float3(0.1500000059604644775390625, 0.119999997317790985107421875, 0.085000000894069671630859375);
+                    }
+                    _3011 = _3021;
+                }
+                float3 m_c0 = _3011;
+                float2 param_2 = (m_q * 3.0) + m_c;
+                m_c0 *= (0.85000002384185791015625 + (0.300000011920928955078125 * m_ff_noise(param_2)));
+                float m_vein = 1.0 + ((0.25 * (1.0 - smoothstep(0.0, 0.0599999986588954925537109375, abs(m_v)))) * step(-0.89999997615814208984375, m_u));
+                float m_rim = 0.699999988079071044921875 + (0.300000011920928955078125 * smoothstep(0.0, 0.25, m_inside));
+                m_col = float4((m_c0 * m_vein) * m_rim, 1.0);
+            }
+        }
+    }
+    return m_col;
+}
+
+static inline __attribute__((always_inline))
+float3 m_ff_layer_blend(thread const float3& m_under, thread const float4& m_layer, thread const float3& m_mean, thread const float& m_cover, thread const float& m_fine)
+{
+    return mix(mix(m_under, m_layer.xyz, float3(m_layer.w)), mix(m_under, m_mean, float3(m_cover)), float3(m_fine));
+}
+
+static inline __attribute__((always_inline))
+float m_ff_scan(texture2d<float> m_t, thread const float& m_tile, thread const float2& m_xz, thread const float& m_mask, sampler SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT)
+{
+    if (m_tile <= 0.0)
+    {
+        return 1.0;
+    }
+    float2 m_a = m_xz / float2(m_tile);
+    float2 m_b = (float2x2(float2(0.60000002384185791015625, 0.800000011920928955078125), float2(-0.800000011920928955078125, 0.60000002384185791015625)) * (m_xz / float2(m_tile))) + float2(0.37000000476837158203125, 0.709999978542327880859375);
+    float m_w = smoothstep(0.3499999940395355224609375, 0.64999997615814208984375, m_mask);
+    return 2.0 * mix(m_t.sample(SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT, m_a).x, m_t.sample(SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT, m_b).x, m_w);
+}
+
+static inline __attribute__((always_inline))
+float4 m_ff_needle_layer(thread const float2& m_xz, thread const float& m_s, thread const float& m_seed)
+{
+    float2 m_p = (m_xz / float2(m_s)) + float2(m_seed);
+    float2 m_cell = floor(m_p);
+    float4 m_col = float4(0.0);
+    float3 _3205;
+    for (int m_j = -1; m_j <= 1; m_j++)
+    {
+        for (int m_i = -1; m_i <= 1; m_i++)
+        {
+            float2 m_c = m_cell + float2(float(m_i), float(m_j));
+            for (int m_n = 0; m_n < 2; m_n++)
+            {
+                float2 param = m_c + float2(float(m_n) * 31.700000762939453125);
+                float2 _3133 = m_ff_hash2(param);
+                float2 m_h = _3133;
+                float2 param_1 = (m_c + float2(float(m_n) * 31.700000762939453125)) + float2(5.099999904632568359375);
+                float2 _3145 = m_ff_hash2(param_1);
+                float2 m_h2 = _3145;
+                float2 m_q = m_p - (m_c + m_h);
+                float m_ang = m_h2.x * 6.283199787139892578125;
+                float2 m_dir = float2(cos(m_ang), sin(m_ang));
+                float m_u = dot(m_q, m_dir);
+                float m_v = dot(m_q, float2(-m_dir.y, m_dir.x));
+                float m_half_len = 0.800000011920928955078125 + (0.60000002384185791015625 * m_h2.y);
+                bool _3183 = abs(m_u) < m_half_len;
+                bool _3189;
+                if (_3183)
+                {
+                    _3189 = abs(m_v) < 0.07999999821186065673828125;
+                }
+                else
+                {
+                    _3189 = _3183;
+                }
+                if (_3189)
+                {
+                    float m_k = fract((m_h.x * 5.30000019073486328125) + (m_h2.y * 2.099999904632568359375));
+                    if (m_k < 0.5)
+                    {
+                        _3205 = float3(0.2700000107288360595703125, 0.119999997317790985107421875, 0.039999999105930328369140625);
+                    }
+                    else
+                    {
+                        _3205 = (m_k < 0.800000011920928955078125) ? float3(0.1599999964237213134765625, 0.0900000035762786865234375, 0.04500000178813934326171875) : float3(0.3400000035762786865234375, 0.25, 0.14000000059604644775390625);
+                    }
+                    float3 m_c0 = _3205;
+                    m_col = float4(m_c0 * (0.800000011920928955078125 + (0.20000000298023223876953125 * (1.0 - (abs(m_v) / 0.07999999821186065673828125)))), 1.0);
+                }
+            }
+        }
+    }
+    return m_col;
+}
+
+static inline __attribute__((always_inline))
+float3 m_forest_litter(thread const float3& m_world_pos, thread const float& m_conifer, thread const float& m_footprint, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT, texture2d<float> m_forest_scan_leaves, texture2d<float> m_forest_scan_needles, texture2d<float> m_forest_scan_moss)
+{
+    float2 m_xz = m_world_pos.xz;
+    float2 param = m_xz * 2.2999999523162841796875;
+    float3 m_c = float3(0.0500000007450580596923828125, 0.034000001847743988037109375, 0.0199999995529651641845703125) * (0.800000011920928955078125 + (0.4000000059604644775390625 * m_ff_noise(param)));
+    float2 param_1 = (m_xz * 0.3499999940395355224609375) + float2(3.0);
+    float m_needle = smoothstep(-0.119999997317790985107421875, 0.119999997317790985107421875, m_conifer - (0.25 + (0.5 * m_ff_noise(param_1))));
+    if (m_needle < 0.999000012874603271484375)
+    {
+        float3 m_leaves = m_c;
+        float3 m_mean = float3(0.20000000298023223876953125, 0.100000001490116119384765625, 0.04500000178813934326171875);
+        float m_f0 = smoothstep(0.02999999932944774627685546875, 0.100000001490116119384765625, m_footprint);
+        float m_f1 = smoothstep(0.02199999988079071044921875, 0.07500000298023223876953125, m_footprint);
+        float4 _3333;
+        if (m_f0 < 1.0)
+        {
+            float2 param_2 = m_xz;
+            float param_3 = 0.0599999986588954925537109375;
+            float param_4 = 0.0;
+            _3333 = m_ff_leaf_layer(param_2, param_3, param_4);
+        }
+        else
+        {
+            _3333 = float4(0.0);
+        }
+        float3 param_5 = m_leaves;
+        float4 param_6 = _3333;
+        float3 param_7 = m_mean;
+        float param_8 = 0.85000002384185791015625;
+        float param_9 = m_f0;
+        m_leaves = m_ff_layer_blend(param_5, param_6, param_7, param_8, param_9);
+        float4 _3354;
+        if (m_f1 < 1.0)
+        {
+            float2 param_10 = m_xz;
+            float param_11 = 0.04500000178813934326171875;
+            float param_12 = 41.0;
+            _3354 = m_ff_leaf_layer(param_10, param_11, param_12);
+        }
+        else
+        {
+            _3354 = float4(0.0);
+        }
+        float3 param_13 = m_leaves;
+        float4 param_14 = _3354;
+        float3 param_15 = m_mean;
+        float param_16 = 0.60000002384185791015625;
+        float param_17 = m_f1;
+        m_leaves = m_ff_layer_blend(param_13, param_14, param_15, param_16, param_17);
+        float2 param_18 = (m_xz * 0.070000000298023223876953125) + float2(11.0);
+        float m_pm = m_ff_noise(param_18);
+        float param_19 = ((device float*)&global_shader_uniforms.data[material.m_forest_scan_tile])[0u];
+        float2 param_20 = m_xz;
+        float param_21 = m_pm;
+        m_leaves *= mix(1.0, m_ff_scan(m_forest_scan_leaves, param_19, param_20, param_21, SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT), mix(0.60000002384185791015625, 1.0, m_f1));
+        float2 param_22 = m_xz * 0.800000011920928955078125;
+        m_leaves *= (0.75 + (0.449999988079071044921875 * m_ff_noise(param_22)));
+        float param_23 = ((device float*)&global_shader_uniforms.data[material.m_forest_scan_tile])[0u] * 7.0;
+        float2 param_24 = m_xz + float2(3.099999904632568359375);
+        float param_25 = 1.0 - m_pm;
+        m_leaves *= mix(1.0, m_ff_scan(m_forest_scan_leaves, param_23, param_24, param_25, SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT), 0.550000011920928955078125);
+        m_c = mix(m_c, m_leaves, float3(1.0 - m_needle));
+    }
+    if (m_needle > 0.001000000047497451305389404296875)
+    {
+        float2 param_26 = (m_xz * 5.0) + float2(2.0);
+        float3 m_duff = float3(0.10999999940395355224609375, 0.0599999986588954925537109375, 0.0280000008642673492431640625) * (0.800000011920928955078125 + (0.4000000059604644775390625 * m_ff_noise(param_26)));
+        float m_f = smoothstep(0.00999999977648258209228515625, 0.02999999932944774627685546875, m_footprint);
+        float4 _3454;
+        if (m_f < 1.0)
+        {
+            float2 param_27 = m_xz;
+            float param_28 = 0.02500000037252902984619140625;
+            float param_29 = 7.0;
+            _3454 = m_ff_needle_layer(param_27, param_28, param_29);
+        }
+        else
+        {
+            _3454 = float4(0.0);
+        }
+        float3 param_30 = m_duff;
+        float4 param_31 = _3454;
+        float3 param_32 = float3(0.17000000178813934326171875, 0.085000000894069671630859375, 0.0350000001490116119384765625);
+        float param_33 = 0.75;
+        float param_34 = m_f;
+        m_duff = m_ff_layer_blend(param_30, param_31, param_32, param_33, param_34);
+        float4 _3478;
+        if (m_f < 1.0)
+        {
+            float2 param_35 = m_xz;
+            float param_36 = 0.01899999938905239105224609375;
+            float param_37 = 23.0;
+            _3478 = m_ff_needle_layer(param_35, param_36, param_37);
+        }
+        else
+        {
+            _3478 = float4(0.0);
+        }
+        float3 param_38 = m_duff;
+        float4 param_39 = _3478;
+        float3 param_40 = float3(0.17000000178813934326171875, 0.085000000894069671630859375, 0.0350000001490116119384765625);
+        float param_41 = 0.60000002384185791015625;
+        float param_42 = m_f;
+        m_duff = m_ff_layer_blend(param_38, param_39, param_40, param_41, param_42);
+        float2 param_43 = (m_xz * 0.070000000298023223876953125) + float2(23.0);
+        float param_44 = ((device float*)&global_shader_uniforms.data[material.m_forest_scan_tile])[1u];
+        float2 param_45 = m_xz;
+        float param_46 = m_ff_noise(param_43);
+        m_duff *= mix(1.0, m_ff_scan(m_forest_scan_needles, param_44, param_45, param_46, SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT), mix(0.60000002384185791015625, 1.0, m_f));
+        float2 param_47 = (m_xz * 1.10000002384185791015625) + float2(9.0);
+        m_duff *= (0.800000011920928955078125 + (0.3499999940395355224609375 * m_ff_noise(param_47)));
+        float2 param_48 = (m_xz * 0.0500000007450580596923828125) + float2(41.0);
+        float param_49 = ((device float*)&global_shader_uniforms.data[material.m_forest_scan_tile])[1u] * 7.0;
+        float2 param_50 = m_xz + float2(5.30000019073486328125);
+        float param_51 = m_ff_noise(param_48);
+        m_duff *= mix(1.0, m_ff_scan(m_forest_scan_needles, param_49, param_50, param_51, SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT), 0.550000011920928955078125);
+        float2 param_52 = (m_xz * 0.449999988079071044921875) + float2(17.0);
+        float2 param_53 = m_xz * 2.7000000476837158203125;
+        float m_moss = smoothstep(0.37999999523162841796875, 0.62000000476837158203125, (m_ff_noise(param_52) * 0.699999988079071044921875) + (m_ff_noise(param_53) * 0.300000011920928955078125));
+        float2 param_54 = (m_xz * 4.0) + float2(5.0);
+        float3 m_moss_c = float3(0.12999999523162841796875, 0.189999997615814208984375, 0.0350000001490116119384765625) * (0.85000002384185791015625 + (0.300000011920928955078125 * m_ff_noise(param_54)));
+        float _3586;
+        if (((device float*)&global_shader_uniforms.data[material.m_forest_scan_tile])[2u] > 0.0)
+        {
+            float2 param_55 = (m_xz * 0.0900000035762786865234375) + float2(31.0);
+            float param_56 = ((device float*)&global_shader_uniforms.data[material.m_forest_scan_tile])[2u];
+            float2 param_57 = m_xz;
+            float param_58 = m_ff_noise(param_55);
+            _3586 = m_ff_scan(m_forest_scan_moss, param_56, param_57, param_58, SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT);
+        }
+        else
+        {
+            float2 param_59 = m_xz * 23.0;
+            _3586 = 0.699999988079071044921875 + (0.5 * m_ff_noise(param_59));
+        }
+        m_moss_c *= _3586;
+        m_duff = mix(m_duff, m_moss_c, float3(m_moss * 0.85000002384185791015625));
+        m_c = mix(m_c, m_duff, float3(m_needle));
+    }
+    return m_c;
+}
+
+static inline __attribute__((always_inline))
+float3 m_forest_floor(thread const float3& m_world_pos, thread const float3& m_albedo, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_forest_floor_map, sampler SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT, texture2d<float> m_forest_scan_leaves, texture2d<float> m_forest_scan_needles, texture2d<float> m_forest_scan_moss)
+{
+    float3 param = m_world_pos;
+    float2 m_f = m_forest_floor_at(param, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_forest_floor_map);
+    float2 param_1 = m_world_pos.xz * 0.60000002384185791015625;
+    float2 param_2 = (m_world_pos.xz * 2.2999999523162841796875) + float2(5.099999904632568359375);
+    float m_n = (m_ff_noise(param_1) * 0.64999997615814208984375) + (m_ff_noise(param_2) * 0.3499999940395355224609375);
+    float m_cover = smoothstep(0.1500000059604644775390625, 0.60000002384185791015625, m_f.x + (0.300000011920928955078125 * (m_n - 0.5)));
+    if (m_cover <= 0.0)
+    {
+        return m_albedo;
+    }
+    float2 m_fw = fwidth(m_world_pos.xz);
+    float m_footprint = fast::max(m_fw.x, m_fw.y);
+    float3 param_3 = m_world_pos;
+    float param_4 = m_f.y;
+    float param_5 = m_footprint;
+    return mix(m_albedo, m_forest_litter(param_3, param_4, param_5, global_shader_uniforms, material, SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT, m_forest_scan_leaves, m_forest_scan_needles, m_forest_scan_moss), float3(m_cover));
+}
+
+static inline __attribute__((always_inline))
+float m_crop_ground_field(thread const float3& m_world_pos, thread float4& m_r_look, thread float4& m_r_drill, thread float& m_r_wheel, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_crop_ground_map, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_crop_ground_plots, sampler SAMPLER_NEAREST_REPEAT)
+{
+    m_r_look = float4(0.0);
+    m_r_drill = float4(0.0);
+    m_r_wheel = 0.0;
+    if (((device float*)&global_shader_uniforms.data[material.m_crop_ground_rect])[2u] <= 0.0)
+    {
+        return 0.0;
+    }
+    float2 m_uv = (m_world_pos.xz - global_shader_uniforms.data[material.m_crop_ground_rect].xy) / global_shader_uniforms.data[material.m_crop_ground_rect].zw;
+    bool _1831 = any(m_uv < float2(0.0));
+    bool _1838;
+    if (!_1831)
+    {
+        _1838 = any(m_uv >= float2(1.0));
+    }
+    else
+    {
+        _1838 = _1831;
+    }
+    if (_1838)
+    {
+        return 0.0;
+    }
+    int2 m_size = int2(m_crop_ground_map.get_width(), m_crop_ground_map.get_height());
+    float4 m_m = m_crop_ground_map.read(uint2(int2(m_uv * float2(m_size))), 0);
+    int m_slot = int((m_m.x * 255.0) + 0.5);
+    if (m_slot == 0)
+    {
+        return 0.0;
+    }
+    m_r_look = m_crop_ground_plots.read(uint2(int2(m_slot, 0)), 0);
+    m_r_drill = m_crop_ground_plots.read(uint2(int2(m_slot, 1)), 0);
+    m_r_wheel = m_crop_ground_map.sample(SAMPLER_LINEAR_REPEAT, m_uv, level(0.0)).y;
+    return 1.0;
+}
+
+static inline __attribute__((always_inline))
+float m_grass_hash(thread const float2& m_p)
+{
+    return fract(sin(dot(m_p, float2(127.09999847412109375, 311.70001220703125))) * 43758.546875);
+}
+
+static inline __attribute__((always_inline))
+float m_grass_noise(thread const float2& m_p)
+{
+    float2 m_i = floor(m_p);
+    float2 m_f = fract(m_p);
+    m_f = (m_f * m_f) * (float2(3.0) - (m_f * 2.0));
+    float2 param = m_i;
+    float2 param_1 = m_i + float2(1.0, 0.0);
+    float2 param_2 = m_i + float2(0.0, 1.0);
+    float2 param_3 = m_i + float2(1.0);
+    return mix(mix(m_grass_hash(param), m_grass_hash(param_1), m_f.x), mix(m_grass_hash(param_2), m_grass_hash(param_3), m_f.x), m_f.y);
+}
+
+static inline __attribute__((always_inline))
+float m_crop_ground_field_slot(thread const float3& m_world_pos, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_crop_ground_map, sampler SAMPLER_LINEAR_REPEAT)
+{
+    if (((device float*)&global_shader_uniforms.data[material.m_crop_ground_rect])[2u] <= 0.0)
+    {
+        return 0.0;
+    }
+    float2 m_uv = (m_world_pos.xz - global_shader_uniforms.data[material.m_crop_ground_rect].xy) / global_shader_uniforms.data[material.m_crop_ground_rect].zw;
+    bool _1919 = any(m_uv < float2(0.0));
+    bool _1926;
+    if (!_1919)
+    {
+        _1926 = any(m_uv >= float2(1.0));
+    }
+    else
+    {
+        _1926 = _1919;
+    }
+    if (_1926)
+    {
+        return 0.0;
+    }
+    int2 m_size = int2(m_crop_ground_map.get_width(), m_crop_ground_map.get_height());
+    return floor((m_crop_ground_map.read(uint2(int2(m_uv * float2(m_size))), 0).x * 255.0) + 0.5);
+}
+
+static inline __attribute__((always_inline))
+float m_crop_canopy_h(thread const float2& m_q, thread const float2& m_nrow, thread const float& m_row_spacing, thread const float& m_H, thread const float& m_closed, thread const float& m_ear_f, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_crop_ground_map, sampler SAMPLER_LINEAR_REPEAT)
+{
+    float m_u = dot(m_q, m_nrow) / fast::max(m_row_spacing, 0.02999999932944774627685546875);
+    float m_rows = mix(0.550000011920928955078125 + (0.449999988079071044921875 * (0.5 + (0.5 * cos(m_u * 6.283199787139892578125)))), 1.0, m_closed * m_closed);
+    float2 param = (m_q * 1.7999999523162841796875) + float2(5.30000019073486328125);
+    float m_clump = m_grass_noise(param);
+    float2 param_1 = (m_q * 14.0) + float2(9.1000003814697265625);
+    float m_ears = mix(0.5, m_grass_noise(param_1), m_ear_f);
+    float2 m_uv = (m_q - global_shader_uniforms.data[material.m_crop_ground_rect].xy) / global_shader_uniforms.data[material.m_crop_ground_rect].zw;
+    float m_lane = m_crop_ground_map.sample(SAMPLER_LINEAR_REPEAT, m_uv, level(0.0)).y;
+    return ((m_H * ((0.7400000095367431640625 + (0.1599999964237213134765625 * m_clump)) + (0.1599999964237213134765625 * m_ears))) * m_rows) * (1.0 - (0.949999988079071044921875 * m_lane));
+}
+
+static inline __attribute__((always_inline))
+float3 m_crop_ground(thread const float3& m_world_pos, thread const float3& m_albedo, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_crop_ground_map, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_crop_ground_plots, sampler SAMPLER_NEAREST_REPEAT)
+{
+    float3 param = m_world_pos;
+    float4 param_1;
+    float4 param_2;
+    float param_3;
+    float _1960 = m_crop_ground_field(param, param_1, param_2, param_3, global_shader_uniforms, material, m_crop_ground_map, SAMPLER_LINEAR_REPEAT, m_crop_ground_plots, SAMPLER_NEAREST_REPEAT);
+    float4 m_look = param_1;
+    float4 m_drill = param_2;
+    float m_wheel = param_3;
+    if (_1960 <= 0.0)
+    {
+        return m_albedo;
+    }
+    float2 m_xz = m_world_pos.xz;
+    float2 m_d = float2(cos(m_drill.x), sin(m_drill.x));
+    float m_u = dot(m_xz, float2(-m_d.y, m_d.x)) / fast::max(m_drill.y, 0.02999999932944774627685546875);
+    float m_slot_line = smoothstep(0.3499999940395355224609375, 0.0, abs(fract(m_u) - 0.5) - 0.300000011920928955078125);
+    float2 param_4 = m_xz * 6.0;
+    float3 m_soil = (m_albedo * (0.89999997615814208984375 + (0.20000000298023223876953125 * m_grass_noise(param_4)))) * mix(1.0, 0.85000002384185791015625, m_slot_line);
+    m_soil = mix(m_soil, m_albedo * float3(0.85000002384185791015625, 0.819999992847442626953125, 0.800000011920928955078125), float3(m_wheel * 0.60000002384185791015625));
+    float m_dist = length(m_xz - global_shader_uniforms.data[material.m_crop_ground_fade].xy);
+    float m_gone = 0.0;
+    float m_dropped = 0.0;
+    if (m_drill.w > 0.0)
+    {
+        float _2047;
+        if (((device float*)&global_shader_uniforms.data[material.m_crop_ground_fade])[3u] < 0.0)
+        {
+            _2047 = 1.0;
+        }
+        else
+        {
+            _2047 = 1.0 - fast::clamp((m_drill.z - m_dist) / m_drill.w, 0.0, 1.0);
+        }
+        m_gone = _2047;
+        float m_radius = m_drill.z / 0.9700000286102294921875;
+        m_dropped = smoothstep(0.1500000059604644775390625, 0.85000002384185791015625, m_dist / m_radius);
+    }
+    float2 param_5 = (m_xz * 0.119999997317790985107421875) + float2(1.7000000476837158203125);
+    float2 param_6 = (m_xz * 0.449999988079071044921875) + float2(8.1000003814697265625);
+    float m_patchy = (m_grass_noise(param_5) * 0.60000002384185791015625) + (m_grass_noise(param_6) * 0.4000000059604644775390625);
+    float2 param_7 = (m_xz * 7.0) + float2(2.2000000476837158203125);
+    float m_speck = mix(m_grass_noise(param_7), 0.5, smoothstep(0.300000011920928955078125, 1.0, length(fwidth(m_xz * 7.0))));
+    float m_row_show = (1.0 - smoothstep(0.25, 0.60000002384185791015625, fwidth(m_u))) * (1.0 - (0.800000011920928955078125 * smoothstep(0.5, 0.949999988079071044921875, m_look.w)));
+    float m_rows = mix(1.0, smoothstep(0.100000001490116119384765625, 0.60000002384185791015625, 0.5 + (0.5 * cos(m_u * 6.283199787139892578125))), m_row_show);
+    float2 param_8 = (m_xz * 1.7999999523162841796875) + float2(5.30000019073486328125);
+    float m_clump = mix(m_grass_noise(param_8), 0.5, smoothstep(0.4000000059604644775390625, 1.0, length(fwidth(m_xz * 1.7999999523162841796875))));
+    float m_even = fast::clamp((m_look.w - 0.60000002384185791015625) / 0.3499999940395355224609375, 0.0, 1.0);
+    float3 m_canopy = ((m_look.xyz * (1.0 + (((0.439999997615814208984375 * m_patchy) - 0.2199999988079071044921875) * mix(1.0, 0.25, m_even)))) * (0.800000011920928955078125 + (0.4000000059604644775390625 * m_speck))) * (1.0 + (((0.4000000059604644775390625 * m_clump) - 0.20000000298023223876953125) * mix(1.0, 0.5, m_even)));
+    float2 m_to_far = m_xz - global_shader_uniforms.data[material.m_crop_ground_fade].xy;
+    float m_to_far_len = length(m_to_far);
+    if ((((device float*)&global_shader_uniforms.data[material.m_crop_ground_sun])[2u] > 0.0) && (m_to_far_len > 0.001000000047497451305389404296875))
+    {
+        float m_c1 = dot(m_to_far / float2(m_to_far_len), global_shader_uniforms.data[material.m_crop_ground_sun].xy);
+        m_canopy *= fast::max(float3(1.0) + (((global_shader_uniforms.data[material.m_crop_ground_lobe1].xyz * m_c1) + (global_shader_uniforms.data[material.m_crop_ground_lobe2].xyz * (((2.0 * m_c1) * m_c1) - 1.0))) * ((device float*)&global_shader_uniforms.data[material.m_crop_ground_sun])[2u]), float3(0.100000001490116119384765625));
+    }
+    float m_cover = m_look.w * (1.0 - (m_wheel * 0.60000002384185791015625));
+    float m_mu = 1.0;
+    if (((device float*)&global_shader_uniforms.data[material.m_crop_ground_fade])[3u] != 0.0)
+    {
+        float3 m_to_eye = float3(((device float*)&global_shader_uniforms.data[material.m_crop_ground_fade])[0u], ((device float*)&global_shader_uniforms.data[material.m_crop_ground_fade])[2u], ((device float*)&global_shader_uniforms.data[material.m_crop_ground_fade])[1u]) - m_world_pos;
+        m_mu = fast::clamp(m_to_eye.y / fast::max(length(m_to_eye), 0.001000000047497451305389404296875), 0.0500000007450580596923828125, 1.0);
+        m_cover = 1.0 - powr(1.0 - fast::clamp(m_cover, 0.0, 0.999000012874603271484375), 1.0 / m_mu);
+    }
+    float3 m_shaded = m_soil * mix(1.0, 0.550000011920928955078125, m_look.w);
+    float3 m_near = mix(m_shaded, m_canopy, float3(m_cover * m_dropped));
+    float3 m_far = mix(m_shaded, m_canopy, float3(m_cover * mix(m_rows, 1.0, fast::max(m_look.w * m_look.w, 1.0 - (m_mu * m_mu)))));
+    m_far = mix(m_far, mix(m_canopy * 0.550000011920928955078125, m_soil * 0.75, float3(0.60000002384185791015625)), float3(((m_wheel * m_look.w) * m_mu) * (1.0 - smoothstep(0.100000001490116119384765625, 0.4000000059604644775390625, length(fwidth(m_xz))))));
+    float3 param_9 = m_world_pos;
+    float4 m_sw = m_crop_ground_plots.read(uint2(int2(int(m_crop_ground_field_slot(param_9, global_shader_uniforms, material, m_crop_ground_map, SAMPLER_LINEAR_REPEAT)), 2)), 0);
+    float m_H = m_sw.w;
+    bool _2354 = (m_gone > 0.0) && (m_H > 0.0500000007450580596923828125);
+    bool _2362;
+    if (_2354)
+    {
+        _2362 = ((device float*)&global_shader_uniforms.data[material.m_crop_ground_fade])[3u] != 0.0;
+    }
+    else
+    {
+        _2362 = _2354;
+    }
+    if (_2362)
+    {
+        float3 m_eye = float3(((device float*)&global_shader_uniforms.data[material.m_crop_ground_fade])[0u], ((device float*)&global_shader_uniforms.data[material.m_crop_ground_fade])[2u], ((device float*)&global_shader_uniforms.data[material.m_crop_ground_fade])[1u]);
+        float3 m_v = m_world_pos - m_eye;
+        float m_vl = length(m_v);
+        m_v /= float3(fast::max(m_vl, 0.001000000047497451305389404296875));
+        float m_dv = -m_v.y;
+        if (m_dv > 0.0040000001899898052215576171875)
+        {
+            float2 m_nrow = float2(-m_d.y, m_d.x);
+            float m_s_max = fast::min(m_H / m_dv, fast::min(30.0, m_vl * 0.89999997615814208984375));
+            float m_px_m = length(fwidth(m_xz));
+            float m_px_lat = (m_vl * length(fwidth(m_v))) * 0.699999988079071044921875;
+            float m_px_lane = fwidth(dot(m_xz, float2(-m_d.y, m_d.x)));
+            float m_ear_f = 1.0 - smoothstep(0.02999999932944774627685546875, 0.119999997317790985107421875, m_px_m);
+            float m_closed = fast::clamp((m_look.w - 0.300000011920928955078125) / 0.64999997615814208984375, 0.0, 1.0);
+            float m_hit_s = -1.0;
+            float m_prev_s = m_s_max;
+            float m_prev_d = -m_H;
+            for (int m_i = 0; m_i <= 24; m_i++)
+            {
+                float m_st = m_s_max * (1.0 - (float(m_i) / 24.0));
+                float2 param_10 = m_xz - (m_v.xz * m_st);
+                float2 param_11 = m_nrow;
+                float param_12 = m_drill.y;
+                float param_13 = m_H;
+                float param_14 = m_closed;
+                float param_15 = m_ear_f;
+                float m_dd = m_crop_canopy_h(param_10, param_11, param_12, param_13, param_14, param_15, global_shader_uniforms, material, m_crop_ground_map, SAMPLER_LINEAR_REPEAT) - (m_st * m_dv);
+                if (m_dd >= 0.0)
+                {
+                    m_hit_s = mix(m_prev_s, m_st, m_prev_d / fast::min(m_prev_d - m_dd, -9.9999997473787516355514526367188e-06));
+                    break;
+                }
+                m_prev_s = m_st;
+                m_prev_d = m_dd;
+            }
+            float m_lane_res = 1.0 - smoothstep(0.07999999821186065673828125, 0.300000011920928955078125, m_px_lane);
+            float3 m_relief = mix(m_canopy * 0.800000011920928955078125, mix(m_soil, m_canopy, float3(0.300000011920928955078125)) * mix(1.0, 0.75, m_look.w), float3(m_lane_res));
+            if (m_hit_s >= 0.0)
+            {
+                float2 m_q = m_xz - (m_v.xz * m_hit_s);
+                float m_depth = fast::clamp((m_hit_s * m_dv) / m_H, 0.0, 1.0);
+                float m_grain = 0.0;
+                float m_fq = 14.0;
+                float m_finer = 0.0;
+                for (int m_k = 0; m_k < 3; m_k++)
+                {
+                    float m_a = 1.0 - smoothstep(0.3499999940395355224609375, 0.699999988079071044921875, m_px_lat * m_fq);
+                    float2 param_16 = ((m_q * m_fq) + float2(float(m_k) * 3.7000000476837158203125)) + float2(9.1000003814697265625);
+                    m_grain += ((m_a * (1.0 - m_finer)) * (m_grass_noise(param_16) - 0.5));
+                    m_finer = fast::max(m_finer, m_a);
+                    m_fq *= 0.5;
+                }
+                m_relief = (m_canopy * fast::max(1.0 + (1.2999999523162841796875 * m_grain), 0.300000011920928955078125)) * mix(mix(0.4199999868869781494140625, 0.699999988079071044921875, 1.0 - m_lane_res), 1.2999999523162841796875, m_depth * m_depth);
+            }
+            float3 param_17 = m_world_pos;
+            m_far = mix(m_far, (m_relief * global_shader_uniforms.data[material.m_crop_ground_view].xyz) * m_crop_ground_plots.read(uint2(int2(int(m_crop_ground_field_slot(param_17, global_shader_uniforms, material, m_crop_ground_map, SAMPLER_LINEAR_REPEAT)), 3)), 0).xyz, float3(m_gone));
+        }
+    }
+    if (m_sw.z > 0.0)
+    {
+        float m_um = dot(m_xz, float2(-m_d.y, m_d.x));
+        float m_vm = dot(m_xz, m_d);
+        float m_sway = (0.25 * sin((m_vm * 0.0500000007450580596923828125) + (floor(m_um / m_sw.x) * 1.7000000476837158203125))) + (0.100000001490116119384765625 * sin((m_vm * 0.20999999344348907470703125) + (floor(m_um / m_sw.x) * 0.300000011920928955078125)));
+        float m_across = abs(mod(m_um - m_sway, m_sw.x) - (0.5 * m_sw.x)) / m_sw.y;
+        float m_heap = fast::clamp(1.0 - (m_across * m_across), 0.0, 1.0) * (0.75 + (0.5 * m_speck));
+        float3 m_straw = (m_look.xyz * 1.2999999523162841796875) * (0.800000011920928955078125 + (0.4000000059604644775390625 * m_patchy));
+        m_far = mix(m_far, m_straw, float3(smoothstep(0.0, 1.0, m_heap) * 0.5));
+        float m_pass_side = smoothstep(0.3499999940395355224609375, 0.64999997615814208984375, abs((fract(m_um / (2.0 * m_sw.x)) * 2.0) - 1.0));
+        m_far *= mix(0.86000001430511474609375, 1.10000002384185791015625, m_pass_side);
+        m_near = mix(m_near, m_straw * 0.550000011920928955078125, float3(smoothstep(0.0, 0.5, m_heap) * (1.0 - m_dropped)));
+    }
+    return mix(m_near, m_far, float3(m_gone));
+}
+
+static inline __attribute__((always_inline))
+float m_grass_streaks(thread const float2& m_xz, thread const float& m_p_turn_scale, thread const float& m_p_turn_offset, thread const float2& m_p_s1, thread const float2& m_p_s2, thread const float& m_p_o2)
+{
+    float2 m_g = m_xz * 0.5;
+    float2 m_i = floor(m_g);
+    float2 m_f = smoothstep(float2(0.0), float2(1.0), fract(m_g));
+    float m_s = 0.0;
+    for (int m_k = 0; m_k < 4; m_k++)
+    {
+        float2 m_o = float2(float(spvSMod(m_k, 2)), float(m_k / 2));
+        float2 m_c = (m_i + m_o) * 2.0;
+        float2 param = (m_c * m_p_turn_scale) + float2(m_p_turn_offset);
+        float m_ang = m_grass_noise(param) * 6.283199787139892578125;
+        float2 m_dir = float2(cos(m_ang), sin(m_ang));
+        float2 m_d = m_xz - m_c;
+        float2 m_q = float2(dot(m_d, m_dir), dot(m_d, float2(-m_dir.y, m_dir.x))) + (m_c * 1.618000030517578125);
+        float2 param_1 = m_q * m_p_s1;
+        float2 param_2 = (m_q * m_p_s2) + float2(m_p_o2);
+        float m_v = (m_grass_noise(param_1) * 0.60000002384185791015625) + (m_grass_noise(param_2) * 0.4000000059604644775390625);
+        float2 m_wv = mix(float2(1.0) - m_f, m_f, m_o);
+        m_s += ((m_v * m_wv.x) * m_wv.y);
+    }
+    return fast::clamp(0.5 + ((m_s - 0.5) * 1.2999999523162841796875), 0.0, 1.0);
+}
+
+static inline __attribute__((always_inline))
+float3 m_grass_ground_undergrowth(thread const float3& m_world_pos, thread const float3& m_albedo, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_grass_ground_litter)
+{
+    if (((device float*)&global_shader_uniforms.data[material.m_grass_ground_rect])[2u] <= 0.0)
+    {
+        return m_albedo;
+    }
+    float2 m_uv = (m_world_pos.xz - global_shader_uniforms.data[material.m_grass_ground_rect].xy) / global_shader_uniforms.data[material.m_grass_ground_rect].zw;
+    bool _4129 = any(m_uv < float2(0.0));
+    bool _4136;
+    if (!_4129)
+    {
+        _4136 = any(m_uv > float2(1.0));
+    }
+    else
+    {
+        _4136 = _4129;
+    }
+    if (_4136)
+    {
+        return m_albedo;
+    }
+    float4 m_l = m_grass_ground_litter.sample(SAMPLER_LINEAR_REPEAT, m_uv, level(0.0));
+    if (m_l.w <= 0.0)
+    {
+        return m_albedo;
+    }
+    float3 m_c = (m_l.xyz * m_l.xyz) / float3(m_l.w);
+    float2 m_xz = m_world_pos.xz;
+    float2 param = m_xz;
+    float param_1 = 0.89999997615814208984375;
+    float param_2 = 3.7000000476837158203125;
+    float2 param_3 = float2(6.0, 38.0);
+    float2 param_4 = float2(2.5, 15.0);
+    float param_5 = 5.30000019073486328125;
+    float m_strands = m_grass_streaks(param, param_1, param_2, param_3, param_4, param_5);
+    float2 param_6 = m_xz * 0.800000011920928955078125;
+    m_c *= ((0.699999988079071044921875 + (0.550000011920928955078125 * m_strands)) + (0.1500000059604644775390625 * (m_grass_noise(param_6) - 0.5)));
+    return mix(m_albedo, m_c, float3(m_l.w));
+}
+
+static inline __attribute__((always_inline))
+float m_grass_ground_tread(thread const float3& m_world_pos, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_grass_ground_map)
+{
+    if (((device float*)&global_shader_uniforms.data[material.m_grass_ground_rect])[2u] <= 0.0)
+    {
+        return 0.0;
+    }
+    float2 m_uv = (m_world_pos.xz - global_shader_uniforms.data[material.m_grass_ground_rect].xy) / global_shader_uniforms.data[material.m_grass_ground_rect].zw;
+    bool _3973 = any(m_uv < float2(0.0));
+    bool _3980;
+    if (!_3973)
+    {
+        _3980 = any(m_uv > float2(1.0));
+    }
+    else
+    {
+        _3980 = _3973;
+    }
+    if (_3980)
+    {
+        return 0.0;
+    }
+    return m_grass_ground_map.sample(SAMPLER_LINEAR_REPEAT, m_uv, level(0.0)).y;
+}
+
+static inline __attribute__((always_inline))
+float3 m_grass_path_soil(thread const float3& m_world_pos, thread const float3& m_albedo, thread const float& m_tread)
+{
+    float2 m_xz = m_world_pos.xz;
+    float2 param = (m_xz * 2.2999999523162841796875) + float2(9.1000003814697265625);
+    float3 m_soil = mix(m_albedo, float3(0.085000000894069671630859375, 0.061999998986721038818359375, 0.0419999994337558746337890625), float3(0.64999997615814208984375)) * (0.85000002384185791015625 + (0.300000011920928955078125 * m_grass_noise(param)));
+    float2 param_1 = (m_xz * 0.699999988079071044921875) + float2(4.400000095367431640625);
+    float2 param_2 = m_xz * 3.099999904632568359375;
+    float m_damp = smoothstep(0.550000011920928955078125, 0.75, (m_grass_noise(param_1) * 0.699999988079071044921875) + (m_grass_noise(param_2) * 0.300000011920928955078125)) * smoothstep(0.5, 0.89999997615814208984375, m_tread);
+    m_soil *= mix(1.0, 0.62000000476837158203125, m_damp);
+    float m_bare = smoothstep(0.3499999940395355224609375, 0.85000002384185791015625, m_tread);
+    float2 m_cell = floor(m_xz * 10.0);
+    float m_st = 0.0;
+    float m_st_c = 0.0;
+    for (int m_j = -1; m_j <= 1; m_j++)
+    {
+        for (int m_i = -1; m_i <= 1; m_i++)
+        {
+            float2 m_c = m_cell + float2(float(m_i), float(m_j));
+            float2 param_3 = (m_c * 1.309999942779541015625) + float2(7.69999980926513671875);
+            float m_h0 = m_grass_hash(param_3);
+            if (m_h0 > 0.449999988079071044921875)
+            {
+                continue;
+            }
+            float2 param_4 = m_c + float2(3.099999904632568359375);
+            float2 param_5 = m_c + float2(9.3999996185302734375);
+            float2 m_o = float2(m_grass_hash(param_4), m_grass_hash(param_5));
+            float2 m_d = (m_xz * 10.0) - (m_c + m_o);
+            float2 param_6 = m_c + float2(5.900000095367431640625);
+            float m_ang = m_grass_hash(param_6) * 3.1415998935699462890625;
+            m_d = float2(dot(m_d, float2(cos(m_ang), sin(m_ang))), dot(m_d, float2(-sin(m_ang), cos(m_ang))));
+            float2 param_7 = m_c + float2(2.2000000476837158203125);
+            m_d.y *= (1.0 + (0.800000011920928955078125 * m_grass_hash(param_7)));
+            float2 param_8 = m_c + float2(4.599999904632568359375);
+            float m_r = mix(0.07999999821186065673828125, 0.319999992847442626953125, powr(m_grass_hash(param_8), 1.5));
+            float m_k = length(m_d) / m_r;
+            float m_in_s = 1.0 - smoothstep(0.85000002384185791015625, 1.0, m_k);
+            if (m_in_s > m_st)
+            {
+                m_st = m_in_s;
+                float2 param_9 = m_c + float2(8.30000019073486328125);
+                m_st_c = m_grass_hash(param_9);
+            }
+        }
+    }
+    float2 param_10 = m_xz * 140.0;
+    float3 m_stone_c = (float3(0.20999999344348907470703125, 0.189999997615814208984375, 0.1599999964237213134765625) * (0.60000002384185791015625 + (0.60000002384185791015625 * m_st_c))) * (0.85000002384185791015625 + (0.300000011920928955078125 * m_grass_noise(param_10)));
+    m_soil = mix(m_soil, m_stone_c, float3(m_st * m_bare));
+    float2 param_11 = (m_xz * 90.0) + float2(5.30000019073486328125);
+    m_soil *= (0.920000016689300537109375 + (0.07999999821186065673828125 * m_grass_noise(param_11)));
+    return mix(m_albedo, m_soil, float3(smoothstep(0.0, 0.60000002384185791015625, m_tread)));
+}
+
+static inline __attribute__((always_inline))
+float m_grass_ground_worn(thread const float2& m_p_xz, thread const float& m_p_resistance, sampler SAMPLER_LINEAR_CLAMP, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_ground_wear_map)
+{
+    bool _3739 = ((device float*)&global_shader_uniforms.data[material.m_ground_wear_rect])[3u] <= 0.0;
+    bool _3748;
+    if (!_3739)
+    {
+        _3748 = ((device float*)&global_shader_uniforms.data[material.m_ground_wear_rect])[2u] <= 0.0;
+    }
+    else
+    {
+        _3748 = _3739;
+    }
+    if (_3748)
+    {
+        return 1.0;
+    }
+    float2 m_uv = (m_p_xz - global_shader_uniforms.data[material.m_ground_wear_rect].xy) / float2(((device float*)&global_shader_uniforms.data[material.m_ground_wear_rect])[2u]);
+    bool _3768 = any(m_uv < float2(0.0));
+    bool _3775;
+    if (!_3768)
+    {
+        _3775 = any(m_uv > float2(1.0));
+    }
+    else
+    {
+        _3775 = _3768;
+    }
+    if (_3775)
+    {
+        return 1.0;
+    }
+    float m_passes = m_ground_wear_map.sample(SAMPLER_LINEAR_CLAMP, m_uv, level(0.0)).x;
+    float m_x = (20.0 * m_passes) / fast::max(m_p_resistance, 1.0);
+    float _3796;
+    if (m_x > 0.0)
+    {
+        _3796 = (1.0 - smoothstep(2.5, 5.0, m_x)) / (1.0 + (m_x * m_x));
+    }
+    else
+    {
+        _3796 = 1.0;
+    }
+    return _3796;
+}
+
+static inline __attribute__((always_inline))
+float m_grass_ground_cover(thread const float3& m_world_pos, sampler SAMPLER_LINEAR_CLAMP, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_ground_wear_map, texture2d<float> m_grass_ground_map)
+{
+    if (((device float*)&global_shader_uniforms.data[material.m_grass_ground_rect])[2u] <= 0.0)
+    {
+        return 0.0;
+    }
+    float2 m_uv = (m_world_pos.xz - global_shader_uniforms.data[material.m_grass_ground_rect].xy) / global_shader_uniforms.data[material.m_grass_ground_rect].zw;
+    float2 m_half_texel = float2(0.5) / float2(int2(m_grass_ground_map.get_width(), m_grass_ground_map.get_height()));
+    float2 m_outside = fast::max(m_half_texel - m_uv, m_uv - (float2(1.0) - m_half_texel));
+    float m_inside = 1.0 - fast::clamp(fast::max(m_outside.x, m_outside.y) / m_half_texel.x, 0.0, 1.0);
+    float _3884;
+    if (((device float*)&global_shader_uniforms.data[material.m_grass_ground_params])[1u] > 0.0)
+    {
+        _3884 = ((device float*)&global_shader_uniforms.data[material.m_grass_ground_params])[1u];
+    }
+    else
+    {
+        _3884 = 300.0;
+    }
+    float2 param = m_world_pos.xz;
+    float param_1 = _3884;
+    return (m_grass_ground_map.sample(SAMPLER_LINEAR_REPEAT, fast::clamp(m_uv, m_half_texel, float2(1.0) - m_half_texel), level(0.0)).x * m_inside) * m_grass_ground_worn(param, param_1, SAMPLER_LINEAR_CLAMP, global_shader_uniforms, material, m_ground_wear_map);
+}
+
+static inline __attribute__((always_inline))
+float2 m_grass_rot(thread const float2& m_p, thread const float& m_a)
+{
+    float m_s = sin(m_a);
+    float m_c = cos(m_a);
+    return float2((m_c * m_p.x) - (m_s * m_p.y), (m_s * m_p.x) + (m_c * m_p.y));
+}
+
+static inline __attribute__((always_inline))
+float m_grass_patch_drift(thread const float2& m_xz)
+{
+    float2 param = m_xz;
+    float param_1 = 0.60000002384185791015625;
+    float2 param_2 = (m_grass_rot(param, param_1) * 0.02099999971687793731689453125) + float2(5.19999980926513671875);
+    float2 param_3 = m_xz;
+    float param_4 = 2.099999904632568359375;
+    float2 param_5 = (m_grass_rot(param_3, param_4) * 0.02099999971687793731689453125) - float2(7.900000095367431640625);
+    float2 m_warp = float2(m_grass_noise(param_2), m_grass_noise(param_5)) - float2(0.5);
+    float2 m_q = m_xz + (m_warp * 30.0);
+    float2 param_6 = m_q;
+    float param_7 = 0.37000000476837158203125;
+    float2 param_8 = m_grass_rot(param_6, param_7) * 0.0142999999225139617919921875;
+    float2 param_9 = m_q;
+    float param_10 = 1.90999996662139892578125;
+    float2 param_11 = (m_grass_rot(param_9, param_10) * 0.039999999105930328369140625) + float2(3.7000000476837158203125);
+    float m_drift = (m_grass_noise(param_8) * 0.64999997615814208984375) + (m_grass_noise(param_11) * 0.3499999940395355224609375);
+    float m_d = (m_drift - 0.5) * 2.2000000476837158203125;
+    return m_d / (1.0 + abs(m_d));
+}
+
+static inline __attribute__((always_inline))
+float3 m_grass_drift_tint(thread const float& m_d, thread const float& m_blade, thread const float& m_value, thread const float& m_variation)
+{
+    float m_hue = (m_d * 0.550000011920928955078125) + ((m_blade - 0.5) * 0.60000002384185791015625);
+    float3 m_warm = float3(1.13999998569488525390625, 1.059999942779541015625, 0.699999988079071044921875);
+    float3 m_cool = float3(0.86000001430511474609375, 0.9700000286102294921875, 1.019999980926513671875);
+    float3 _4435;
+    if (m_hue > 0.0)
+    {
+        _4435 = mix(float3(1.0), m_warm, float3(fast::min(m_hue, 1.0)));
+    }
+    else
+    {
+        _4435 = mix(float3(1.0), m_cool, float3(fast::min(-m_hue, 1.0)));
+    }
+    float3 m_tint = _4435;
+    m_tint *= (0.800000011920928955078125 + (0.4000000059604644775390625 * m_value));
+    return mix(float3(1.0), m_tint, float3(m_variation));
+}
+
+static inline __attribute__((always_inline))
+float3 m_grass_patch_tint(thread const float2& m_xz, thread const float& m_blade, thread const float& m_value, thread const float& m_variation)
+{
+    float2 param = m_xz;
+    float param_1 = m_grass_patch_drift(param);
+    float param_2 = m_blade;
+    float param_3 = m_value;
+    float param_4 = m_variation;
+    return m_grass_drift_tint(param_1, param_2, param_3, param_4);
+}
+
+static inline __attribute__((always_inline))
+float2 m_grass_graze_at(thread const float3& m_world_pos, sampler SAMPLER_LINEAR_CLAMP, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_grass_graze_map)
+{
+    if (((device float*)&global_shader_uniforms.data[material.m_grass_graze_rect])[2u] <= 0.0)
+    {
+        return float2(0.0);
+    }
+    float2 m_uv = (m_world_pos.xz - global_shader_uniforms.data[material.m_grass_graze_rect].xy) / global_shader_uniforms.data[material.m_grass_graze_rect].zw;
+    bool _3714 = any(m_uv < float2(0.0));
+    bool _3721;
+    if (!_3714)
+    {
+        _3721 = any(m_uv > float2(1.0));
+    }
+    else
+    {
+        _3721 = _3714;
+    }
+    if (_3721)
+    {
+        return float2(0.0);
+    }
+    return m_grass_graze_map.sample(SAMPLER_LINEAR_CLAMP, m_uv, level(0.0)).xy;
+}
+
+static inline __attribute__((always_inline))
+float3 m_grass_turf_green(thread const float3& m_world_pos, sampler SAMPLER_LINEAR_CLAMP, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_grass_graze_map)
+{
+    float2 m_xz = m_world_pos.xz;
+    float2 param = m_xz;
+    float param_1 = 0.60000002384185791015625;
+    float param_2 = 0.0;
+    float2 param_3 = float2(9.0, 70.0);
+    float2 param_4 = float2(4.0, 31.0);
+    float param_5 = 7.099999904632568359375;
+    float m_streak = m_grass_streaks(param, param_1, param_2, param_3, param_4, param_5);
+    float2 param_6 = m_xz * 3.0;
+    float2 param_7 = m_xz;
+    float param_8 = m_grass_noise(param_6);
+    float param_9 = m_streak;
+    float param_10 = ((device float*)&global_shader_uniforms.data[material.m_grass_ground_params])[0u];
+    float3 m_c = global_shader_uniforms.data[material.m_grass_ground_color].xyz * m_grass_patch_tint(param_7, param_8, param_9, param_10);
+    m_c *= (0.699999988079071044921875 + (0.60000002384185791015625 * m_streak));
+    float2 param_11 = m_xz;
+    float param_12 = 0.60000002384185791015625;
+    float param_13 = 0.0;
+    float2 param_14 = float2(5.0, 40.0);
+    float2 param_15 = float2(5.0, 40.0);
+    float param_16 = 13.0;
+    float2 param_17 = m_xz * 1.2999999523162841796875;
+    float m_thatch = (m_grass_streaks(param_11, param_12, param_13, param_14, param_15, param_16) * 0.5) + (m_grass_noise(param_17) * 0.5);
+    float3 param_18 = m_world_pos;
+    float m_lawn = m_grass_graze_at(param_18, SAMPLER_LINEAR_CLAMP, global_shader_uniforms, material, m_grass_graze_map).x;
+    m_c = mix(m_c, global_shader_uniforms.data[material.m_grass_ground_dry].xyz * (0.25 + (0.20000000298023223876953125 * m_streak)), float3((0.800000011920928955078125 * (1.0 - (0.699999988079071044921875 * m_lawn))) * smoothstep(0.800000011920928955078125 - (((device float*)&global_shader_uniforms.data[material.m_grass_ground_dry])[3u] * 0.5), 0.949999988079071044921875 - (((device float*)&global_shader_uniforms.data[material.m_grass_ground_dry])[3u] * 0.5), m_thatch)));
+    m_c *= mix(float3(1.0), float3(1.059999942779541015625, 1.15999996662139892578125, 0.87999999523162841796875), float3(m_lawn));
+    return m_c;
+}
+
+static inline __attribute__((always_inline))
+float m_wc_climate_cured(thread const float3& m_p, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_terrain_climate_map)
+{
+    if (((device float*)&global_shader_uniforms.data[material.m_weather_climate])[3u] > 0.0)
+    {
+        return 1.0 - fast::clamp(smoothstep(0.100000001490116119384765625, 0.4000000059604644775390625, ((device float*)&global_shader_uniforms.data[material.m_weather_climate])[1u]) * smoothstep(-8.0, 2.0, ((device float*)&global_shader_uniforms.data[material.m_weather_climate])[2u]), 0.0, 1.0);
+    }
+    float3 param = m_p;
+    float m_mm = m_wc_climate_mm(param, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_terrain_climate_map);
+    float _4921;
+    if (m_mm < 0.0)
+    {
+        _4921 = 0.0;
+    }
+    else
+    {
+        _4921 = 1.0 - smoothstep(500.0, 1000.0, m_mm);
+    }
+    return _4921;
+}
+
+static inline __attribute__((always_inline))
+float m_grass_turf_cured(thread const float3& m_world_pos, thread float& m_r_climate, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_terrain_climate_map)
+{
+    m_r_climate = 0.0;
+    float3 param = m_world_pos;
+    m_r_climate = m_wc_climate_cured(param, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_terrain_climate_map) * smoothstep(0.300000011920928955078125, 0.699999988079071044921875, ((device float*)&global_shader_uniforms.data[material.m_grass_ground_dry])[3u]);
+    return fast::max(smoothstep(0.449999988079071044921875, 0.949999988079071044921875, ((device float*)&global_shader_uniforms.data[material.m_grass_ground_dry])[3u]), m_r_climate);
+}
+
+static inline __attribute__((always_inline))
+float3 m_grass_turf_cure(thread const float3& m_world_pos, thread const float3& m_c, thread const float& m_cured, sampler SAMPLER_LINEAR_CLAMP, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_grass_graze_map)
+{
+    float2 m_xz = m_world_pos.xz;
+    float2 param = (m_xz * 1.7000000476837158203125) + float2(5.099999904632568359375);
+    float2 param_1 = (m_xz * 0.699999988079071044921875) + float2(3.2999999523162841796875);
+    float3 m_straw = (powr(global_shader_uniforms.data[material.m_grass_ground_dry].xyz, float3(2.2000000476837158203125)) * (0.64999997615814208984375 + (0.25 * m_grass_noise(param)))) * (0.89999997615814208984375 + (0.20000000298023223876953125 * m_grass_noise(param_1)));
+    float3 param_2 = m_world_pos;
+    return mix(m_c, m_straw, float3((m_cured * 0.89999997615814208984375) * (1.0 - (0.60000002384185791015625 * m_grass_graze_at(param_2, SAMPLER_LINEAR_CLAMP, global_shader_uniforms, material, m_grass_graze_map).x))));
+}
+
+static inline __attribute__((always_inline))
+float3 m_grass_mow_ground(thread const float3& m_world_pos, thread float3& m_turf, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_grass_mow_map, sampler SAMPLER_NEAREST_CLAMP, texture2d<float> m_grass_mow_state)
+{
+    if (((device float*)&global_shader_uniforms.data[material.m_grass_mow_rect])[2u] <= 0.0)
+    {
+        return m_turf;
+    }
+    float2 m_uv = (m_world_pos.xz - global_shader_uniforms.data[material.m_grass_mow_rect].xy) / global_shader_uniforms.data[material.m_grass_mow_rect].zw;
+    bool _4226 = any(m_uv < float2(0.0));
+    bool _4233;
+    if (!_4226)
+    {
+        _4233 = any(m_uv >= float2(1.0));
+    }
+    else
+    {
+        _4233 = _4226;
+    }
+    if (_4233)
+    {
+        return m_turf;
+    }
+    int m_mi = int((m_grass_mow_map.sample(SAMPLER_NEAREST_CLAMP, m_uv, level(0.0)).x * 255.0) + 0.5);
+    if (m_mi <= 0)
+    {
+        return m_turf;
+    }
+    float4 m_ms = m_grass_mow_state.read(uint2(int2(m_mi - 1, 0)), 0);
+    float m_md = m_ms.x;
+    if (m_md < 0.0)
+    {
+        return m_turf;
+    }
+    float m_stub = 1.0 - smoothstep(4.0, 42.0, m_md);
+    m_turf = mix(m_turf, m_turf * float3(1.13999998569488525390625, 1.10000002384185791015625, 0.800000011920928955078125), float3(m_stub));
+    if (m_md < 3.5)
+    {
+        float2 m_rd = float2(cos(m_ms.y), sin(m_ms.y));
+        float2 m_rn = float2(-m_rd.y, m_rd.x);
+        float _4311;
+        if (m_md < 1.0)
+        {
+            _4311 = 3.0;
+        }
+        else
+        {
+            _4311 = (m_md < 2.5) ? 0.0 : 6.0;
+        }
+        float m_pitch = _4311;
+        float m_half_w = (m_md < 1.0) ? 0.800000011920928955078125 : 0.60000002384185791015625;
+        float m_lie = 0.60000002384185791015625;
+        if (m_pitch > 0.0)
+        {
+            float m_u = dot(m_world_pos.xz, m_rn);
+            float m_row = floor(m_u / m_pitch);
+            float m_v = dot(m_world_pos.xz, m_rd);
+            float m_uc = (((m_row + 0.5) * m_pitch) + (0.20000000298023223876953125 * sin((m_v * 0.0599999986588954925537109375) + (m_row * 1.7000000476837158203125)))) + (0.07999999821186065673828125 * sin((m_v * 0.2700000107288360595703125) + (m_row * 0.4000000059604644775390625)));
+            float m_across = abs(m_u - m_uc) / m_half_w;
+            m_lie = 1.0 - smoothstep(0.699999988079071044921875, 1.0499999523162841796875, m_across);
+        }
+        float2 param = m_world_pos.xz * 2.099999904632568359375;
+        float3 m_cured = float3(0.4199999868869781494140625, 0.4000000059604644775390625, 0.17000000178813934326171875) * (0.89999997615814208984375 + (0.20000000298023223876953125 * m_grass_noise(param)));
+        float3 m_hay = mix(m_turf * float3(0.949999988079071044921875, 1.019999980926513671875, 0.800000011920928955078125), m_cured, float3(smoothstep(0.300000011920928955078125, 3.0, m_md) * 0.85000002384185791015625));
+        m_hay = mix(m_hay, float3(dot(m_hay, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375))) * float3(0.949999988079071044921875, 0.85000002384185791015625, 0.62000000476837158203125), float3(smoothstep(2.0, 25.0, m_ms.z) * 0.75));
+        m_turf = mix(m_turf, m_hay, float3(m_lie * 0.89999997615814208984375));
+    }
+    return m_turf;
+}
+
+static inline __attribute__((always_inline))
+float m_wc_climate_tundra(thread const float3& m_p, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material)
+{
+    float3 param = m_p;
+    return 1.0 - smoothstep(3.0, 11.0, m_wc_climate_july(param, global_shader_uniforms, material));
+}
+
+static inline __attribute__((always_inline))
+float m_grass_ground_patchy(thread const float3& m_world_pos, thread const float& m_cover, thread const float& m_gone)
+{
+    float2 m_xz = m_world_pos.xz;
+    float2 param = m_xz * 0.89999997615814208984375;
+    float2 param_1 = (m_xz * 3.7000000476837158203125) + float2(2.2999999523162841796875);
+    float m_clump = (m_grass_noise(param) * 0.60000002384185791015625) + (m_grass_noise(param_1) * 0.4000000059604644775390625);
+    float m_patchy = smoothstep(0.0, 0.25, m_cover - (0.75 * (1.0 - m_clump)));
+    float2 param_2 = (m_xz * 18.0) + float2(4.099999904632568359375);
+    float m_tufts = mix(0.550000011920928955078125, 1.0, smoothstep(0.300000011920928955078125, 0.5, m_grass_noise(param_2)));
+    return mix(m_patchy * mix(1.0, m_tufts, 1.0 - m_cover), m_cover, m_gone);
+}
+
+static inline __attribute__((always_inline))
+float3 m_grass_ground(thread const float3& m_world_pos, thread float3& m_albedo, sampler SAMPLER_LINEAR_CLAMP, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_crop_ground_map, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_crop_ground_plots, sampler SAMPLER_NEAREST_REPEAT, texture2d<float> m_forest_floor_map, sampler SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT, texture2d<float> m_forest_scan_leaves, texture2d<float> m_forest_scan_needles, texture2d<float> m_forest_scan_moss, texture2d<float> m_grass_graze_map, texture2d<float> m_ground_wear_map, texture2d<float> m_grass_ground_map, texture2d<float> m_grass_ground_litter, texture2d<float> m_grass_mow_map, sampler SAMPLER_NEAREST_CLAMP, texture2d<float> m_grass_mow_state, texture2d<float> m_terrain_climate_map)
+{
+    float3 param = m_world_pos;
+    float3 param_1 = m_albedo;
+    m_albedo = m_forest_floor(param, param_1, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_forest_floor_map, SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT, m_forest_scan_leaves, m_forest_scan_needles, m_forest_scan_moss);
+    float3 param_2 = m_world_pos;
+    float3 param_3 = m_albedo;
+    m_albedo = m_crop_ground(param_2, param_3, global_shader_uniforms, material, m_crop_ground_map, SAMPLER_LINEAR_REPEAT, m_crop_ground_plots, SAMPLER_NEAREST_REPEAT);
+    float3 param_4 = m_world_pos;
+    float3 param_5 = m_albedo;
+    m_albedo = m_grass_ground_undergrowth(param_4, param_5, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_grass_ground_litter);
+    float3 param_6 = m_world_pos;
+    float m_tread = m_grass_ground_tread(param_6, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_grass_ground_map);
+    if (m_tread > 0.0)
+    {
+        float3 param_7 = m_world_pos;
+        float3 param_8 = m_albedo;
+        float param_9 = m_tread;
+        m_albedo = m_grass_path_soil(param_7, param_8, param_9);
+    }
+    float3 param_10 = m_world_pos;
+    float m_cover = m_grass_ground_cover(param_10, SAMPLER_LINEAR_CLAMP, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_ground_wear_map, m_grass_ground_map);
+    if (m_cover <= 0.0)
+    {
+        return m_albedo;
+    }
+    float m_gone = 0.0;
+    if (((device float*)&global_shader_uniforms.data[material.m_grass_ground_fade])[3u] > 0.0)
+    {
+        m_gone = 1.0 - fast::clamp((((device float*)&global_shader_uniforms.data[material.m_grass_ground_fade])[2u] - length(m_world_pos.xz - global_shader_uniforms.data[material.m_grass_ground_fade].xy)) / ((device float*)&global_shader_uniforms.data[material.m_grass_ground_fade])[3u], 0.0, 1.0);
+    }
+    float m_gone_u = 0.0;
+    bool _5171 = ((device float*)&global_shader_uniforms.data[material.m_grass_ground_under])[3u] > 0.0;
+    bool _5180;
+    if (_5171)
+    {
+        _5180 = ((device float*)&global_shader_uniforms.data[material.m_grass_ground_under_far])[3u] > 0.0;
+    }
+    else
+    {
+        _5180 = _5171;
+    }
+    if (_5180)
+    {
+        m_gone_u = 1.0 - fast::clamp((((device float*)&global_shader_uniforms.data[material.m_grass_ground_under])[2u] - length(m_world_pos.xz - global_shader_uniforms.data[material.m_grass_ground_under].xy)) / ((device float*)&global_shader_uniforms.data[material.m_grass_ground_under])[3u], 0.0, 1.0);
+    }
+    float3 param_11 = m_world_pos;
+    float3 m_turf_green = m_grass_turf_green(param_11, SAMPLER_LINEAR_CLAMP, global_shader_uniforms, material, m_grass_graze_map);
+    float3 param_12 = m_world_pos;
+    float param_13;
+    float _5213 = m_grass_turf_cured(param_12, param_13, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_terrain_climate_map);
+    float m_cured_climate = param_13;
+    float m_cured = _5213;
+    float3 param_14 = m_world_pos;
+    float3 param_15 = m_turf_green;
+    float param_16 = m_cured;
+    float3 m_turf = m_grass_turf_cure(param_14, param_15, param_16, SAMPLER_LINEAR_CLAMP, global_shader_uniforms, material, m_grass_graze_map);
+    if ((m_gone > 0.0) || (m_gone_u > 0.0))
+    {
+        float2 m_xz = m_world_pos.xz;
+        float2 param_17 = m_xz * 3.0;
+        float2 param_18 = m_xz;
+        float param_19 = m_grass_noise(param_17);
+        float param_20 = 0.5;
+        float param_21 = ((device float*)&global_shader_uniforms.data[material.m_grass_ground_params])[0u];
+        float3 m_tint = m_grass_patch_tint(param_18, param_19, param_20, param_21);
+        float3 m_lobe = float3(1.0);
+        float2 m_to = m_xz - global_shader_uniforms.data[material.m_grass_ground_view].xz;
+        float m_to_len = length(m_to);
+        if ((((device float*)&global_shader_uniforms.data[material.m_grass_ground_sun])[2u] > 0.0) && (m_to_len > 0.001000000047497451305389404296875))
+        {
+            float m_c1 = dot(m_to / float2(m_to_len), global_shader_uniforms.data[material.m_grass_ground_sun].xy);
+            m_lobe = fast::max(float3(1.0) + (((global_shader_uniforms.data[material.m_grass_ground_far_lobe1].xyz * m_c1) + (global_shader_uniforms.data[material.m_grass_ground_far_lobe2].xyz * (((2.0 * m_c1) * m_c1) - 1.0))) * ((device float*)&global_shader_uniforms.data[material.m_grass_ground_sun])[2u]), float3(0.100000001490116119384765625));
+        }
+        float m_lum = fast::clamp(dot(m_turf_green, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375)) / fast::max(dot(global_shader_uniforms.data[material.m_grass_ground_color].xyz, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375)), 0.001000000047497451305389404296875), 0.5, 1.5);
+        float3 m_under = (mix(global_shader_uniforms.data[material.m_grass_ground_under_far].xyz, powr(global_shader_uniforms.data[material.m_grass_ground_dry].xyz, float3(2.2000000476837158203125)) * 0.800000011920928955078125, float3(m_cured_climate * 0.89999997615814208984375)) * m_tint) * m_lobe;
+        if (m_gone_u > 0.0)
+        {
+            m_turf = mix(m_turf, m_under * m_lum, float3(m_gone_u));
+        }
+        if (m_gone > 0.0)
+        {
+            float3 m_far = (global_shader_uniforms.data[material.m_grass_ground_far].xyz * m_tint) * m_lobe;
+            if (((device float*)&global_shader_uniforms.data[material.m_grass_ground_under_far])[3u] > 0.0)
+            {
+                m_far = mix(m_under, m_far, float3(((device float*)&global_shader_uniforms.data[material.m_grass_ground_far])[3u]));
+            }
+            m_far = mix(m_far, ((powr(global_shader_uniforms.data[material.m_grass_ground_dry].xyz, float3(2.2000000476837158203125)) * 0.800000011920928955078125) * m_tint) * m_lobe, float3(m_cured_climate * 0.89999997615814208984375));
+            m_turf = mix(m_turf, m_far * m_lum, float3(m_gone));
+        }
+        float3 param_22 = m_world_pos;
+        float3 param_23 = m_turf;
+        float3 _5411 = m_grass_mow_ground(param_22, param_23, global_shader_uniforms, material, m_grass_mow_map, SAMPLER_NEAREST_CLAMP, m_grass_mow_state);
+        m_turf = mix(m_turf, _5411, float3(fast::max(m_gone, m_gone_u)));
+    }
+    float3 param_24 = m_world_pos;
+    float m_tundra = m_wc_climate_tundra(param_24, global_shader_uniforms, material);
+    if (m_tundra > 0.0)
+    {
+        float2 m_xz_1 = m_world_pos.xz;
+        float2 param_25 = (m_xz_1 * 1.10000002384185791015625) + float2(11.0);
+        float2 param_26 = (m_xz_1 * 4.69999980926513671875) + float2(2.0);
+        float m_m = (m_grass_noise(param_25) * 0.60000002384185791015625) + (m_grass_noise(param_26) * 0.4000000059604644775390625);
+        float3 m_fell = float3(0.087243020534515380859375, 0.07603187859058380126953125, 0.0357544310390949249267578125);
+        float3 m_mat = mix(m_fell * float3(0.89999997615814208984375, 1.059999942779541015625, 0.819999992847442626953125), m_fell * float3(1.39999997615814208984375, 1.37999999523162841796875, 1.5), float3(smoothstep(0.560000002384185791015625, 0.7200000286102294921875, m_m)));
+        m_mat = mix(m_fell * 0.62000000476837158203125, m_mat, float3(smoothstep(0.20000000298023223876953125, 0.3400000035762786865234375, m_m)));
+        m_turf = mix(m_turf, m_mat, float3(m_tundra));
+    }
+    m_gone = fast::max(m_gone, m_gone_u);
+    float3 param_27 = m_world_pos;
+    float2 m_lawn = m_grass_graze_at(param_27, SAMPLER_LINEAR_CLAMP, global_shader_uniforms, material, m_grass_graze_map);
+    float m_closed = m_lawn.x * (1.0 - m_lawn.y);
+    float3 param_28 = m_world_pos;
+    float param_29 = m_cover;
+    float param_30 = fast::max(m_gone, m_closed);
+    float m_w = m_grass_ground_patchy(param_28, param_29, param_30) * mix(((device float*)&global_shader_uniforms.data[material.m_grass_ground_color])[3u], 1.0, fast::max(m_gone, m_closed));
+    return mix(m_albedo, m_turf, float3(m_w * (1.0 - m_lawn.y)));
+}
+
+static inline __attribute__((always_inline))
+float2 m_snow_pack_at(thread const float3& m_p_world_pos, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, texture2d<float> m_snow_world_map, texture2d<float> m_snow_map)
+{
+    bool _6347 = !(as_type<uint>(((device float*)&global_shader_uniforms.data[material.m_snow_near_lies])[0u]) != 0u);
+    bool _6357;
+    if (_6347)
+    {
+        _6357 = !(as_type<uint>(((device float*)&global_shader_uniforms.data[material.m_snow_world_lies])[0u]) != 0u);
+    }
+    else
+    {
+        _6357 = _6347;
+    }
+    if (_6357)
+    {
+        return float2(0.0);
+    }
+    float4 m_s = float4(0.0);
+    if (((device float*)&global_shader_uniforms.data[material.m_snow_world_rect])[2u] > 0.0)
+    {
+        float2 m_wuv = (m_p_world_pos.xz - global_shader_uniforms.data[material.m_snow_world_rect].xy) / global_shader_uniforms.data[material.m_snow_world_rect].zw;
+        bool _6386 = all(m_wuv >= float2(0.0));
+        bool _6392;
+        if (_6386)
+        {
+            _6392 = all(m_wuv <= float2(1.0));
+        }
+        else
+        {
+            _6392 = _6386;
+        }
+        if (_6392)
+        {
+            float2 m_wh = float2(0.5) / float2(int2(m_snow_world_map.get_width(), m_snow_world_map.get_height()));
+            m_s = m_snow_world_map.sample(SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, fast::clamp(m_wuv, m_wh, float2(1.0) - m_wh), level(0.0));
+        }
+    }
+    if (((device float*)&global_shader_uniforms.data[material.m_snow_map_rect])[2u] > 0.0)
+    {
+        float2 m_nuv = (m_p_world_pos.xz - global_shader_uniforms.data[material.m_snow_map_rect].xy) / global_shader_uniforms.data[material.m_snow_map_rect].zw;
+        float2 m_ne = fast::min(m_nuv, float2(1.0) - m_nuv);
+        float _6448;
+        if (((device float*)&global_shader_uniforms.data[material.m_snow_world_rect])[2u] > 0.0)
+        {
+            _6448 = fast::clamp(fast::min(m_ne.x, m_ne.y) * 10.0, 0.0, 1.0);
+        }
+        else
+        {
+            _6448 = step(0.0, fast::min(m_ne.x, m_ne.y));
+        }
+        float m_nw = _6448;
+        if (m_nw > 0.0)
+        {
+            float2 m_half_texel = float2(0.5) / float2(int2(m_snow_map.get_width(), m_snow_map.get_height()));
+            m_s = mix(m_s, m_snow_map.sample(SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, fast::clamp(m_nuv, m_half_texel, float2(1.0) - m_half_texel), level(0.0)), float4(m_nw));
+        }
+    }
+    return float2(fast::max(m_s.x, 0.0), fast::max(m_s.w, 0.0) * 1000.0);
+}
+
+static inline __attribute__((always_inline))
+float m_grass_snow_cover(thread const float2& m_p_pack, thread const float& m_p_height)
+{
+    if (m_p_pack.x <= 0.00200000009499490261077880859375)
+    {
+        return 0.0;
+    }
+    float m_z0 = fast::max(0.100000001490116119384765625 * m_p_height, 0.0040000001899898052215576171875);
+    return precise::tanh(m_p_pack.x / ((2.5 * m_z0) * fast::max(m_p_pack.y / 100.0, 0.5)));
+}
+
+static inline __attribute__((always_inline))
+float4 m_snow_map_bspline(texture2d<float> m_p_map, thread const float2& m_p_uv, sampler SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT)
+{
+    float2 m_size = float2(int2(m_p_map.get_width(), m_p_map.get_height()));
+    float2 m_st = (m_p_uv * m_size) - float2(0.5);
+    float2 m_i = floor(m_st);
+    float2 m_f = m_st - m_i;
+    float2 m_f2 = m_f * m_f;
+    float2 m_f3 = m_f2 * m_f;
+    float2 m_w0 = (((float2(1.0) - (m_f * 3.0)) + (m_f2 * 3.0)) - m_f3) / float2(6.0);
+    float2 m_w1 = ((float2(4.0) - (m_f2 * 6.0)) + (m_f3 * 3.0)) / float2(6.0);
+    float2 m_w2 = (((float2(1.0) + (m_f * 3.0)) + (m_f2 * 3.0)) - (m_f3 * 3.0)) / float2(6.0);
+    float2 m_w3 = m_f3 / float2(6.0);
+    float2 m_g0 = m_w0 + m_w1;
+    float2 m_g1 = m_w2 + m_w3;
+    float2 m_half_texel = float2(0.5) / m_size;
+    float2 m_t0 = fast::clamp((((m_i + float2(0.5)) - float2(1.0)) + (m_w1 / m_g0)) / m_size, m_half_texel, float2(1.0) - m_half_texel);
+    float2 m_t1 = fast::clamp((((m_i + float2(0.5)) + float2(1.0)) + (m_w3 / m_g1)) / m_size, m_half_texel, float2(1.0) - m_half_texel);
+    return (((m_p_map.sample(SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, m_t0, level(0.0)) * m_g0.x) + (m_p_map.sample(SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, float2(m_t1.x, m_t0.y), level(0.0)) * m_g1.x)) * m_g0.y) + (((m_p_map.sample(SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, float2(m_t0.x, m_t1.y), level(0.0)) * m_g0.x) + (m_p_map.sample(SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, m_t1, level(0.0)) * m_g1.x)) * m_g1.y);
+}
+
+static inline __attribute__((always_inline))
+float m_snow_value_noise(thread const float3& m_p_p)
+{
+    float3 m_i = floor(m_p_p);
+    float3 m_f = fract(m_p_p);
+    m_f = (m_f * m_f) * (float3(3.0) - (m_f * 2.0));
+    float2 m_o = float2(0.0, 1.0);
+    float m_a = fract(sin(dot(m_i, float3(127.09999847412109375, 311.70001220703125, 74.6999969482421875))) * 43758.546875);
+    float m_b = fract(sin(dot(m_i + m_o.yxx, float3(127.09999847412109375, 311.70001220703125, 74.6999969482421875))) * 43758.546875);
+    float m_c = fract(sin(dot(m_i + m_o.xyx, float3(127.09999847412109375, 311.70001220703125, 74.6999969482421875))) * 43758.546875);
+    float m_d = fract(sin(dot(m_i + m_o.yyx, float3(127.09999847412109375, 311.70001220703125, 74.6999969482421875))) * 43758.546875);
+    float m_e = fract(sin(dot(m_i + m_o.xxy, float3(127.09999847412109375, 311.70001220703125, 74.6999969482421875))) * 43758.546875);
+    float m_g = fract(sin(dot(m_i + m_o.yxy, float3(127.09999847412109375, 311.70001220703125, 74.6999969482421875))) * 43758.546875);
+    float m_k = fract(sin(dot(m_i + m_o.xyy, float3(127.09999847412109375, 311.70001220703125, 74.6999969482421875))) * 43758.546875);
+    float m_l = fract(sin(dot(m_i + m_o.yyy, float3(127.09999847412109375, 311.70001220703125, 74.6999969482421875))) * 43758.546875);
+    return mix(mix(mix(m_a, m_b, m_f.x), mix(m_c, m_d, m_f.x), m_f.y), mix(mix(m_e, m_g, m_f.x), mix(m_k, m_l, m_f.x), m_f.y), m_f.z);
+}
+
+static inline __attribute__((always_inline))
+float m_snow_subgrid(thread const float3& m_p_pos, thread const float& m_p_cell)
+{
+    float m_w0 = fast::clamp(2.0 - (9.0 / m_p_cell), 0.0, 1.0);
+    float m_w1 = fast::clamp(2.0 - (3.5 / m_p_cell), 0.0, 1.0);
+    float m_w2 = fast::clamp(2.0 - (1.2999999523162841796875 / m_p_cell), 0.0, 1.0);
+    float3 param = m_p_pos / float3(9.0);
+    float3 param_1 = (m_p_pos / float3(3.5)) + float3(17.0);
+    float3 param_2 = (m_p_pos / float3(1.2999999523162841796875)) + float3(5.0);
+    float m_n = (((0.550000011920928955078125 * m_w0) * (m_snow_value_noise(param) - 0.5)) + ((0.300000011920928955078125 * m_w1) * (m_snow_value_noise(param_1) - 0.5))) + ((0.1500000059604644775390625 * m_w2) * (m_snow_value_noise(param_2) - 0.5));
+    float m_z = fast::clamp(m_n / 0.1500000059604644775390625, -3.0, 3.0);
+    float3 param_3 = (m_p_pos / float3(1.10000002384185791015625)) + float3(3.0);
+    float3 param_4 = (m_p_pos / float3(0.449999988079071044921875)) + float3(9.0);
+    float m_m = (0.60000002384185791015625 * m_snow_value_noise(param_3)) + (0.4000000059604644775390625 * m_snow_value_noise(param_4));
+    float m_zf = fast::clamp((m_m - 0.5) / 0.17000000178813934326171875, -3.0, 3.0);
+    float m_kept = length(float3(0.550000011920928955078125 * m_w0, 0.300000011920928955078125 * m_w1, 0.1500000059604644775390625 * m_w2)) / 0.64420497417449951171875;
+    return exp((((0.4699999988079071044921875 * m_z) + (0.5 * m_zf)) - ((0.5 * (0.4699999988079071044921875 * m_kept)) * (0.4699999988079071044921875 * m_kept))) - 0.125);
+}
+
+static inline __attribute__((always_inline))
+float4 m_snow_cover_at(thread const float3& m_p_world_pos, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, texture2d<float> m_snow_world_map, texture2d<float> m_snow_map, texture2d<float> m_snow_catch_map)
+{
+    float4 m_s = float4(0.0);
+    bool m_have = false;
+    float m_under = 0.0;
+    float m_crown = 0.0;
+    float m_crown_load = 0.0;
+    float m_cell = 1.0;
+    bool _6080 = !(as_type<uint>(((device float*)&global_shader_uniforms.data[material.m_snow_near_lies])[0u]) != 0u);
+    bool _6091;
+    if (_6080)
+    {
+        _6091 = !(as_type<uint>(((device float*)&global_shader_uniforms.data[material.m_snow_world_lies])[0u]) != 0u);
+    }
+    else
+    {
+        _6091 = _6080;
+    }
+    if (_6091)
+    {
+        return float4(0.0, 0.85000002384185791015625, 0.0, 0.0);
+    }
+    if (((device float*)&global_shader_uniforms.data[material.m_snow_world_rect])[2u] > 0.0)
+    {
+        float2 m_wuv = (m_p_world_pos.xz - global_shader_uniforms.data[material.m_snow_world_rect].xy) / global_shader_uniforms.data[material.m_snow_world_rect].zw;
+        bool _6121 = all(m_wuv >= float2(0.0));
+        bool _6127;
+        if (_6121)
+        {
+            _6127 = all(m_wuv <= float2(1.0));
+        }
+        else
+        {
+            _6127 = _6121;
+        }
+        if (_6127)
+        {
+            float2 param = m_wuv;
+            m_s = m_snow_map_bspline(m_snow_world_map, param, SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT);
+            m_cell = ((device float*)&global_shader_uniforms.data[material.m_snow_world_rect])[2u] / float(int2(m_snow_world_map.get_width(), m_snow_world_map.get_height()).x);
+            m_have = true;
+        }
+    }
+    if (((device float*)&global_shader_uniforms.data[material.m_snow_map_rect])[2u] > 0.0)
+    {
+        float2 m_nuv = (m_p_world_pos.xz - global_shader_uniforms.data[material.m_snow_map_rect].xy) / global_shader_uniforms.data[material.m_snow_map_rect].zw;
+        float2 m_ne = fast::min(m_nuv, float2(1.0) - m_nuv);
+        float _6182;
+        if (((device float*)&global_shader_uniforms.data[material.m_snow_world_rect])[2u] > 0.0)
+        {
+            _6182 = fast::clamp(fast::min(m_ne.x, m_ne.y) * 10.0, 0.0, 1.0);
+        }
+        else
+        {
+            _6182 = step(0.0, fast::min(m_ne.x, m_ne.y));
+        }
+        float m_nw = _6182;
+        if (m_nw > 0.0)
+        {
+            float2 m_half_texel = float2(0.5) / float2(int2(m_snow_map.get_width(), m_snow_map.get_height()));
+            float2 param_1 = m_nuv;
+            m_s = mix(m_s, m_snow_map_bspline(m_snow_map, param_1, SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), float4(m_nw));
+            m_cell = mix(m_have ? m_cell : 1.0, ((device float*)&global_shader_uniforms.data[material.m_snow_map_rect])[2u] / float(int2(m_snow_map.get_width(), m_snow_map.get_height()).x), m_nw);
+            m_have = true;
+            float4 m_c = m_snow_catch_map.sample(SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, fast::clamp(m_nuv, m_half_texel, float2(1.0) - m_half_texel), level(0.0));
+            if (m_c.w > 0.5)
+            {
+                float m_dy = m_p_world_pos.y - m_c.x;
+                m_under = ((1.0 - smoothstep(-0.800000011920928955078125, -0.4000000059604644775390625, m_dy)) * step(100.0, m_c.w)) * m_nw;
+                m_crown = (smoothstep(1.5, 3.0, m_dy) * step(0.0500000007450580596923828125, m_c.z)) * m_nw;
+                m_crown_load = fast::max(m_c.y, 0.0);
+            }
+        }
+    }
+    if (!m_have)
+    {
+        return float4(0.0, 0.85000002384185791015625, 0.0, 0.0);
+    }
+    bool _6289 = m_s.x <= 0.0;
+    bool _6296;
+    if (_6289)
+    {
+        _6296 = (m_crown * m_crown_load) <= 0.0;
+    }
+    else
+    {
+        _6296 = _6289;
+    }
+    if (_6296)
+    {
+        return float4(0.0, m_s.y, fast::clamp(m_s.z, 0.0, 1.0), 1.0);
+    }
+    float3 param_2 = m_p_world_pos;
+    float param_3 = m_cell;
+    float m_cover = precise::tanh((fast::max(m_s.x, 0.0) * m_snow_subgrid(param_2, param_3)) / (0.00999999977648258209228515625 * fast::max(m_s.w * 10.0, 0.5))) * (1.0 - m_under);
+    m_cover = mix(m_cover, fast::min(m_crown_load * 2.0, 1.0), m_crown);
+    return float4(m_cover, m_s.y, fast::clamp(m_s.z, 0.0, 1.0), 1.0);
+}
+
+static inline __attribute__((always_inline))
+float m_grass_ground_weight(thread const float3& m_world_pos, sampler SAMPLER_LINEAR_CLAMP, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_ground_wear_map, texture2d<float> m_grass_ground_map)
+{
+    float3 param = m_world_pos;
+    float m_cover = m_grass_ground_cover(param, SAMPLER_LINEAR_CLAMP, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_ground_wear_map, m_grass_ground_map);
+    if (m_cover <= 0.0)
+    {
+        return 0.0;
+    }
+    float m_gone = 0.0;
+    if (((device float*)&global_shader_uniforms.data[material.m_grass_ground_fade])[3u] > 0.0)
+    {
+        m_gone = 1.0 - fast::clamp((((device float*)&global_shader_uniforms.data[material.m_grass_ground_fade])[2u] - length(m_world_pos.xz - global_shader_uniforms.data[material.m_grass_ground_fade].xy)) / ((device float*)&global_shader_uniforms.data[material.m_grass_ground_fade])[3u], 0.0, 1.0);
+    }
+    bool _5563 = ((device float*)&global_shader_uniforms.data[material.m_grass_ground_under])[3u] > 0.0;
+    bool _5571;
+    if (_5563)
+    {
+        _5571 = ((device float*)&global_shader_uniforms.data[material.m_grass_ground_under_far])[3u] > 0.0;
+    }
+    else
+    {
+        _5571 = _5563;
+    }
+    if (_5571)
+    {
+        m_gone = fast::max(m_gone, 1.0 - fast::clamp((((device float*)&global_shader_uniforms.data[material.m_grass_ground_under])[2u] - length(m_world_pos.xz - global_shader_uniforms.data[material.m_grass_ground_under].xy)) / ((device float*)&global_shader_uniforms.data[material.m_grass_ground_under])[3u], 0.0, 1.0));
+    }
+    float3 param_1 = m_world_pos;
+    float param_2 = m_cover;
+    float param_3 = m_gone;
+    return m_grass_ground_patchy(param_1, param_2, param_3) * mix(((device float*)&global_shader_uniforms.data[material.m_grass_ground_color])[3u], 1.0, m_gone);
+}
+
+static inline __attribute__((always_inline))
+float m_grass_ground_specular(thread const float3& m_world_pos, thread float& m_specular, sampler SAMPLER_LINEAR_CLAMP, const device GlobalShaderUniformData& __restrict global_shader_uniforms, constant MaterialUniforms& material, texture2d<float> m_crop_ground_map, sampler SAMPLER_LINEAR_REPEAT, texture2d<float> m_crop_ground_plots, sampler SAMPLER_NEAREST_REPEAT, texture2d<float> m_ground_wear_map, texture2d<float> m_grass_ground_map)
+{
+    float3 param = m_world_pos;
+    m_specular = mix(m_specular, fast::min(m_specular, 0.20000000298023223876953125), m_grass_ground_tread(param, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_grass_ground_map));
+    float3 param_1 = m_world_pos;
+    float4 param_2;
+    float4 param_3;
+    float param_4;
+    float _5628 = m_crop_ground_field(param_1, param_2, param_3, param_4, global_shader_uniforms, material, m_crop_ground_map, SAMPLER_LINEAR_REPEAT, m_crop_ground_plots, SAMPLER_NEAREST_REPEAT);
+    float4 m_look = param_2;
+    float4 m_drill = param_3;
+    float m_wheel = param_4;
+    if (_5628 > 0.0)
+    {
+        m_specular = mix(m_specular, fast::min(m_specular, 0.100000001490116119384765625), m_look.w * (1.0 - (m_wheel * 0.60000002384185791015625)));
+    }
+    float3 param_5 = m_world_pos;
+    return mix(m_specular, fast::min(m_specular, 0.100000001490116119384765625), m_grass_ground_weight(param_5, SAMPLER_LINEAR_CLAMP, global_shader_uniforms, material, SAMPLER_LINEAR_REPEAT, m_ground_wear_map, m_grass_ground_map));
+}
+
+static inline __attribute__((always_inline))
+bool sc_disable_fog()
+{
+    return ((sc_packed_0() >> uint(5)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_fog_aerial_perspective()
+{
+    return ((sc_packed_0() >> uint(7)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+float2 oct_wrap(thread const float2& v)
+{
+    float2 signVal;
+    signVal.x = (v.x >= 0.0) ? 1.0 : (-1.0);
+    signVal.y = (v.y >= 0.0) ? 1.0 : (-1.0);
+    return (float2(1.0) - abs(v.yx)) * signVal;
+}
+
+static inline __attribute__((always_inline))
+float2 vec3_to_oct(thread float3& n)
+{
+    n /= float3((abs(n.x) + abs(n.y)) + abs(n.z));
+    float2 _745;
+    if (n.z >= 0.0)
+    {
+        _745 = n.xy;
+    }
+    else
+    {
+        float2 param = n.xy;
+        _745 = oct_wrap(param);
+    }
+    n.x = _745.x;
+    n.y = _745.y;
+    float3 _760 = n;
+    float2 _765 = (_760.xy * 0.5) + float2(0.5);
+    n.x = _765.x;
+    n.y = _765.y;
+    return n.xy;
+}
+
+static inline __attribute__((always_inline))
+float2 vec3_to_oct_with_border(thread const float3& n, thread const float2& border_size)
+{
+    float3 param = n;
+    float2 _777 = vec3_to_oct(param);
+    float2 uv = _777;
+    return (uv * border_size.y) + float2(border_size.x);
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_fog_sun_scatter()
+{
+    return ((sc_packed_0() >> uint(8)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+uint sc_packed_1()
+{
+    return pso_sc_packed_1;
+}
+
+static inline __attribute__((always_inline))
+uint option_to_count(thread const uint& option, thread const uint& bound)
+{
+    switch (option)
+    {
+        case 0u:
+        {
+            return 0u;
+        }
+        case 1u:
+        {
+            return 1u;
+        }
+        case 2u:
+        {
+            return bound;
+        }
+    }
+}
+
+static inline __attribute__((always_inline))
+uint sc_directional_lights(thread const uint& bound)
+{
+    uint option = (sc_packed_1() >> uint(20)) & 3u;
+    uint param = option;
+    uint param_1 = bound;
+    return option_to_count(param, param_1);
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_depth_fog()
+{
+    return ((sc_packed_0() >> uint(6)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_fog_height_density()
+{
+    return ((sc_packed_0() >> uint(9)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+float4 fog_process(thread const float3& vertex0, constant SceneDataBlock& scene_data_block, constant DirectionalLights& directional_lights, sampler DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, texture2d<float> radiance_octmap)
+{
+    float3 fog_color = float3(scene_data_block.data.fog_light_color);
+    if (sc_use_fog_aerial_perspective())
+    {
+        float3 sky_fog_color = float3(0.0);
+        float3 cube_view = scene_data_block.data.radiance_inverse_xform * vertex0;
+        float mip_level = mix(0.14285714924335479736328125, 1.0, 1.0 - ((abs(vertex0.z) - scene_data_block.data.z_near) / (scene_data_block.data.z_far - scene_data_block.data.z_near)));
+        float roughness_lod = mip_level * 7.0;
+        float3 param = cube_view;
+        float2 param_1 = float2(scene_data_block.data.radiance_border_size, 1.0 - (scene_data_block.data.radiance_border_size * 2.0));
+        float2 cube_uv = vec3_to_oct_with_border(param, param_1);
+        sky_fog_color = radiance_octmap.sample(DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, cube_uv, level(roughness_lod)).xyz;
+        fog_color = mix(fog_color, sky_fog_color * 1.0, float3(scene_data_block.data.fog_aerial_perspective));
+    }
+    if (sc_use_fog_sun_scatter())
+    {
+        float4 sun_scatter = float4(0.0);
+        float sun_total = 0.0;
+        float3 view = fast::normalize(vertex0);
+        uint param_2 = scene_data_block.data.directional_light_count;
+        uint directional_lights_count = sc_directional_lights(param_2);
+        for (uint i = 0u; i < directional_lights_count; i++)
+        {
+            float3 light_color = float3(directional_lights.data[i].color) * directional_lights.data[i].energy;
+            float light_amount = powr(fast::max(dot(view, float3(directional_lights.data[i].direction)), 0.0), 8.0);
+            fog_color += ((light_color * light_amount) * scene_data_block.data.fog_sun_scatter);
+        }
+    }
+    float fog_amount = 0.0;
+    if (sc_use_depth_fog())
+    {
+        float fog_z = smoothstep(scene_data_block.data.fog_depth_begin, scene_data_block.data.fog_depth_end, length(vertex0));
+        float fog_quad_amount = powr(fog_z, scene_data_block.data.fog_depth_curve) * scene_data_block.data.fog_density;
+        fog_amount = fog_quad_amount;
+    }
+    else
+    {
+        fog_amount = 1.0 - exp(fast::min(0.0, (-length(vertex0)) * scene_data_block.data.fog_density));
+    }
+    if (sc_use_fog_height_density())
+    {
+        float4x4 inv_view_matrix = transpose(float4x4(float4(scene_data_block.data.inv_view_matrix[0]), float4(scene_data_block.data.inv_view_matrix[1]), float4(scene_data_block.data.inv_view_matrix[2]), float4(0.0, 0.0, 0.0, 1.0)));
+        float y = (inv_view_matrix * float4(vertex0, 1.0)).y;
+        if (scene_data_block.data.fog_height_falloff > 0.0)
+        {
+            float dist = length(vertex0);
+            float cam_y = inv_view_matrix[3].y;
+            float s = fast::min(scene_data_block.data.fog_height_start, dist);
+            float _12449;
+            if (dist > 0.0)
+            {
+                _12449 = s / dist;
+            }
+            else
+            {
+                _12449 = 0.0;
+            }
+            float y_s = mix(cam_y, y, _12449);
+            float k = scene_data_block.data.fog_height_falloff;
+            float u = k * abs(y - y_s);
+            float _12471;
+            if (u < 0.001000000047497451305389404296875)
+            {
+                _12471 = 1.0 - (0.5 * u);
+            }
+            else
+            {
+                _12471 = (1.0 - exp(-u)) / u;
+            }
+            float g = _12471;
+            float tau = ((fast::max(scene_data_block.data.fog_height_density, 0.0) * (dist - s)) * exp(fast::min((-k) * (fast::min(y_s, y) - scene_data_block.data.fog_height), 60.0))) * g;
+            if (sc_use_depth_fog())
+            {
+                fog_amount = fast::max(fog_amount, 1.0 - exp(-tau));
+            }
+            else
+            {
+                fog_amount = 1.0 - exp(-((dist * scene_data_block.data.fog_density) + tau));
+            }
+            return float4(fog_color, fog_amount);
+        }
+        float y_dist = y - scene_data_block.data.fog_height;
+        float vfog_amount = 1.0 - exp(fast::min(0.0, y_dist * scene_data_block.data.fog_height_density));
+        fog_amount = fast::max(vfog_amount, fog_amount);
+    }
+    return float4(fog_color, fog_amount);
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_volumetric_fog()
+{
+    return ((sc_packed_1() >> uint(31)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+float4 volumetric_fog_sample_bicubic(texture3d<float> p_fog, sampler p_sampler, thread const float3& p_uvw)
+{
+    float2 size = float2(int3(p_fog.get_width(), p_fog.get_height(), p_fog.get_depth()).xy);
+    float2 texel = (p_uvw.xy * size) - float2(0.5);
+    float2 base = floor(texel);
+    float2 f = texel - base;
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+    float2 w0 = (((float2(1.0) - (f * 3.0)) + (f2 * 3.0)) - f3) / float2(6.0);
+    float2 w1 = ((float2(4.0) - (f2 * 6.0)) + (f3 * 3.0)) / float2(6.0);
+    float2 w2 = (((float2(1.0) + (f * 3.0)) + (f2 * 3.0)) - (f3 * 3.0)) / float2(6.0);
+    float2 w3 = f3 / float2(6.0);
+    float2 g0 = w0 + w1;
+    float2 g1 = w2 + w3;
+    float2 uv0 = ((base - float2(0.5)) + (w1 / g0)) / size;
+    float2 uv1 = ((base + float2(1.5)) + (w3 / g1)) / size;
+    float4 s00 = p_fog.sample(p_sampler, float3(uv0.x, uv0.y, p_uvw.z), level(0.0));
+    float4 s10 = p_fog.sample(p_sampler, float3(uv1.x, uv0.y, p_uvw.z), level(0.0));
+    float4 s01 = p_fog.sample(p_sampler, float3(uv0.x, uv1.y, p_uvw.z), level(0.0));
+    float4 s11 = p_fog.sample(p_sampler, float3(uv1.x, uv1.y, p_uvw.z), level(0.0));
+    return (((s00 * g0.x) + (s10 * g1.x)) * g0.y) + (((s01 * g0.x) + (s11 * g1.x)) * g1.y);
+}
+
+static inline __attribute__((always_inline))
+float3 volumetric_fog_bayer_3d(thread const uint2& p_pixel)
+{
+    uint2 f = p_pixel & uint2(1u);
+    uint2 c = (p_pixel >> uint2(1u)) & uint2(1u);
+    uint3 cell = uint3(((f.x ^ f.y) << 1u) | (c.x ^ c.y), (f.y << 1u) | c.x, (c.y << 1u) | f.x);
+    return (float3(cell) + float3(0.5)) * 0.25;
+}
+
+static inline __attribute__((always_inline))
+float3 volumetric_fog_r3(thread const uint& p_frame)
+{
+    return float3(uint3(p_frame) * uint3(3518319154u, 2882110344u, 2360945575u)) * 2.3283064365386962890625e-10;
+}
+
+static inline __attribute__((always_inline))
+float4 volumetric_fog_sample_jittered(texture3d<float> p_fog, sampler p_sampler, thread const float3& p_uvw, thread const float3& p_noise)
+{
+    float3 offset = (p_noise - float3(0.5)) / float3(int3(p_fog.get_width(), p_fog.get_height(), p_fog.get_depth()));
+    float4 a = p_fog.sample(p_sampler, (p_uvw + offset), level(0.0));
+    float4 b = p_fog.sample(p_sampler, (p_uvw - offset), level(0.0));
+    return (a + b) * 0.5;
+}
+
+static inline __attribute__((always_inline))
+float3 volumetric_fog_fast_noise(texture2d_array<float> p_noise, sampler p_sampler, thread const uint2& p_pixel, thread const uint& p_frame)
+{
+    uint3 size = uint3(int3(p_noise.get_width(), p_noise.get_height(), p_noise.get_array_size()));
+    uint loop = p_frame / size.z;
+    uint param = loop;
+    uint2 pixel = p_pixel + uint2(volumetric_fog_r3(param).xy * float2(size.xy));
+    int layer = int(p_frame % size.z);
+    int3 _12090 = int3(int2(pixel % size.xy), layer);
+    float2 xy = p_noise.read(uint2(_12090.xy), uint(_12090.z), 0).xy;
+    int3 _12111 = int3(int2((pixel + (size.xy / uint2(2u))) % size.xy), layer);
+    float z = p_noise.read(uint2(_12111.xy), uint(_12111.z), 0).x;
+    return float3(xy, z);
+}
+
+static inline __attribute__((always_inline))
+float4 volumetric_fog_sample(texture3d<float> p_fog, texture2d_array<float> p_noise, sampler p_sampler, thread const float3& p_uvw, thread const uint& p_mode, thread const uint2& p_pixel, thread const uint& p_frame)
+{
+    switch (p_mode)
+    {
+        case 1u:
+        {
+            float3 param = p_uvw;
+            return volumetric_fog_sample_bicubic(p_fog, p_sampler, param);
+        }
+        case 2u:
+        {
+            uint2 param_1 = p_pixel;
+            uint param_2 = p_frame;
+            float3 param_3 = p_uvw;
+            float3 param_4 = fract(volumetric_fog_bayer_3d(param_1) + volumetric_fog_r3(param_2));
+            return volumetric_fog_sample_jittered(p_fog, p_sampler, param_3, param_4);
+        }
+        case 3u:
+        {
+            uint2 param_5 = p_pixel;
+            uint param_6 = p_frame;
+            float3 param_7 = p_uvw;
+            float3 param_8 = volumetric_fog_fast_noise(p_noise, p_sampler, param_5, param_6);
+            return volumetric_fog_sample_jittered(p_fog, p_sampler, param_7, param_8);
+        }
+        default:
+        {
+            return p_fog.sample(p_sampler, p_uvw, level(0.0));
+        }
+    }
+}
+
+static inline __attribute__((always_inline))
+float4 volumetric_fog_process(thread const float2& screen_uv, thread const float& z, constant SceneDataBlock& scene_data_block, sampler SAMPLER_LINEAR_CLAMP, thread float4& gl_FragCoord, texture3d<float> volumetric_fog_texture, texture2d_array<float> volumetric_fog_noise)
+{
+    float3 fog_pos = float3(screen_uv, z * scene_data_block.data.volumetric_fog_inv_length);
+    if (fog_pos.z < 0.0)
+    {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    else
+    {
+        if (fog_pos.z < 1.0)
+        {
+            fog_pos.z = powr(fog_pos.z, scene_data_block.data.volumetric_fog_detail_spread);
+        }
+    }
+    float3 param = fog_pos;
+    uint param_1 = scene_data_block.data.volumetric_fog_sampling & 255u;
+    uint2 param_2 = uint2(gl_FragCoord.xy);
+    uint param_3 = scene_data_block.data.frame_number;
+    return volumetric_fog_sample(volumetric_fog_texture, volumetric_fog_noise, SAMPLER_LINEAR_CLAMP, param, param_1, param_2, param_3);
+}
+
+static inline __attribute__((always_inline))
+uint sc_decals(thread const uint& bound)
+{
+    if (((sc_packed_1() >> uint(22)) & 1u) != 0u)
+    {
+        return bound;
+    }
+    else
+    {
+        return 0u;
+    }
+}
+
+static inline __attribute__((always_inline))
+bool sc_decal_use_mipmaps()
+{
+    return ((sc_packed_0() >> uint(3)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+bool sc_scene_roughness_limiter_enabled()
+{
+    return ((sc_packed_0() >> uint(18)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+float cloud_sky_visibility(thread const float3& p_world, thread const float& p_ground, constant CloudSkyDataBlock& cloud_sky_data, texture2d<float> cloud_sky_texture, sampler SAMPLER_LINEAR_CLAMP)
+{
+    float2 uv = (p_world.xz - cloud_sky_data.rect.xy) * cloud_sky_data.rect.z;
+    bool _1462 = any(uv < float2(0.0));
+    bool _1469;
+    if (!_1462)
+    {
+        _1469 = any(uv > float2(1.0));
+    }
+    else
+    {
+        _1469 = _1462;
+    }
+    if (_1469)
+    {
+        return 1.0;
+    }
+    float4 m = cloud_sky_texture.sample(SAMPLER_LINEAR_CLAMP, uv, level(0.0));
+    return mix(1.0, m.x, fast::clamp((m.z - p_world.y) / fast::max(m.z - p_ground, 1.0), 0.0, 1.0));
+}
+
+static inline __attribute__((always_inline))
+float cloud_sky_light(thread const float3& p_world, thread const float3& p_cam, constant CloudSkyDataBlock& cloud_sky_data, texture2d<float> cloud_sky_texture, sampler SAMPLER_LINEAR_CLAMP)
+{
+    if (cloud_sky_data.info.x < 0.5)
+    {
+        return 1.0;
+    }
+    float3 param = p_world;
+    float param_1 = p_cam.y;
+    float3 param_2 = p_cam;
+    float param_3 = p_cam.y;
+    return fast::min(cloud_sky_visibility(param, param_1, cloud_sky_data, cloud_sky_texture, SAMPLER_LINEAR_CLAMP) / fast::max(cloud_sky_visibility(param_2, param_3, cloud_sky_data, cloud_sky_texture, SAMPLER_LINEAR_CLAMP), 0.0199999995529651641845703125), 1.0);
+}
+
+static inline __attribute__((always_inline))
+bool sc_scene_use_reflection_cubemap()
+{
+    return ((sc_packed_0() >> uint(17)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+bool sc_scene_use_ambient_cubemap()
+{
+    return ((sc_packed_0() >> uint(16)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_sdfgi()
+{
+    return (sc_packed_3() & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+float2 octahedron_wrap(thread const float2& v)
+{
+    float2 signVal;
+    signVal.x = (v.x >= 0.0) ? 1.0 : (-1.0);
+    signVal.y = (v.y >= 0.0) ? 1.0 : (-1.0);
+    return (float2(1.0) - abs(v.yx)) * signVal;
+}
+
+static inline __attribute__((always_inline))
+float2 octahedron_encode(thread float3& n)
+{
+    n /= float3((abs(n.x) + abs(n.y)) + abs(n.z));
+    float2 _11394;
+    if (n.z >= 0.0)
+    {
+        _11394 = n.xy;
+    }
+    else
+    {
+        float2 param = n.xy;
+        _11394 = octahedron_wrap(param);
+    }
+    n.x = _11394.x;
+    n.y = _11394.y;
+    float3 _11409 = n;
+    float2 _11413 = (_11409.xy * 0.5) + float2(0.5);
+    n.x = _11413.x;
+    n.y = _11413.y;
+    return n.xy;
+}
+
+static inline __attribute__((always_inline))
+void sdfgi_process(thread const uint& cascade, thread float3& cascade_pos, thread const float3& cam_pos, thread const float3& cam_normal, thread const float3& cam_specular_normal, thread const bool& use_specular, thread const float& roughness, thread float3& diffuse_light, thread float3& specular_light, thread float& blend, sampler SAMPLER_LINEAR_CLAMP, constant SDFGI& sdfgi, texture3d<float> sdfgi_occlusion_cascades, texture2d_array<float> sdfgi_lightprobe_texture)
+{
+    cascade_pos += (cam_normal * sdfgi.normal_bias);
+    float3 base_pos = floor(cascade_pos);
+    int3 probe_base_pos = int3(base_pos);
+    float4 diffuse_accum = float4(0.0);
+    int3 tex_pos = int3(probe_base_pos.xy, int(cascade));
+    tex_pos.x += (probe_base_pos.z * sdfgi.probe_axis_size);
+    int3 _11459 = tex_pos;
+    int2 _11464 = (_11459.xy * int2(8)) + int2(1);
+    tex_pos.x = _11464.x;
+    tex_pos.y = _11464.y;
+    float3 param = cam_normal;
+    float2 _11474 = octahedron_encode(param);
+    float3 diffuse_posf = (float3(tex_pos) + float3(_11474 * 6.0, 0.0)) * float3(sdfgi.lightprobe_tex_pixel_size);
+    float3 specular_accum;
+    float3 specular_posf;
+    if (use_specular)
+    {
+        specular_accum = float3(0.0);
+        float3 param_1 = cam_specular_normal;
+        float2 _11492 = octahedron_encode(param_1);
+        specular_posf = (float3(tex_pos) + float3(_11492 * 6.0, 0.0)) * float3(sdfgi.lightprobe_tex_pixel_size);
+    }
+    float4 light_accum = float4(0.0);
+    float weight_accum = 0.0;
+    for (uint j = 0u; j < 8u; j++)
+    {
+        int3 offset = (int3(int(j)) >> int3(0, 1, 2)) & int3(1);
+        int3 probe_posi = probe_base_pos;
+        probe_posi += offset;
+        float3 probe_pos = float3(probe_posi);
+        float3 probe_to_pos = cascade_pos - probe_pos;
+        float3 probe_dir = fast::normalize(-probe_to_pos);
+        float3 trilinear = float3(1.0) - abs(probe_to_pos);
+        float weight = ((trilinear.x * trilinear.y) * trilinear.z) * fast::max(0.004999999888241291046142578125, dot(cam_normal, probe_dir));
+        if (sdfgi.use_occlusion != 0u)
+        {
+            int3 occ_indexv = abs((int3(sdfgi.cascades[cascade].probe_world_offset) + probe_posi) & int3(1)) * int3(1, 2, 4);
+            float4 occ_mask = float4(int4(occ_indexv.x | occ_indexv.y) == int4(0, 1, 2, 3));
+            float3 occ_pos = fast::clamp(cascade_pos, probe_pos - float3(sdfgi.occlusion_clamp), probe_pos + float3(sdfgi.occlusion_clamp)) * sdfgi.probe_to_uvw;
+            occ_pos.z += float(cascade);
+            if (occ_indexv.z != 0)
+            {
+                occ_pos.x += 1.0;
+            }
+            occ_pos *= float3(sdfgi.occlusion_renormalize);
+            float occlusion = dot(sdfgi_occlusion_cascades.sample(SAMPLER_LINEAR_CLAMP, occ_pos, level(0.0)), occ_mask);
+            weight *= fast::max(occlusion, 0.00999999977648258209228515625);
+        }
+        float3 pos_uvw = diffuse_posf;
+        float3 _11635 = pos_uvw;
+        float2 _11637 = _11635.xy + (float2(offset.xy) * float2(sdfgi.lightprobe_uv_offset[0], sdfgi.lightprobe_uv_offset[1]));
+        pos_uvw.x = _11637.x;
+        pos_uvw.y = _11637.y;
+        pos_uvw.x += (float(offset.z) * sdfgi.lightprobe_uv_offset[2u]);
+        float3 diffuse = sdfgi_lightprobe_texture.sample(SAMPLER_LINEAR_CLAMP, pos_uvw.xy, uint(rint(pos_uvw.z)), level(0.0)).xyz;
+        diffuse_accum += float4((diffuse * weight) * sdfgi.cascades[cascade].exposure_normalization, weight);
+        if (use_specular)
+        {
+            float3 specular = float3(0.0);
+            float3 pos_uvw_1 = specular_posf;
+            float3 _11687 = pos_uvw_1;
+            float2 _11689 = _11687.xy + (float2(offset.xy) * float2(sdfgi.lightprobe_uv_offset[0], sdfgi.lightprobe_uv_offset[1]));
+            pos_uvw_1.x = _11689.x;
+            pos_uvw_1.y = _11689.y;
+            pos_uvw_1.x += (float(offset.z) * sdfgi.lightprobe_uv_offset[2u]);
+            if (roughness < 0.9900000095367431640625)
+            {
+                float3 _11716 = pos_uvw_1 + float3(0.0, 0.0, float(sdfgi.max_cascades));
+                specular = sdfgi_lightprobe_texture.sample(SAMPLER_LINEAR_CLAMP, _11716.xy, uint(rint(_11716.z)), level(0.0)).xyz;
+            }
+            if (roughness > 0.5)
+            {
+                specular = mix(specular, sdfgi_lightprobe_texture.sample(SAMPLER_LINEAR_CLAMP, pos_uvw_1.xy, uint(rint(pos_uvw_1.z)), level(0.0)).xyz, float3((roughness - 0.5) * 2.0));
+            }
+            specular_accum += ((specular * weight) * sdfgi.cascades[cascade].exposure_normalization);
+        }
+    }
+    if (diffuse_accum.w > 0.0)
+    {
+        float _11752 = diffuse_accum.w;
+        float4 _11753 = diffuse_accum;
+        float3 _11756 = _11753.xyz / float3(_11752);
+        diffuse_accum.x = _11756.x;
+        diffuse_accum.y = _11756.y;
+        diffuse_accum.z = _11756.z;
+    }
+    diffuse_light = diffuse_accum.xyz;
+    if (use_specular)
+    {
+        if (diffuse_accum.w > 0.0)
+        {
+            specular_accum /= float3(diffuse_accum.w);
+        }
+        specular_light = specular_accum;
+    }
+    float blend_from = (float(sdfgi.probe_axis_size - 1) / 2.0) - 2.5;
+    float blend_to = blend_from + 2.0;
+    float3 inner_pos = cam_pos * sdfgi.cascades[cascade].to_probe;
+    float len = length(inner_pos);
+    inner_pos = abs(fast::normalize(inner_pos));
+    len *= fast::max(inner_pos.x, fast::max(inner_pos.y, inner_pos.z));
+    if (len >= blend_from)
+    {
+        blend = smoothstep(blend_from, blend_to, len);
+    }
+    else
+    {
+        blend = 0.0;
+    }
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_ssao()
+{
+    return (sc_packed_3() & 2u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+float2 part_uv(thread const float2& uv, constant SceneDataBlock& scene_data_block)
+{
+    float2 share = float2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+    if (any(share < float2(1.0)))
+    {
+        return fast::min(uv, float2(1.0) - (scene_data_block.data.screen_pixel_size * 0.5)) * share;
+    }
+    return uv;
+}
+
+static inline __attribute__((always_inline))
+float2 multiview_uv(thread const float2& uv, constant SceneDataBlock& scene_data_block)
+{
+    float2 param = uv;
+    return part_uv(param, scene_data_block);
+}
+
+static inline __attribute__((always_inline))
+uint sc_reflection_probes(thread const uint& bound)
+{
+    uint option = (sc_packed_1() >> uint(18)) & 3u;
+    uint param = option;
+    uint param_1 = bound;
+    return option_to_count(param, param_1);
+}
+
+static inline __attribute__((always_inline))
+void reflection_process(thread const uint& ref_index, thread const float3& vertex0, thread const float3& ref_vec, thread const float3& normal, thread const float& roughness, thread const float3& ambient_light, thread float4& ambient_accum, thread float4& reflection_accum, constant SceneDataBlock& scene_data_block, const device ReflectionProbeData& __restrict reflections, texture2d_array<float> reflection_atlas, sampler DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP)
+{
+    float3 box_extents = float3(reflections.data[ref_index].box_extents);
+    float3 local_pos = (reflections.data[ref_index].local_matrix * float4(vertex0, 1.0)).xyz;
+    if (any(abs(local_pos) > box_extents))
+    {
+        return;
+    }
+    float blend = 1.0;
+    if (reflections.data[ref_index].blend_distance != 0.0)
+    {
+        float3 axis_blend_distance = fast::min(float3(reflections.data[ref_index].blend_distance), box_extents);
+        float3 blend_axes_highp = (abs(local_pos) - box_extents) + axis_blend_distance;
+        float3 blend_axes = blend_axes_highp / axis_blend_distance;
+        blend_axes = fast::clamp(float3(1.0) - blend_axes, float3(0.0), float3(1.0));
+        blend = powr((blend_axes.x * blend_axes.y) * blend_axes.z, 2.0);
+    }
+    float2 border_size = scene_data_block.data.reflection_atlas_border_size;
+    bool _10801 = reflections.data[ref_index].intensity > 0.0;
+    bool _10807;
+    if (_10801)
+    {
+        _10807 = reflection_accum.w < 1.0;
+    }
+    else
+    {
+        _10807 = _10801;
+    }
+    if (_10807)
+    {
+        float3 local_ref_vec = (reflections.data[ref_index].local_matrix * float4(ref_vec, 0.0)).xyz;
+        if (reflections.data[ref_index].box_project != 0u)
+        {
+            float3 nrdir = fast::normalize(local_ref_vec);
+            float3 rbmax = (box_extents - local_pos) / nrdir;
+            float3 rbmin = ((-box_extents) - local_pos) / nrdir;
+            float3 rbminmax = select(rbmin, rbmax, nrdir > float3(0.0));
+            float fa = fast::min(fast::min(rbminmax.x, rbminmax.y), rbminmax.z);
+            float3 posonbox = local_pos + (nrdir * fa);
+            local_ref_vec = posonbox - float3(reflections.data[ref_index].box_offset);
+        }
+        float reflection_blend = fast::max(0.0, blend - reflection_accum.w);
+        float roughness_lod = sqrt(roughness) * 7.0;
+        float3 param = local_ref_vec;
+        float2 param_1 = border_size;
+        float2 reflection_uv = vec3_to_oct_with_border(param, param_1);
+        float3 _10899 = float3(reflection_uv, reflections.data[ref_index].index);
+        float3 _10914 = fast::min(reflection_atlas.sample(DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, _10899.xy, uint(rint(_10899.z)), level(roughness_lod)).xyz * ((1.0 * reflections.data[ref_index].exposure_normalization) * reflections.data[ref_index].intensity), float3(4.2535293329816107476463022935565e+37));
+        float4 reflection;
+        reflection.x = _10914.x;
+        reflection.y = _10914.y;
+        reflection.z = _10914.z;
+        reflection.w = reflection_blend;
+        float _10924 = reflection.w;
+        float4 _10925 = reflection;
+        float3 _10927 = _10925.xyz * _10924;
+        reflection.x = _10927.x;
+        reflection.y = _10927.y;
+        reflection.z = _10927.z;
+        reflection_accum += reflection;
+    }
+    if (ambient_accum.w >= 1.0)
+    {
+        return;
+    }
+    switch (reflections.data[ref_index].ambient_mode)
+    {
+        case 0u:
+        {
+            break;
+        }
+        case 1u:
+        {
+            float3 local_amb_vec = (reflections.data[ref_index].local_matrix * float4(normal, 0.0)).xyz;
+            float ambient_blend = fast::max(0.0, blend - ambient_accum.w);
+            float roughness_lod_1 = 7.0;
+            float3 param_2 = local_amb_vec;
+            float2 param_3 = border_size;
+            float2 ambient_uv = vec3_to_oct_with_border(param_2, param_3);
+            float3 _10985 = float3(ambient_uv, reflections.data[ref_index].index);
+            float3 _10994 = fast::min(reflection_atlas.sample(DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, _10985.xy, uint(rint(_10985.z)), level(roughness_lod_1)).xyz * (1.0 * reflections.data[ref_index].exposure_normalization), float3(4.2535293329816107476463022935565e+37));
+            float4 ambient_out;
+            ambient_out.x = _10994.x;
+            ambient_out.y = _10994.y;
+            ambient_out.z = _10994.z;
+            ambient_out.w = ambient_blend;
+            float _11004 = ambient_out.w;
+            float4 _11005 = ambient_out;
+            float3 _11007 = _11005.xyz * _11004;
+            ambient_out.x = _11007.x;
+            ambient_out.y = _11007.y;
+            ambient_out.z = _11007.z;
+            ambient_accum += ambient_out;
+            break;
+        }
+        case 2u:
+        {
+            float ambient_blend_1 = fast::max(0.0, blend - ambient_accum.w);
+            float4 ambient_out_1;
+            ambient_out_1.x = reflections.data[ref_index].ambient[0];
+            ambient_out_1.y = reflections.data[ref_index].ambient[1];
+            ambient_out_1.z = reflections.data[ref_index].ambient[2];
+            ambient_out_1.w = ambient_blend_1;
+            float _11037 = ambient_out_1.w;
+            float4 _11038 = ambient_out_1;
+            float3 _11040 = _11038.xyz * _11037;
+            ambient_out_1.x = _11040.x;
+            ambient_out_1.y = _11040.y;
+            ambient_out_1.z = _11040.z;
+            ambient_accum += ambient_out_1;
+            break;
+        }
+    }
+}
+
+static inline __attribute__((always_inline))
+float3 F0(thread const float& metallic, thread const float& specular, thread const float3& albedo)
+{
+    float dielectric = (0.1599999964237213134765625 * specular) * specular;
+    return mix(float3(dielectric), albedo, float3(metallic));
+}
+
+static inline __attribute__((always_inline))
+bool sc_directional_light_blend_split(thread const uint& i)
+{
+    return ((sc_packed_1() >> (23u + i)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+uint sc_directional_soft_shadow_samples()
+{
+    return (sc_packed_1() >> uint(0)) & 63u;
+}
+
+static inline __attribute__((always_inline))
+float quick_hash(thread const float2& pos)
+{
+    return fract(52.98291778564453125 * fract(dot(pos, float2(0.067110560834407806396484375, 0.005837149918079376220703125))));
+}
+
+static inline __attribute__((always_inline))
+float sample_directional_pcf_shadow(depth2d<float> shadow, thread const float2& shadow_pixel_size, thread const float4& coord, thread const float& taa_frame_count, constant SceneDataBlock& scene_data_block, sampler shadow_sampler, thread float4& gl_FragCoord)
+{
+    float2 pos = coord.xy;
+    float depth = coord.z;
+    if (sc_directional_soft_shadow_samples() == 0u)
+    {
+        float4 _8224 = float4(pos, depth, 1.0);
+        float4 _8227 = _8224;
+        _8227.z = _8224.w;
+        return shadow.sample_compare(shadow_sampler, _8227.xy / _8227.z, _8224.z / _8227.z);
+    }
+    float2 param = gl_FragCoord.xy + float2(taa_frame_count * 5.588237762451171875);
+    float r = (quick_hash(param) * 2.0) * 3.1415927410125732421875;
+    float sr = sin(r);
+    float cr = cos(r);
+    float2x2 disk_rotation = float2x2(float2(float2(cr, -sr)), float2(float2(sr, cr)));
+    float avg = 0.0;
+    for (uint i = 0u; i < sc_directional_soft_shadow_samples(); i++)
+    {
+        float4 _8292 = float4(pos + (shadow_pixel_size * (disk_rotation * scene_data_block.data.directional_soft_shadow_kernel[i].xy)), depth, 1.0);
+        float4 _8295 = _8292;
+        _8295.z = _8292.w;
+        avg += shadow.sample_compare(shadow_sampler, _8295.xy / _8295.z, _8292.z / _8295.z);
+    }
+    return avg * (1.0 / float(sc_directional_soft_shadow_samples()));
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_screen_space_shadows()
+{
+    return (sc_packed_3() & 4u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+float blur_shadow(thread const float& shadow)
+{
+    return shadow;
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_light_soft_shadows()
+{
+    return ((sc_packed_0() >> uint(1)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+float cloud_far_sun(thread const float3& p_world, thread const float3& p_to_sun, constant CloudSkyDataBlock& cloud_sky_data, texture2d<float> cloud_sky_texture, sampler SAMPLER_LINEAR_CLAMP)
+{
+    bool _1146 = cloud_sky_data.info.x < 0.5;
+    bool _1154;
+    if (!_1146)
+    {
+        _1154 = p_to_sun.y < 0.0199999995529651641845703125;
+    }
+    else
+    {
+        _1154 = _1146;
+    }
+    if (_1154)
+    {
+        return 1.0;
+    }
+    float2 uv = (p_world.xz - cloud_sky_data.rect.xy) * cloud_sky_data.rect.z;
+    bool _1172 = any(uv < float2(0.0));
+    bool _1179;
+    if (!_1172)
+    {
+        _1179 = any(uv > float2(1.0));
+    }
+    else
+    {
+        _1179 = _1172;
+    }
+    if (_1179)
+    {
+        int last = int(cloud_sky_texture.get_num_mip_levels()) - 1;
+        float t_up = cloud_sky_texture.read(uint2(int2(0)), last).w;
+        return 1.0 / (1.0 + (((1.0 / fast::max(t_up, 0.001000000047497451305389404296875)) - 1.0) / p_to_sun.y));
+    }
+    float h = cloud_sky_texture.sample(SAMPLER_LINEAR_CLAMP, uv, level(0.0)).z;
+    if (p_world.y >= h)
+    {
+        return 1.0;
+    }
+    float2 q = ((p_world.xz + ((p_to_sun.xz / float2(p_to_sun.y)) * (h - p_world.y))) - cloud_sky_data.rect.xy) * cloud_sky_data.rect.z;
+    float tau = cloud_sky_texture.sample(SAMPLER_LINEAR_CLAMP, fast::clamp(q, float2(0.0), float2(1.0)), level(0.0)).y;
+    return 1.0 / (1.0 + ((0.11249999701976776123046875 * tau) / p_to_sun.y));
+}
+
+static inline __attribute__((always_inline))
+float3 directional_cloud_projector(thread const uint& p_index, thread const float3& p_vertex, constant SceneDataBlock& scene_data_block, constant CloudSkyDataBlock& cloud_sky_data, texture2d<float> cloud_sky_texture, sampler SAMPLER_LINEAR_CLAMP, constant DirectionalLights& directional_lights, texture2d<float> decal_atlas_srgb, sampler light_projector_sampler)
+{
+    float4 rect = directional_lights.data[p_index].projector_rect;
+    if (all(rect == float4(0.0)))
+    {
+        return float3(1.0);
+    }
+    float2 uv = float2(dot(float4(p_vertex, 1.0), directional_lights.data[p_index].projector_u), dot(float4(p_vertex, 1.0), directional_lights.data[p_index].projector_v));
+    float4 proj = decal_atlas_srgb.sample(light_projector_sampler, ((fast::clamp(uv, float2(0.004999999888241291046142578125), float2(0.99500000476837158203125)) * rect.zw) + rect.xy), level(0.0));
+    bool _1328 = all(uv >= float2(0.0));
+    bool _1334;
+    if (_1328)
+    {
+        _1334 = all(uv <= float2(1.0));
+    }
+    else
+    {
+        _1334 = _1328;
+    }
+    bool inside = _1334;
+    if (abs((proj.w * 255.0) - 254.0) >= 0.25)
+    {
+        float3 _1347;
+        if (inside)
+        {
+            _1347 = proj.xyz * proj.w;
+        }
+        else
+        {
+            _1347 = float3(1.0);
+        }
+        return _1347;
+    }
+    float2 e = abs((uv * 2.0) - float2(1.0));
+    float _1367;
+    if (inside)
+    {
+        _1367 = smoothstep(0.800000011920928955078125, 1.0, fast::max(e.x, e.y));
+    }
+    else
+    {
+        _1367 = 1.0;
+    }
+    float far_w = _1367;
+    float3 near = proj.xyz * proj.w;
+    if (far_w <= 0.0)
+    {
+        return near;
+    }
+    float4 v = float4(p_vertex, 1.0);
+    float3 world = float3(dot(scene_data_block.data.inv_view_matrix[0], v), dot(scene_data_block.data.inv_view_matrix[1], v), dot(scene_data_block.data.inv_view_matrix[2], v));
+    float3 d = float3(directional_lights.data[p_index].direction);
+    float3 to_sun = fast::normalize(float3(dot(scene_data_block.data.inv_view_matrix[0].xyz, d), dot(scene_data_block.data.inv_view_matrix[1].xyz, d), dot(scene_data_block.data.inv_view_matrix[2].xyz, d)));
+    float3 param = world;
+    float3 param_1 = to_sun;
+    return mix(near, float3(cloud_far_sun(param, param_1, cloud_sky_data, cloud_sky_texture, SAMPLER_LINEAR_CLAMP) * proj.w), float3(far_w));
+}
+
+static inline __attribute__((always_inline))
+float directional_volume_shadow(thread const uint& p_index, thread const float3& p_vertex, sampler SAMPLER_LINEAR_CLAMP, constant DirectionalLights& directional_lights, texture3d<float> volume_shadow_texture)
+{
+    float4 u = directional_lights.data[p_index].volume_shadow_u;
+    if (all(u == float4(0.0)))
+    {
+        return 1.0;
+    }
+    float4 v4 = float4(p_vertex, 1.0);
+    float3 uvw = float3(dot(v4, u), dot(v4, directional_lights.data[p_index].volume_shadow_v), dot(v4, directional_lights.data[p_index].volume_shadow_w));
+    bool _11091 = any(uvw.xy < float2(0.0));
+    bool _11099;
+    if (!_11091)
+    {
+        _11099 = any(uvw.xy > float2(1.0));
+    }
+    else
+    {
+        _11099 = _11091;
+    }
+    bool _11106;
+    if (!_11099)
+    {
+        _11106 = uvw.z < 0.0;
+    }
+    else
+    {
+        _11106 = _11099;
+    }
+    if (_11106)
+    {
+        return 1.0;
+    }
+    float optical_depth = volume_shadow_texture.sample(SAMPLER_LINEAR_CLAMP, float3(uvw.xy, fast::min(uvw.z, 1.0)), level(0.0)).x;
+    float w = as_type<float>(directional_lights.data[p_index].pad.x);
+    float g = as_type<float>(directional_lights.data[p_index].pad.y);
+    float direct = exp((-optical_depth) * (1.0 - ((w * g) * g)));
+    float tau_s = ((1.0 - g) * w) * optical_depth;
+    float tau_a = (1.0 - w) * optical_depth;
+    float total = exp(-sqrt((3.0 * tau_a) * (tau_a + tau_s))) / (1.0 + (0.75 * tau_s));
+    return fast::max(direct, total);
+}
+
+static inline __attribute__((always_inline))
+float directional_smoke_shadow(thread const uint& p_index, thread const float3& p_vertex, sampler SAMPLER_LINEAR_CLAMP, constant DirectionalLights& directional_lights, texture2d<float> smoke_shadow_a, texture2d<float> smoke_shadow_b)
+{
+    float4 u = directional_lights.data[p_index].smoke_shadow_u;
+    if (all(u == float4(0.0)))
+    {
+        return 1.0;
+    }
+    float4 v4 = float4(p_vertex, 1.0);
+    float3 uvw = float3(dot(v4, u), dot(v4, directional_lights.data[p_index].smoke_shadow_v), dot(v4, directional_lights.data[p_index].smoke_shadow_w));
+    bool _11213 = any(uvw.xy < float2(0.0));
+    bool _11221;
+    if (!_11213)
+    {
+        _11221 = any(uvw.xy > float2(1.0));
+    }
+    else
+    {
+        _11221 = _11213;
+    }
+    bool _11228;
+    if (!_11221)
+    {
+        _11228 = uvw.z <= 0.0;
+    }
+    else
+    {
+        _11228 = _11221;
+    }
+    if (_11228)
+    {
+        return 1.0;
+    }
+    float4 a = smoke_shadow_a.sample(SAMPLER_LINEAR_CLAMP, uvw.xy, level(0.0));
+    float t = a.x;
+    if (t < 9.9999997473787516355514526367188e-05)
+    {
+        return 1.0;
+    }
+    float z = uvw.z;
+    float absorbed;
+    if (directional_lights.data[p_index].smoke_shadow_params.x < 1.5)
+    {
+        float mean = a.y / t;
+        float front = fast::min(1.0 - a.w, mean);
+        absorbed = t * fast::clamp((z - front) / fast::max(2.0 * (mean - front), 0.001000000047497451305389404296875), 0.0, 1.0);
+    }
+    else
+    {
+        if (z >= 1.0)
+        {
+            absorbed = t;
+        }
+        else
+        {
+            float4 b = smoke_shadow_b.sample(SAMPLER_LINEAR_CLAMP, uvw.xy, level(0.0));
+            float3 c = float3(a.y, a.w, b.y);
+            float3 s = float3(a.z, b.x, b.z);
+            float3 k = float3(1.0, 2.0, 3.0);
+            float3 phase = (k * 6.283185482025146484375) * z;
+            float3 terms = (float3(0.853552997112274169921875, 0.5, 0.146447002887725830078125) * ((c * sin(phase)) + (s * (float3(1.0) - cos(phase))))) / (k * 3.1415927410125732421875);
+            absorbed = fast::clamp((((t * z) + terms.x) + terms.y) + terms.z, 0.0, t);
+        }
+    }
+    return exp(-absorbed);
+}
+
+static inline __attribute__((always_inline))
+float D_GGX(thread const float& NoH, thread const float& roughness, thread const float3& n, thread const float3& h)
+{
+    float a = NoH * roughness;
+    float k = roughness / ((1.0 - (NoH * NoH)) + (a * a));
+    float d = (k * k) * 0.3183098733425140380859375;
+    return d;
+}
+
+static inline __attribute__((always_inline))
+float V_GGX(thread const float& NdotL, thread const float& NdotV, thread const float& alpha)
+{
+    float v = 0.5 / mix((2.0 * NdotL) * NdotV, NdotL + NdotV, alpha);
+    return v;
+}
+
+static inline __attribute__((always_inline))
+float SchlickFresnel(thread const float& u)
+{
+    float m = 1.0 - u;
+    float m2 = m * m;
+    return (m2 * m2) * m;
+}
+
+static inline __attribute__((always_inline))
+void light_compute(thread const float3& N, thread const float3& L, thread const float3& V, thread const float& A, thread const float3& light_color, thread const bool& is_directional, thread const float& attenuation, thread const float3& f0, thread const float& roughness, thread const float& metallic, thread const float& specular_amount, thread const float3& albedo, thread const float& alpha, thread const float2& screen_uv, thread const float3& energy_compensation, thread float3& diffuse_light, thread float3& specular_light)
+{
+    float NdotL = fast::min(A + dot(N, L), 1.0);
+    float cNdotV = fast::max(dot(N, V), 9.9999997473787516355514526367188e-05);
+    float cc_attenuation = 1.0;
+    if (is_directional || (attenuation > 1.1754943508222875079687365372222e-38))
+    {
+        float cNdotL = fast::max(NdotL, 0.0);
+        float3 H = fast::normalize(V + L);
+        float cLdotH = fast::clamp(A + dot(L, H), 0.0, 1.0);
+        if (metallic < 1.0)
+        {
+            float diffuse_brdf_NL = cNdotL * 0.3183098733425140380859375;
+            diffuse_light += (((light_color * diffuse_brdf_NL) * attenuation) * cc_attenuation);
+        }
+        if (roughness > 0.0)
+        {
+            float cNdotH = fast::clamp(A + dot(N, H), 0.0, 1.0);
+            float alpha_ggx = roughness * roughness;
+            float param = cNdotH;
+            float param_1 = alpha_ggx;
+            float3 param_2 = N;
+            float3 param_3 = H;
+            float D = D_GGX(param, param_1, param_2, param_3);
+            float param_4 = cNdotL;
+            float param_5 = cNdotV;
+            float param_6 = alpha_ggx;
+            float G = V_GGX(param_4, param_5, param_6);
+            float param_7 = cLdotH;
+            float cLdotH5 = SchlickFresnel(param_7);
+            float f90 = fast::clamp(dot(f0, float3(16.5)), metallic, 1.0);
+            float3 F = f0 + ((float3(f90) - f0) * cLdotH5);
+            float3 specular_brdf_NL = (((energy_compensation * cNdotL) * D) * F) * G;
+            specular_light += ((((specular_brdf_NL * light_color) * attenuation) * cc_attenuation) * specular_amount);
+        }
+    }
+}
+
+static inline __attribute__((always_inline))
+uint sc_omni_lights(thread const uint& bound)
+{
+    uint option = (sc_packed_1() >> uint(12)) & 3u;
+    uint param = option;
+    uint param_1 = bound;
+    return option_to_count(param, param_1);
+}
+
+static inline __attribute__((always_inline))
+float get_omni_attenuation(thread const float& _distance, thread const float& inv_range, thread const float& decay)
+{
+    float nd = _distance * inv_range;
+    nd *= nd;
+    nd *= nd;
+    nd = fast::max(1.0 - nd, 0.0);
+    nd *= nd;
+    return nd * powr(fast::max(_distance, 9.9999997473787516355514526367188e-05), -decay);
+}
+
+static inline __attribute__((always_inline))
+uint sc_penumbra_shadow_samples()
+{
+    return (sc_packed_0() >> uint(26)) & 63u;
+}
+
+static inline __attribute__((always_inline))
+uint sc_soft_shadow_samples()
+{
+    return (sc_packed_0() >> uint(20)) & 63u;
+}
+
+static inline __attribute__((always_inline))
+float sample_omni_pcf_shadow(depth2d<float> shadow, thread const float& blur_scale, thread const float2& coord, thread const float4& uv_rect, thread const float2& flip_offset, thread const float& depth, thread const float& taa_frame_count, constant SceneDataBlock& scene_data_block, sampler shadow_sampler, thread float4& gl_FragCoord)
+{
+    if (sc_soft_shadow_samples() == 0u)
+    {
+        float2 pos = (coord * 0.5) + float2(0.5);
+        pos = uv_rect.xy + (pos * uv_rect.zw);
+        float4 _8428 = float4(pos, depth, 1.0);
+        float4 _8431 = _8428;
+        _8431.z = _8428.w;
+        return shadow.sample_compare(shadow_sampler, _8431.xy / _8431.z, _8428.z / _8431.z);
+    }
+    float2 param = gl_FragCoord.xy + float2(taa_frame_count * 5.588237762451171875);
+    float r = (quick_hash(param) * 2.0) * 3.1415927410125732421875;
+    float sr = sin(r);
+    float cr = cos(r);
+    float2x2 disk_rotation = float2x2(float2(float2(cr, -sr)), float2(float2(sr, cr)));
+    float avg = 0.0;
+    float2 offset_scale = (scene_data_block.data.shadow_atlas_pixel_size * (blur_scale * 2.0)) / uv_rect.zw;
+    for (uint i = 0u; i < sc_soft_shadow_samples(); i++)
+    {
+        float2 offset = offset_scale * (disk_rotation * scene_data_block.data.soft_shadow_kernel[i].xy);
+        float2 sample_coord = coord + offset;
+        float sample_coord_length_squared = dot(sample_coord, sample_coord);
+        bool do_flip = sample_coord_length_squared > 1.0;
+        if (do_flip)
+        {
+            float len = sqrt(sample_coord_length_squared);
+            sample_coord *= ((2.0 / len) - 1.0);
+        }
+        sample_coord = (sample_coord * 0.5) + float2(0.5);
+        sample_coord = uv_rect.xy + (sample_coord * uv_rect.zw);
+        if (do_flip)
+        {
+            sample_coord += flip_offset;
+        }
+        float4 _8540 = float4(sample_coord, depth, 1.0);
+        float4 _8543 = _8540;
+        _8543.z = _8540.w;
+        avg += shadow.sample_compare(shadow_sampler, _8543.xy / _8543.z, _8540.z / _8543.z);
+    }
+    return avg * (1.0 / float(sc_soft_shadow_samples()));
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_light_projector()
+{
+    return ((sc_packed_0() >> uint(0)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+bool sc_projector_use_mipmaps()
+{
+    return ((sc_packed_0() >> uint(4)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+void light_process_omni(thread const uint& idx, thread const float3& vertex0, thread const float3& eye_vec, thread const float3& normal, thread const float3& vertex_ddx, thread const float3& vertex_ddy, thread const float3& f0, thread const float& roughness, thread const float& metallic, thread const float& taa_frame_count, thread const float3& albedo, thread float& alpha, thread const float2& screen_uv, thread const float3& energy_compensation, thread float3& diffuse_light, thread float3& specular_light, thread float& positional_shadow_offset, constant SceneDataBlock& scene_data_block, sampler SAMPLER_LINEAR_CLAMP, texture2d<float> decal_atlas_srgb, sampler light_projector_sampler, sampler shadow_sampler, thread float4& gl_FragCoord, const device OmniLights& __restrict omni_lights, depth2d<float> shadow_atlas)
+{
+    float3 light_rel_vec = float3(omni_lights.data[idx].position) - vertex0;
+    float light_length = length(light_rel_vec);
+    float param = light_length;
+    float param_1 = omni_lights.data[idx].inv_radius;
+    float param_2 = omni_lights.data[idx].attenuation;
+    float omni_attenuation = get_omni_attenuation(param, param_1, param_2);
+    float size = 0.0;
+    bool _8610 = sc_use_light_soft_shadows();
+    bool _8617;
+    if (_8610)
+    {
+        _8617 = omni_lights.data[idx].size > 0.0;
+    }
+    else
+    {
+        _8617 = _8610;
+    }
+    if (_8617)
+    {
+        float t = omni_lights.data[idx].size / fast::max(0.001000000047497451305389404296875, light_length);
+        size = 1.0 / sqrt(1.0 + (t * t));
+        size = fast::max(1.0 - size, 0.0);
+    }
+    float shadow = 1.0;
+    bool _8638 = omni_attenuation > 1.1754943508222875079687365372222e-38;
+    bool _8645;
+    if (_8638)
+    {
+        _8645 = omni_lights.data[idx].shadow_opacity > 0.001000000047497451305389404296875;
+    }
+    else
+    {
+        _8645 = _8638;
+    }
+    if (_8645)
+    {
+        float2 texel_size = scene_data_block.data.shadow_atlas_pixel_size;
+        float4 base_uv_rect = omni_lights.data[idx].atlas_rect;
+        float4 _8656 = base_uv_rect;
+        float2 _8658 = _8656.xy + texel_size;
+        base_uv_rect.x = _8658.x;
+        base_uv_rect.y = _8658.y;
+        float4 _8665 = base_uv_rect;
+        float2 _8667 = _8665.zw - (texel_size * 2.0);
+        base_uv_rect.z = _8667.x;
+        base_uv_rect.w = _8667.y;
+        float2 flip_offset = float2(omni_lights.data[idx].direction[0], omni_lights.data[idx].direction[1]);
+        float3 _8681;
+        if (positional_shadow_offset > 0.0)
+        {
+            _8681 = fast::normalize(light_rel_vec) * positional_shadow_offset;
+        }
+        else
+        {
+            _8681 = float3(0.0);
+        }
+        float3 shadow_vertex = vertex0 + _8681;
+        float3 local_vert = (omni_lights.data[idx].shadow_matrix * float4(shadow_vertex, 1.0)).xyz;
+        float shadow_len = length(local_vert);
+        float3 shadow_dir = fast::normalize(local_vert);
+        float3 local_normal = fast::normalize(float3x3(omni_lights.data[idx].shadow_matrix[0].xyz, omni_lights.data[idx].shadow_matrix[1].xyz, omni_lights.data[idx].shadow_matrix[2].xyz) * normal);
+        float3 normal_bias = (local_normal * omni_lights.data[idx].shadow_normal_bias) * (1.0 - abs(dot(local_normal, shadow_dir)));
+        bool _8735 = sc_use_light_soft_shadows();
+        bool _8742;
+        if (_8735)
+        {
+            _8742 = omni_lights.data[idx].soft_shadow_size > 0.0;
+        }
+        else
+        {
+            _8742 = _8735;
+        }
+        if (_8742)
+        {
+            float blocker_count = 0.0;
+            float blocker_average = 0.0;
+            float2 param_3 = gl_FragCoord.xy + float2(taa_frame_count * 5.588237762451171875);
+            float r = (quick_hash(param_3) * 2.0) * 3.1415927410125732421875;
+            float sr = sin(r);
+            float cr = cos(r);
+            float2x2 disk_rotation = float2x2(float2(float2(cr, -sr)), float2(float2(sr, cr)));
+            float3 basis_normal = shadow_dir;
+            float3 v0 = (abs(basis_normal.z) < 0.999000012874603271484375) ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
+            float3 tangent = fast::normalize(cross(v0, basis_normal));
+            float3 bitangent = fast::normalize(cross(tangent, basis_normal));
+            float z_norm = 1.0 - (shadow_len * omni_lights.data[idx].inv_radius);
+            tangent *= (omni_lights.data[idx].soft_shadow_size * omni_lights.data[idx].soft_shadow_scale);
+            bitangent *= (omni_lights.data[idx].soft_shadow_size * omni_lights.data[idx].soft_shadow_scale);
+            for (uint i = 0u; i < sc_penumbra_shadow_samples(); i++)
+            {
+                float2 disk = disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i].xy;
+                float3 pos = (local_vert + (tangent * disk.x)) + (bitangent * disk.y);
+                pos = fast::normalize(pos);
+                float4 uv_rect = base_uv_rect;
+                if (pos.z >= 0.0)
+                {
+                    float4 _8862 = uv_rect;
+                    float2 _8864 = _8862.xy + flip_offset;
+                    uv_rect.x = _8864.x;
+                    uv_rect.y = _8864.y;
+                }
+                pos.z = 1.0 + abs(pos.z);
+                float _8875 = pos.z;
+                float3 _8876 = pos;
+                float2 _8879 = _8876.xy / float2(_8875);
+                pos.x = _8879.x;
+                pos.y = _8879.y;
+                float3 _8884 = pos;
+                float2 _8888 = (_8884.xy * 0.5) + float2(0.5);
+                pos.x = _8888.x;
+                pos.y = _8888.y;
+                float3 _8895 = pos;
+                float2 _8900 = uv_rect.xy + (_8895.xy * uv_rect.zw);
+                pos.x = _8900.x;
+                pos.y = _8900.y;
+                float d = float4(shadow_atlas.sample(SAMPLER_LINEAR_CLAMP, pos.xy, level(0.0))).x;
+                if (d > z_norm)
+                {
+                    blocker_average += d;
+                    blocker_count += 1.0;
+                }
+            }
+            if (blocker_count > 0.0)
+            {
+                blocker_average /= blocker_count;
+                float penumbra = ((-z_norm) + blocker_average) / (1.0 - blocker_average);
+                tangent *= penumbra;
+                bitangent *= penumbra;
+                z_norm += (omni_lights.data[idx].inv_radius * omni_lights.data[idx].shadow_bias);
+                shadow = 0.0;
+                for (uint i_1 = 0u; i_1 < sc_penumbra_shadow_samples(); i_1++)
+                {
+                    float2 disk_1 = disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i_1].xy;
+                    float3 pos_1 = (local_vert + (tangent * disk_1.x)) + (bitangent * disk_1.y);
+                    pos_1 = fast::normalize(pos_1);
+                    pos_1 = fast::normalize(pos_1 + normal_bias);
+                    float4 uv_rect_1 = base_uv_rect;
+                    if (pos_1.z >= 0.0)
+                    {
+                        float4 _8998 = uv_rect_1;
+                        float2 _9000 = _8998.xy + flip_offset;
+                        uv_rect_1.x = _9000.x;
+                        uv_rect_1.y = _9000.y;
+                    }
+                    pos_1.z = 1.0 + abs(pos_1.z);
+                    float _9011 = pos_1.z;
+                    float3 _9012 = pos_1;
+                    float2 _9015 = _9012.xy / float2(_9011);
+                    pos_1.x = _9015.x;
+                    pos_1.y = _9015.y;
+                    float3 _9020 = pos_1;
+                    float2 _9024 = (_9020.xy * 0.5) + float2(0.5);
+                    pos_1.x = _9024.x;
+                    pos_1.y = _9024.y;
+                    float3 _9031 = pos_1;
+                    float2 _9036 = uv_rect_1.xy + (_9031.xy * uv_rect_1.zw);
+                    pos_1.x = _9036.x;
+                    pos_1.y = _9036.y;
+                    float4 _9049 = float4(pos_1.xy, z_norm, 1.0);
+                    float4 _9052 = _9049;
+                    _9052.z = _9049.w;
+                    shadow += shadow_atlas.sample_compare(shadow_sampler, _9052.xy / _9052.z, _9049.z / _9052.z);
+                }
+                shadow /= float(sc_penumbra_shadow_samples());
+                shadow = mix(1.0, shadow, omni_lights.data[idx].shadow_opacity);
+            }
+            else
+            {
+                shadow = 1.0;
+            }
+        }
+        else
+        {
+            float4 uv_rect_2 = base_uv_rect;
+            float3 shadow_sample = fast::normalize(shadow_dir + normal_bias);
+            if (shadow_sample.z >= 0.0)
+            {
+                float4 _9082 = uv_rect_2;
+                float2 _9084 = _9082.xy + flip_offset;
+                uv_rect_2.x = _9084.x;
+                uv_rect_2.y = _9084.y;
+                flip_offset *= (-1.0);
+            }
+            shadow_sample.z = 1.0 + abs(shadow_sample.z);
+            float2 pos_2 = shadow_sample.xy / float2(shadow_sample.z);
+            float depth = shadow_len - omni_lights.data[idx].shadow_bias;
+            depth *= omni_lights.data[idx].inv_radius;
+            depth = 1.0 - depth;
+            float param_4 = omni_lights.data[idx].soft_shadow_scale / shadow_sample.z;
+            float2 param_5 = pos_2;
+            float4 param_6 = uv_rect_2;
+            float2 param_7 = flip_offset;
+            float param_8 = depth;
+            float param_9 = taa_frame_count;
+            shadow = mix(1.0, sample_omni_pcf_shadow(shadow_atlas, param_4, param_5, param_6, param_7, param_8, param_9, scene_data_block, shadow_sampler, gl_FragCoord), omni_lights.data[idx].shadow_opacity);
+        }
+    }
+    float3 color = float3(omni_lights.data[idx].color);
+    bool _9142 = sc_use_light_projector();
+    bool _9150;
+    if (_9142)
+    {
+        _9150 = any(omni_lights.data[idx].projector_rect != float4(0.0));
+    }
+    else
+    {
+        _9150 = _9142;
+    }
+    if (_9150)
+    {
+        float3 local_v = (omni_lights.data[idx].shadow_matrix * float4(vertex0, 1.0)).xyz;
+        local_v = fast::normalize(local_v);
+        float4 atlas_rect = omni_lights.data[idx].projector_rect;
+        if (local_v.z >= 0.0)
+        {
+            atlas_rect.y += atlas_rect.w;
+        }
+        local_v.z = 1.0 + abs(local_v.z);
+        float _9187 = local_v.z;
+        float3 _9188 = local_v;
+        float2 _9191 = _9188.xy / float2(_9187);
+        local_v.x = _9191.x;
+        local_v.y = _9191.y;
+        float3 _9196 = local_v;
+        float2 _9200 = (_9196.xy * 0.5) + float2(0.5);
+        local_v.x = _9200.x;
+        local_v.y = _9200.y;
+        float2 proj_uv = local_v.xy * atlas_rect.zw;
+        float2 texel_size_1 = float2(1.0) / float2(int2(decal_atlas_srgb.get_width(), decal_atlas_srgb.get_height()));
+        proj_uv = fast::clamp(proj_uv, texel_size_1 * 0.5, atlas_rect.zw - (texel_size_1 * 0.5));
+        if (sc_projector_use_mipmaps())
+        {
+            float3 local_v_ddx = (omni_lights.data[idx].shadow_matrix * float4(vertex0 + vertex_ddx, 1.0)).xyz;
+            local_v_ddx = fast::normalize(local_v_ddx);
+            if (local_v_ddx.z >= 0.0)
+            {
+                local_v_ddx.z += 1.0;
+            }
+            else
+            {
+                local_v_ddx.z = 1.0 - local_v_ddx.z;
+            }
+            float _9262 = local_v_ddx.z;
+            float3 _9263 = local_v_ddx;
+            float2 _9266 = _9263.xy / float2(_9262);
+            local_v_ddx.x = _9266.x;
+            local_v_ddx.y = _9266.y;
+            float3 _9271 = local_v_ddx;
+            float2 _9275 = (_9271.xy * 0.5) + float2(0.5);
+            local_v_ddx.x = _9275.x;
+            local_v_ddx.y = _9275.y;
+            float2 proj_uv_ddx = (local_v_ddx.xy * atlas_rect.zw) - proj_uv;
+            float3 local_v_ddy = (omni_lights.data[idx].shadow_matrix * float4(vertex0 + vertex_ddy, 1.0)).xyz;
+            local_v_ddy = fast::normalize(local_v_ddy);
+            if (local_v_ddy.z >= 0.0)
+            {
+                local_v_ddy.z += 1.0;
+            }
+            else
+            {
+                local_v_ddy.z = 1.0 - local_v_ddy.z;
+            }
+            float _9318 = local_v_ddy.z;
+            float3 _9319 = local_v_ddy;
+            float2 _9322 = _9319.xy / float2(_9318);
+            local_v_ddy.x = _9322.x;
+            local_v_ddy.y = _9322.y;
+            float3 _9327 = local_v_ddy;
+            float2 _9331 = (_9327.xy * 0.5) + float2(0.5);
+            local_v_ddy.x = _9331.x;
+            local_v_ddy.y = _9331.y;
+            float2 proj_uv_ddy = (local_v_ddy.xy * atlas_rect.zw) - proj_uv;
+            float4 proj = decal_atlas_srgb.sample(light_projector_sampler, (proj_uv + atlas_rect.xy), gradient2d(proj_uv_ddx, proj_uv_ddy));
+            color *= (proj.xyz * proj.w);
+        }
+        else
+        {
+            float4 proj_1 = decal_atlas_srgb.sample(light_projector_sampler, (proj_uv + atlas_rect.xy), level(0.0));
+            color *= (proj_1.xyz * proj_1.w);
+        }
+    }
+    float3 light_rel_vec_norm = light_rel_vec / float3(light_length);
+    float3 param_10 = normal;
+    float3 param_11 = light_rel_vec_norm;
+    float3 param_12 = eye_vec;
+    float param_13 = size;
+    float3 param_14 = color;
+    bool param_15 = false;
+    float param_16 = omni_attenuation * shadow;
+    float3 param_17 = f0;
+    float param_18 = roughness;
+    float param_19 = metallic;
+    float param_20 = omni_lights.data[idx].specular_amount;
+    float3 param_21 = albedo;
+    float param_22 = alpha;
+    float2 param_23 = screen_uv;
+    float3 param_24 = energy_compensation;
+    float3 param_25 = diffuse_light;
+    float3 param_26 = specular_light;
+    light_compute(param_10, param_11, param_12, param_13, param_14, param_15, param_16, param_17, param_18, param_19, param_20, param_21, param_22, param_23, param_24, param_25, param_26);
+    alpha = param_22;
+    diffuse_light = param_25;
+    specular_light = param_26;
+}
+
+static inline __attribute__((always_inline))
+uint sc_spot_lights(thread const uint& bound)
+{
+    uint option = (sc_packed_1() >> uint(14)) & 3u;
+    uint param = option;
+    uint param_1 = bound;
+    return option_to_count(param, param_1);
+}
+
+static inline __attribute__((always_inline))
+float sample_pcf_shadow(depth2d<float> shadow, thread const float2& shadow_pixel_size, thread const float3& coord, thread const float& taa_frame_count, constant SceneDataBlock& scene_data_block, sampler shadow_sampler, thread float4& gl_FragCoord)
+{
+    float2 pos = coord.xy;
+    float depth = coord.z;
+    if (sc_soft_shadow_samples() == 0u)
+    {
+        float4 _8325 = float4(pos, depth, 1.0);
+        float4 _8328 = _8325;
+        _8328.z = _8325.w;
+        return shadow.sample_compare(shadow_sampler, _8328.xy / _8328.z, _8325.z / _8328.z);
+    }
+    float2 param = gl_FragCoord.xy + float2(taa_frame_count * 5.588237762451171875);
+    float r = (quick_hash(param) * 2.0) * 3.1415927410125732421875;
+    float sr = sin(r);
+    float cr = cos(r);
+    float2x2 disk_rotation = float2x2(float2(float2(cr, -sr)), float2(float2(sr, cr)));
+    float avg = 0.0;
+    for (uint i = 0u; i < sc_soft_shadow_samples(); i++)
+    {
+        float4 _8389 = float4(pos + (shadow_pixel_size * (disk_rotation * scene_data_block.data.soft_shadow_kernel[i].xy)), depth, 1.0);
+        float4 _8392 = _8389;
+        _8392.z = _8389.w;
+        avg += shadow.sample_compare(shadow_sampler, _8392.xy / _8392.z, _8389.z / _8392.z);
+    }
+    return avg * (1.0 / float(sc_soft_shadow_samples()));
+}
+
+static inline __attribute__((always_inline))
+void light_process_spot(thread const uint& idx, thread const float3& vertex0, thread const float3& eye_vec, thread const float3& normal, thread const float3& vertex_ddx, thread const float3& vertex_ddy, thread const float3& f0, thread const float& roughness, thread const float& metallic, thread const float& taa_frame_count, thread const float3& albedo, thread float& alpha, thread const float2& screen_uv, thread const float3& energy_compensation, thread float3& diffuse_light, thread float3& specular_light, thread float& positional_shadow_offset, constant SceneDataBlock& scene_data_block, sampler SAMPLER_LINEAR_CLAMP, texture2d<float> decal_atlas_srgb, sampler light_projector_sampler, sampler shadow_sampler, thread float4& gl_FragCoord, depth2d<float> shadow_atlas, const device SpotLights& __restrict spot_lights)
+{
+    float3 light_rel_vec = float3(spot_lights.data[idx].position) - vertex0;
+    float light_length = length(light_rel_vec);
+    float3 light_rel_vec_norm = light_rel_vec / float3(light_length);
+    float param = light_length;
+    float param_1 = spot_lights.data[idx].inv_radius;
+    float param_2 = spot_lights.data[idx].attenuation;
+    float spot_attenuation = get_omni_attenuation(param, param_1, param_2);
+    float3 spot_dir = float3(spot_lights.data[idx].direction);
+    float cone_angle = spot_lights.data[idx].cone_angle;
+    float scos = fast::max(dot(-light_rel_vec_norm, spot_dir), cone_angle);
+    float spot_rim = fast::max(9.9999997473787516355514526367188e-05, (1.0 - scos) / (1.0 - cone_angle));
+    spot_attenuation *= (1.0 - powr(spot_rim, spot_lights.data[idx].cone_attenuation));
+    float size = 0.0;
+    bool _9486 = sc_use_light_soft_shadows();
+    bool _9493;
+    if (_9486)
+    {
+        _9493 = spot_lights.data[idx].size > 0.0;
+    }
+    else
+    {
+        _9493 = _9486;
+    }
+    if (_9493)
+    {
+        float t = spot_lights.data[idx].size / fast::max(0.001000000047497451305389404296875, light_length);
+        size = 1.0 / sqrt(1.0 + (t * t));
+        size = fast::max(1.0 - size, 0.0);
+    }
+    float shadow = 1.0;
+    bool _9514 = spot_attenuation > 1.1754943508222875079687365372222e-38;
+    bool _9521;
+    if (_9514)
+    {
+        _9521 = spot_lights.data[idx].shadow_opacity > 0.001000000047497451305389404296875;
+    }
+    else
+    {
+        _9521 = _9514;
+    }
+    if (_9521)
+    {
+        float3 normal_bias = ((normal * light_length) * spot_lights.data[idx].shadow_normal_bias) * (1.0 - abs(dot(normal, light_rel_vec_norm)));
+        float3 _9542;
+        if (positional_shadow_offset > 0.0)
+        {
+            _9542 = light_rel_vec_norm * positional_shadow_offset;
+        }
+        else
+        {
+            _9542 = float3(0.0);
+        }
+        float3 shadow_vertex = vertex0 + _9542;
+        float4 v = float4(shadow_vertex + normal_bias, 1.0);
+        float4 splane = spot_lights.data[idx].shadow_matrix * v;
+        splane.z += spot_lights.data[idx].shadow_bias;
+        splane /= float4(splane.w);
+        bool _9577 = sc_use_light_soft_shadows();
+        bool _9584;
+        if (_9577)
+        {
+            _9584 = spot_lights.data[idx].soft_shadow_size > 0.0;
+        }
+        else
+        {
+            _9584 = _9577;
+        }
+        if (_9584)
+        {
+            float z_norm = dot(spot_dir, -light_rel_vec) * spot_lights.data[idx].inv_radius;
+            float2 shadow_uv = (splane.xy * spot_lights.data[idx].atlas_rect.zw) + spot_lights.data[idx].atlas_rect.xy;
+            float blocker_count = 0.0;
+            float blocker_average = 0.0;
+            float2 param_3 = gl_FragCoord.xy + float2(taa_frame_count * 5.588237762451171875);
+            float r = (quick_hash(param_3) * 2.0) * 3.1415927410125732421875;
+            float sr = sin(r);
+            float cr = cos(r);
+            float2x2 disk_rotation = float2x2(float2(float2(cr, -sr)), float2(float2(sr, cr)));
+            float uv_size = (spot_lights.data[idx].soft_shadow_size * z_norm) * spot_lights.data[idx].soft_shadow_scale;
+            float2 clamp_max = spot_lights.data[idx].atlas_rect.xy + spot_lights.data[idx].atlas_rect.zw;
+            for (uint i = 0u; i < sc_penumbra_shadow_samples(); i++)
+            {
+                float2 suv = shadow_uv + ((disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i].xy) * uv_size);
+                suv = fast::clamp(suv, spot_lights.data[idx].atlas_rect.xy, clamp_max);
+                float d = float4(shadow_atlas.sample(SAMPLER_LINEAR_CLAMP, suv, level(0.0))).x;
+                if (d > splane.z)
+                {
+                    blocker_average += d;
+                    blocker_count += 1.0;
+                }
+            }
+            if (blocker_count > 0.0)
+            {
+                blocker_average /= blocker_count;
+                float penumbra = ((-z_norm) + blocker_average) / (1.0 - blocker_average);
+                uv_size *= penumbra;
+                shadow = 0.0;
+                for (uint i_1 = 0u; i_1 < sc_penumbra_shadow_samples(); i_1++)
+                {
+                    float2 suv_1 = shadow_uv + ((disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i_1].xy) * uv_size);
+                    suv_1 = fast::clamp(suv_1, spot_lights.data[idx].atlas_rect.xy, clamp_max);
+                    float4 _9763 = float4(suv_1, splane.z, 1.0);
+                    float4 _9766 = _9763;
+                    _9766.z = _9763.w;
+                    shadow += shadow_atlas.sample_compare(shadow_sampler, _9766.xy / _9766.z, _9763.z / _9766.z);
+                }
+                shadow /= float(sc_penumbra_shadow_samples());
+                shadow = mix(1.0, shadow, spot_lights.data[idx].shadow_opacity);
+            }
+            else
+            {
+                shadow = 1.0;
+            }
+        }
+        else
+        {
+            float3 shadow_uv_1 = float3((splane.xy * spot_lights.data[idx].atlas_rect.zw) + spot_lights.data[idx].atlas_rect.xy, splane.z);
+            float2 param_4 = scene_data_block.data.shadow_atlas_pixel_size * spot_lights.data[idx].soft_shadow_scale;
+            float3 param_5 = shadow_uv_1;
+            float param_6 = taa_frame_count;
+            shadow = mix(1.0, sample_pcf_shadow(shadow_atlas, param_4, param_5, param_6, scene_data_block, shadow_sampler, gl_FragCoord), spot_lights.data[idx].shadow_opacity);
+        }
+    }
+    float3 color = float3(spot_lights.data[idx].color);
+    bool _9821 = sc_use_light_projector();
+    bool _9829;
+    if (_9821)
+    {
+        _9829 = any(spot_lights.data[idx].projector_rect != float4(0.0));
+    }
+    else
+    {
+        _9829 = _9821;
+    }
+    if (_9829)
+    {
+        float4 splane_1 = spot_lights.data[idx].shadow_matrix * float4(vertex0, 1.0);
+        splane_1 /= float4(splane_1.w);
+        float2 proj_uv = splane_1.xy * spot_lights.data[idx].projector_rect.zw;
+        if (sc_projector_use_mipmaps())
+        {
+            float4 splane_ddx = spot_lights.data[idx].shadow_matrix * float4(vertex0 + vertex_ddx, 1.0);
+            splane_ddx /= float4(splane_ddx.w);
+            float2 proj_uv_ddx = (splane_ddx.xy * spot_lights.data[idx].projector_rect.zw) - proj_uv;
+            float4 splane_ddy = spot_lights.data[idx].shadow_matrix * float4(vertex0 + vertex_ddy, 1.0);
+            splane_ddy /= float4(splane_ddy.w);
+            float2 proj_uv_ddy = (splane_ddy.xy * spot_lights.data[idx].projector_rect.zw) - proj_uv;
+            float4 proj = decal_atlas_srgb.sample(light_projector_sampler, (proj_uv + spot_lights.data[idx].projector_rect.xy), gradient2d(proj_uv_ddx, proj_uv_ddy));
+            color *= (proj.xyz * proj.w);
+        }
+        else
+        {
+            float4 proj_1 = decal_atlas_srgb.sample(light_projector_sampler, (proj_uv + spot_lights.data[idx].projector_rect.xy), level(0.0));
+            color *= (proj_1.xyz * proj_1.w);
+        }
+    }
+    float3 param_7 = normal;
+    float3 param_8 = light_rel_vec_norm;
+    float3 param_9 = eye_vec;
+    float param_10 = size;
+    float3 param_11 = color;
+    bool param_12 = false;
+    float param_13 = spot_attenuation * shadow;
+    float3 param_14 = f0;
+    float param_15 = roughness;
+    float param_16 = metallic;
+    float param_17 = spot_lights.data[idx].specular_amount;
+    float3 param_18 = albedo;
+    float param_19 = alpha;
+    float2 param_20 = screen_uv;
+    float3 param_21 = energy_compensation;
+    float3 param_22 = diffuse_light;
+    float3 param_23 = specular_light;
+    light_compute(param_7, param_8, param_9, param_10, param_11, param_12, param_13, param_14, param_15, param_16, param_17, param_18, param_19, param_20, param_21, param_22, param_23);
+    alpha = param_19;
+    diffuse_light = param_22;
+    specular_light = param_23;
+}
+
+static inline __attribute__((always_inline))
+uint sc_area_lights(thread const uint& bound)
+{
+    uint option = (sc_packed_1() >> uint(16)) & 3u;
+    uint param = option;
+    uint param_1 = bound;
+    return option_to_count(param, param_1);
+}
+
+static inline __attribute__((always_inline))
+void clip_quad_to_horizon(thread spvUnsafeArray<float3, 5>& L, thread int& vertex_count)
+{
+    int config = 0;
+    if (L[0].y > 0.0)
+    {
+        config++;
+    }
+    if (L[1].y > 0.0)
+    {
+        config += 2;
+    }
+    if (L[2].y > 0.0)
+    {
+        config += 4;
+    }
+    if (L[3].y > 0.0)
+    {
+        config += 8;
+    }
+    vertex_count = 0;
+    if (config == 0)
+    {
+    }
+    else
+    {
+        if (config == 1)
+        {
+            vertex_count = 3;
+            L[1] = (L[0] * (-L[1].y)) + (L[1] * L[0].y);
+            L[2] = (L[0] * (-L[3].y)) + (L[3] * L[0].y);
+        }
+        else
+        {
+            if (config == 2)
+            {
+                vertex_count = 3;
+                L[0] = (L[1] * (-L[0].y)) + (L[0] * L[1].y);
+                L[2] = (L[1] * (-L[2].y)) + (L[2] * L[1].y);
+            }
+            else
+            {
+                if (config == 3)
+                {
+                    vertex_count = 4;
+                    L[2] = (L[1] * (-L[2].y)) + (L[2] * L[1].y);
+                    L[3] = (L[0] * (-L[3].y)) + (L[3] * L[0].y);
+                }
+                else
+                {
+                    if (config == 4)
+                    {
+                        vertex_count = 3;
+                        L[0] = (L[2] * (-L[3].y)) + (L[3] * L[2].y);
+                        L[1] = (L[2] * (-L[1].y)) + (L[1] * L[2].y);
+                    }
+                    else
+                    {
+                        if (config == 5)
+                        {
+                            vertex_count = 0;
+                        }
+                        else
+                        {
+                            if (config == 6)
+                            {
+                                vertex_count = 4;
+                                L[0] = (L[1] * (-L[0].y)) + (L[0] * L[1].y);
+                                L[3] = (L[2] * (-L[3].y)) + (L[3] * L[2].y);
+                            }
+                            else
+                            {
+                                if (config == 7)
+                                {
+                                    vertex_count = 5;
+                                    L[4] = (L[0] * (-L[3].y)) + (L[3] * L[0].y);
+                                    L[3] = (L[2] * (-L[3].y)) + (L[3] * L[2].y);
+                                }
+                                else
+                                {
+                                    if (config == 8)
+                                    {
+                                        vertex_count = 3;
+                                        L[0] = (L[3] * (-L[0].y)) + (L[0] * L[3].y);
+                                        L[1] = (L[3] * (-L[2].y)) + (L[2] * L[3].y);
+                                        L[2] = L[3];
+                                    }
+                                    else
+                                    {
+                                        if (config == 9)
+                                        {
+                                            vertex_count = 4;
+                                            L[1] = (L[0] * (-L[1].y)) + (L[1] * L[0].y);
+                                            L[2] = (L[3] * (-L[2].y)) + (L[2] * L[3].y);
+                                        }
+                                        else
+                                        {
+                                            if (config == 10)
+                                            {
+                                                vertex_count = 0;
+                                            }
+                                            else
+                                            {
+                                                if (config == 11)
+                                                {
+                                                    vertex_count = 5;
+                                                    L[4] = L[3];
+                                                    L[3] = (L[3] * (-L[2].y)) + (L[2] * L[3].y);
+                                                    L[2] = (L[1] * (-L[2].y)) + (L[2] * L[1].y);
+                                                }
+                                                else
+                                                {
+                                                    if (config == 12)
+                                                    {
+                                                        vertex_count = 4;
+                                                        L[1] = (L[2] * (-L[1].y)) + (L[1] * L[2].y);
+                                                        L[0] = (L[3] * (-L[0].y)) + (L[0] * L[3].y);
+                                                    }
+                                                    else
+                                                    {
+                                                        if (config == 13)
+                                                        {
+                                                            vertex_count = 5;
+                                                            L[4] = L[3];
+                                                            L[3] = L[2];
+                                                            L[2] = (L[2] * (-L[1].y)) + (L[1] * L[2].y);
+                                                            L[1] = (L[0] * (-L[1].y)) + (L[1] * L[0].y);
+                                                        }
+                                                        else
+                                                        {
+                                                            if (config == 14)
+                                                            {
+                                                                vertex_count = 5;
+                                                                L[4] = (L[3] * (-L[0].y)) + (L[0] * L[3].y);
+                                                                L[0] = (L[1] * (-L[0].y)) + (L[0] * L[1].y);
+                                                            }
+                                                            else
+                                                            {
+                                                                if (config == 15)
+                                                                {
+                                                                    vertex_count = 4;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (vertex_count == 3)
+    {
+        L[3] = L[0];
+    }
+    if (vertex_count == 4)
+    {
+        L[4] = L[0];
+    }
+}
+
+static inline __attribute__((always_inline))
+float3 integrate_edge_hill(thread const float3& p0, thread const float3& p1)
+{
+    float cosTheta = dot(p0, p1);
+    float x = cosTheta;
+    float y = abs(x);
+    float a = 5.42031002044677734375 + ((3.1282899379730224609375 + (0.090232603251934051513671875 * y)) * y);
+    float b = 3.4506800174713134765625 + ((4.18813991546630859375 + y) * y);
+    float theta_sintheta = a / b;
+    if (x < 0.0)
+    {
+        theta_sintheta = (3.1415927410125732421875 * rsqrt(1.0 - (x * x))) - theta_sintheta;
+    }
+    return cross(p0, p1) * theta_sintheta;
+}
+
+static inline __attribute__((always_inline))
+float3 fetch_ltc_lod(thread const float2& uv, thread const float4& texture_rect, thread const float& lod, thread const float& max_mipmap, texture2d<float> area_light_atlas, sampler texture_sampler)
+{
+    float low = fast::min(fast::max(floor(lod), 0.0), max_mipmap - 1.0);
+    float high = fast::min(fast::max(floor(lod + 1.0), 1.0), max_mipmap);
+    float2 sample_pos = texture_rect.xy + (fast::clamp(uv, float2(0.0), float2(1.0)) * texture_rect.zw);
+    float4 sample_col_low = area_light_atlas.sample(texture_sampler, sample_pos, level(low));
+    float4 sample_col_high = area_light_atlas.sample(texture_sampler, sample_pos, level(high));
+    float blend = high - fast::clamp(lod, high - 1.0, high);
+    float4 sample_col = mix(sample_col_high, sample_col_low, float4(blend));
+    return sample_col.xyz * sample_col.w;
+}
+
+static inline __attribute__((always_inline))
+float3 fetch_ltc_filtered_texture_with_form_factor(thread const float4& texture_rect, thread const spvUnsafeArray<float3, 4>& L, thread const float& max_mipmap, texture2d<float> area_light_atlas, sampler texture_sampler)
+{
+    float3 L0 = fast::normalize(L[0]);
+    float3 L1 = fast::normalize(L[1]);
+    float3 L2 = fast::normalize(L[2]);
+    float3 L3 = fast::normalize(L[3]);
+    float3 F = float3(0.0);
+    float3 param = L0;
+    float3 param_1 = L1;
+    F += integrate_edge_hill(param, param_1);
+    float3 param_2 = L1;
+    float3 param_3 = L2;
+    F += integrate_edge_hill(param_2, param_3);
+    float3 param_4 = L2;
+    float3 param_5 = L3;
+    F += integrate_edge_hill(param_4, param_5);
+    float3 param_6 = L3;
+    float3 param_7 = L0;
+    F += integrate_edge_hill(param_6, param_7);
+    float lod = 0.0;
+    float2 uv;
+    if (dot(F, F) < 1.000000016862383526387164645044e-16)
+    {
+        uv = float2(0.5);
+        lod = max_mipmap;
+    }
+    else
+    {
+        float3 lx = L[1] - L[0];
+        float3 ly = L[3] - L[0];
+        float3 ln = cross(lx, ly);
+        float dist_x_area = dot(L[0], ln);
+        float d = dist_x_area / dot(F, ln);
+        float3 isec = F * d;
+        float3 li = isec - L[0];
+        float dot_lxy = dot(lx, ly);
+        float inv_dot_lxlx = 1.0 / dot(lx, lx);
+        float3 ly_ = ly - ((lx * dot_lxy) * inv_dot_lxlx);
+        uv.y = dot(li, ly_) / dot(ly_, ly_);
+        uv.x = (dot(li, lx) * inv_dot_lxlx) - ((dot_lxy * inv_dot_lxlx) * uv.y);
+        lod = abs(dist_x_area) / powr(dot(ln, ln), 0.75);
+        lod = log(2048.0 * lod) / 1.098612308502197265625;
+    }
+    float2 param_8 = float2(1.0) - uv;
+    float4 param_9 = texture_rect;
+    float param_10 = lod;
+    float param_11 = max_mipmap;
+    return fetch_ltc_lod(param_8, param_9, param_10, param_11, area_light_atlas, texture_sampler);
+}
+
+static inline __attribute__((always_inline))
+float integrate_edge(thread const float3& p_proj0, thread const float3& p_proj1, thread const float3& p0, thread const float3& p1)
+{
+    float epsilon = 9.9999997473787516355514526367188e-06;
+    bool opposite_sides = dot(p_proj0, p_proj1) < ((-1.0) + epsilon);
+    if (opposite_sides)
+    {
+        float3 half_point_t = p0 + (fast::normalize(p1 - p0) * dot(p0, fast::normalize(p0 - p1)));
+        float3 half_point = fast::normalize(half_point_t);
+        float theta_sintheta = 0.0;
+        float cosTheta = dot(p_proj0, half_point);
+        float x = cosTheta;
+        float y = abs(x);
+        float a = 5.42031002044677734375 + ((3.1282899379730224609375 + (0.090232603251934051513671875 * y)) * y);
+        float b = 3.4506800174713134765625 + ((4.18813991546630859375 + y) * y);
+        theta_sintheta = a / b;
+        if (x < 0.0)
+        {
+            theta_sintheta = (3.1415927410125732421875 * rsqrt(1.0 - (x * x))) - theta_sintheta;
+        }
+        float aa = (cross(p_proj0, half_point) * theta_sintheta).y;
+        float cosTheta_1 = dot(half_point, p_proj1);
+        float x_1 = cosTheta_1;
+        float y_1 = abs(x_1);
+        float a_1 = 5.42031002044677734375 + ((3.1282899379730224609375 + (0.090232603251934051513671875 * y_1)) * y_1);
+        float b_1 = 3.4506800174713134765625 + ((4.18813991546630859375 + y_1) * y_1);
+        theta_sintheta = a_1 / b_1;
+        if (x_1 < 0.0)
+        {
+            theta_sintheta = (3.1415927410125732421875 * rsqrt(1.0 - (x_1 * x_1))) - theta_sintheta;
+        }
+        float bb = (cross(half_point, p_proj1) * theta_sintheta).y;
+        return aa + bb;
+    }
+    else
+    {
+        float cosTheta_2 = dot(p_proj0, p_proj1);
+        float x_2 = cosTheta_2;
+        float y_2 = abs(x_2);
+        float a_2 = 5.42031002044677734375 + ((3.1282899379730224609375 + (0.090232603251934051513671875 * y_2)) * y_2);
+        float b_2 = 3.4506800174713134765625 + ((4.18813991546630859375 + y_2) * y_2);
+        float theta_sintheta_1 = a_2 / b_2;
+        if (x_2 < 0.0)
+        {
+            theta_sintheta_1 = (3.1415927410125732421875 * rsqrt(1.0 - (x_2 * x_2))) - theta_sintheta_1;
+        }
+        return (cross(p_proj0, p_proj1) * theta_sintheta_1).y;
+    }
+}
+
+static inline __attribute__((always_inline))
+float ltc_integrate_clipped_quad(thread const spvUnsafeArray<float3, 5>& L, thread const spvUnsafeArray<float3, 5>& L_proj, thread const int& vertices_above_horizon)
+{
+    float3 param = L_proj[0];
+    float3 param_1 = L_proj[1];
+    float3 param_2 = L[0];
+    float3 param_3 = L[1];
+    float I = integrate_edge(param, param_1, param_2, param_3);
+    float3 param_4 = L_proj[1];
+    float3 param_5 = L_proj[2];
+    float3 param_6 = L[1];
+    float3 param_7 = L[2];
+    I += integrate_edge(param_4, param_5, param_6, param_7);
+    float3 param_8 = L_proj[2];
+    float3 param_9 = L_proj[3];
+    float3 param_10 = L[2];
+    float3 param_11 = L[3];
+    I += integrate_edge(param_8, param_9, param_10, param_11);
+    if (vertices_above_horizon >= 4)
+    {
+        float3 param_12 = L_proj[3];
+        float3 param_13 = L_proj[4];
+        float3 param_14 = L[3];
+        float3 param_15 = L[4];
+        I += integrate_edge(param_12, param_13, param_14, param_15);
+    }
+    if (vertices_above_horizon == 5)
+    {
+        float3 param_16 = L_proj[4];
+        float3 param_17 = L_proj[0];
+        float3 param_18 = L[4];
+        float3 param_19 = L[0];
+        I += integrate_edge(param_16, param_17, param_18, param_19);
+    }
+    return abs(I);
+}
+
+static inline __attribute__((always_inline))
+void ltc_evaluate(thread const float3& normal, thread const float3& eye_vec, thread float3x3& M_inv, thread const spvUnsafeArray<float3, 4>& points, thread const float4& texture_rect, thread const float& max_mipmap, texture2d<float> area_light_atlas, sampler texture_sampler, thread float& integral, thread float3& tex_color)
+{
+    tex_color = float3(1.0);
+    float3 z = -fast::normalize(eye_vec - (normal * dot(eye_vec, normal)));
+    float3 x = cross(normal, z);
+    M_inv = M_inv * transpose(float3x3(float3(x), float3(normal), float3(z)));
+    spvUnsafeArray<float3, 5> L;
+    L[0] = M_inv * points[0];
+    L[1] = M_inv * points[1];
+    L[2] = M_inv * points[2];
+    L[3] = M_inv * points[3];
+    spvUnsafeArray<float3, 4> L_unclipped;
+    L_unclipped[0] = L[0];
+    L_unclipped[1] = L[1];
+    L_unclipped[2] = L[2];
+    L_unclipped[3] = L[3];
+    spvUnsafeArray<float3, 5> param = L;
+    int param_1;
+    clip_quad_to_horizon(param, param_1);
+    L = param;
+    int n = param_1;
+    if (n == 0)
+    {
+        integral = 0.0;
+        return;
+    }
+    spvUnsafeArray<float3, 5> L_proj;
+    L_proj[0] = fast::normalize(L[0]);
+    L_proj[1] = fast::normalize(L[1]);
+    L_proj[2] = fast::normalize(L[2]);
+    L_proj[3] = fast::normalize(L[3]);
+    L_proj[4] = fast::normalize(L[4]);
+    if (any(texture_rect != float4(0.0)))
+    {
+        float4 param_2 = texture_rect;
+        spvUnsafeArray<float3, 4> param_3 = L_unclipped;
+        float param_4 = max_mipmap;
+        tex_color = fetch_ltc_filtered_texture_with_form_factor(param_2, param_3, param_4, area_light_atlas, texture_sampler);
+    }
+    float3 pnorm = fast::normalize(cross(L_proj[0] - L_proj[1], L_proj[2] - L_proj[1]));
+    if (abs(dot(pnorm, L_proj[0])) < 1.0000000133514319600180897396058e-10)
+    {
+        float3 r10 = points[0] - points[1];
+        float3 r12 = points[2] - points[1];
+        float alpha = (-dot(points[1], r10)) / dot(r10, r10);
+        float beta = (-dot(points[1], r12)) / dot(r12, r12);
+        if ((((0.0 < alpha) && (alpha < 1.0)) && (0.0 < beta)) && (beta < 1.0))
+        {
+            integral = 1.0;
+            return;
+        }
+        else
+        {
+            integral = 0.0;
+            return;
+        }
+    }
+    spvUnsafeArray<float3, 5> param_5 = L;
+    spvUnsafeArray<float3, 5> param_6 = L_proj;
+    int param_7 = n;
+    float I = ltc_integrate_clipped_quad(param_5, param_6, param_7);
+    integral = I / 6.283185482025146484375;
+}
+
+static inline __attribute__((always_inline))
+float acos_approx(thread const float& p_x)
+{
+    float x = abs(p_x);
+    float res = ((-0.15658299624919891357421875) * x) + 1.57079637050628662109375;
+    res *= sqrt(1.0 - x);
+    float _6732;
+    if (p_x >= 0.0)
+    {
+        _6732 = res;
+    }
+    else
+    {
+        _6732 = 3.1415927410125732421875 - res;
+    }
+    return _6732;
+}
+
+static inline __attribute__((always_inline))
+void ltc_evaluate_specular(thread const float3& normal, thread const float3& eye_vec, thread const float& roughness, thread const spvUnsafeArray<float3, 4>& points, thread const float4& texture_rect, thread const float& max_mipmap, texture2d<float> area_light_atlas, sampler texture_sampler, texture2d<float> ltc_lut1, sampler ltc_lut1Smplr, texture2d<float> ltc_lut2, sampler ltc_lut2Smplr, thread float& ltc_specular, thread float2& fresnel, thread float3& ltc_specular_tex_color)
+{
+    float param = dot(normal, eye_vec);
+    float theta = acos_approx(param);
+    float2 lut_pos = float2(fast::max(roughness, 0.0199999995529651641845703125), theta / 1.57079637050628662109375);
+    float2 lut_uv = (lut_pos * 0.984375) + float2(0.0078125);
+    float4 M_brdf_abcd = ltc_lut1.sample(ltc_lut1Smplr, lut_uv);
+    float3 M_brdf_e_mag_fres = ltc_lut2.sample(ltc_lut2Smplr, lut_uv).xyz;
+    float scale = 1.0 / ((M_brdf_abcd.x * M_brdf_e_mag_fres.x) - (M_brdf_abcd.y * M_brdf_abcd.w));
+    float3x3 M_inv = float3x3(float3(float3(0.0, 0.0, 1.0 / M_brdf_abcd.z)), float3(float3((-M_brdf_abcd.w) * scale, M_brdf_abcd.x * scale, 0.0)), float3(float3((-M_brdf_e_mag_fres.x) * scale, M_brdf_abcd.y * scale, 0.0)));
+    float3 param_1 = normal;
+    float3 param_2 = eye_vec;
+    float3x3 param_3 = M_inv;
+    spvUnsafeArray<float3, 4> param_4 = points;
+    float4 param_5 = texture_rect;
+    float param_6 = max_mipmap;
+    float param_7;
+    float3 param_8;
+    ltc_evaluate(param_1, param_2, param_3, param_4, param_5, param_6, area_light_atlas, texture_sampler, param_7, param_8);
+    ltc_specular = param_7;
+    ltc_specular_tex_color = param_8;
+    fresnel = M_brdf_e_mag_fres.yz;
+}
+
+static inline __attribute__((always_inline))
+void light_process_area(thread const uint& idx, thread const float3& vertex0, thread const float3& eye_vec, thread const float3& normal, thread const float3& vertex_ddx, thread const float3& vertex_ddy, thread const float3& f0, thread const float& roughness, thread const float& metallic, thread const float& taa_frame_count, thread const float3& albedo, thread const float& alpha, thread const float2& screen_uv, thread const float3& energy_compensation, thread float3& diffuse_light, thread float3& specular_light, constant SceneDataBlock& scene_data_block, sampler SAMPLER_LINEAR_CLAMP, sampler shadow_sampler, thread float4& gl_FragCoord, depth2d<float> shadow_atlas, const device AreaLights& __restrict area_lights, texture2d<float> area_light_atlas, sampler SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, texture2d<float> ltc_lut1, sampler ltc_lut1Smplr, texture2d<float> ltc_lut2, sampler ltc_lut2Smplr)
+{
+    float EPSILON = 1.0000000116860974230803549289703e-07;
+    float3 area_width = float3(area_lights.data[idx].area_width);
+    float3 area_height = float3(area_lights.data[idx].area_height);
+    bool _10010 = dot(area_width, area_width) < EPSILON;
+    bool _10019;
+    if (!_10010)
+    {
+        _10019 = dot(area_height, area_height) < EPSILON;
+    }
+    else
+    {
+        _10019 = _10010;
+    }
+    if (_10019)
+    {
+        return;
+    }
+    if (dot(float3(area_lights.data[idx].direction), vertex0 - float3(area_lights.data[idx].position)) <= 0.0)
+    {
+        return;
+    }
+    float a_len = length(area_width);
+    float b_len = length(area_height);
+    float a_half_len = a_len / 2.0;
+    float b_half_len = b_len / 2.0;
+    float3 light_center = float3(area_lights.data[idx].position);
+    float3 light_to_vert = vertex0 - light_center;
+    float3 area_a_dir = fast::normalize(area_width);
+    float3 area_b_dir = fast::normalize(area_height);
+    float3 area_direction = float3(area_lights.data[idx].direction);
+    float3 pos_local_to_light = float3(dot(light_to_vert, area_a_dir), dot(light_to_vert, area_b_dir), dot(light_to_vert, -area_direction));
+    float3 closest_point_local_to_light = float3(fast::clamp(pos_local_to_light.x, -a_half_len, a_half_len), fast::clamp(pos_local_to_light.y, -b_half_len, b_half_len), 0.0);
+    float dist = length(closest_point_local_to_light - pos_local_to_light);
+    float light_length = fast::max(0.0, dist);
+    float param = light_length;
+    float param_1 = area_lights.data[idx].inv_radius;
+    float param_2 = area_lights.data[idx].attenuation;
+    float light_attenuation_raw = get_omni_attenuation(param, param_1, param_2);
+    float light_attenuation_ltc = light_attenuation_raw * (light_length * light_length);
+    float shadow = 1.0;
+    bool _10120 = light_attenuation_raw > 1.1754943508222875079687365372222e-38;
+    bool _10127;
+    if (_10120)
+    {
+        _10127 = area_lights.data[idx].shadow_opacity > 0.001000000047497451305389404296875;
+    }
+    else
+    {
+        _10127 = _10120;
+    }
+    if (_10127)
+    {
+        float2 texel_size = scene_data_block.data.shadow_atlas_pixel_size;
+        float4 base_uv_rect = area_lights.data[idx].atlas_rect;
+        float4 _10138 = base_uv_rect;
+        float2 _10140 = _10138.xy + texel_size;
+        base_uv_rect.x = _10140.x;
+        base_uv_rect.y = _10140.y;
+        float4 _10147 = base_uv_rect;
+        float2 _10149 = _10147.zw - (texel_size * 2.0);
+        base_uv_rect.z = _10149.x;
+        base_uv_rect.w = _10149.y;
+        float3 local_vert = (area_lights.data[idx].shadow_matrix * float4(vertex0, 1.0)).xyz;
+        float shadow_len = length(local_vert);
+        float3 shadow_dir = fast::normalize(local_vert);
+        float3 local_normal = fast::normalize(float3x3(area_lights.data[idx].shadow_matrix[0].xyz, area_lights.data[idx].shadow_matrix[1].xyz, area_lights.data[idx].shadow_matrix[2].xyz) * normal);
+        float3 normal_bias = (local_normal * area_lights.data[idx].shadow_normal_bias) * (1.0 - abs(dot(local_normal, shadow_dir)));
+        float inv_center_range = area_lights.data[idx].cone_attenuation;
+        bool _10201 = sc_use_light_soft_shadows();
+        bool _10208;
+        if (_10201)
+        {
+            _10208 = area_lights.data[idx].soft_shadow_size > 0.0;
+        }
+        else
+        {
+            _10208 = _10201;
+        }
+        if (_10208)
+        {
+            float blocker_count = 0.0;
+            float blocker_average = 0.0;
+            float2 param_3 = gl_FragCoord.xy + float2(taa_frame_count * 5.588237762451171875);
+            float r = (quick_hash(param_3) * 2.0) * 3.1415927410125732421875;
+            float sr = sin(r);
+            float cr = cos(r);
+            float2x2 disk_rotation = float2x2(float2(float2(cr, -sr)), float2(float2(sr, cr)));
+            float3 basis_normal = shadow_dir;
+            float3 v0 = (abs(basis_normal.z) < 0.999000012874603271484375) ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
+            float3 tangent = fast::normalize(cross(v0, basis_normal));
+            float3 bitangent = fast::normalize(cross(tangent, basis_normal));
+            float z_norm = 1.0 - (shadow_len * inv_center_range);
+            tangent *= (area_lights.data[idx].soft_shadow_size * area_lights.data[idx].soft_shadow_scale);
+            bitangent *= (area_lights.data[idx].soft_shadow_size * area_lights.data[idx].soft_shadow_scale);
+            for (uint i = 0u; i < sc_penumbra_shadow_samples(); i++)
+            {
+                float2 disk = disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i].xy;
+                float3 pos = (local_vert + (tangent * disk.x)) + (bitangent * disk.y);
+                pos = fast::normalize(pos);
+                float4 uv_rect = base_uv_rect;
+                pos.z = 1.0 + abs(pos.z);
+                float _10324 = pos.z;
+                float3 _10325 = pos;
+                float2 _10328 = _10325.xy / float2(_10324);
+                pos.x = _10328.x;
+                pos.y = _10328.y;
+                float3 _10333 = pos;
+                float2 _10337 = (_10333.xy * 0.5) + float2(0.5);
+                pos.x = _10337.x;
+                pos.y = _10337.y;
+                float3 _10344 = pos;
+                float2 _10349 = uv_rect.xy + (_10344.xy * uv_rect.zw);
+                pos.x = _10349.x;
+                pos.y = _10349.y;
+                float d = float4(shadow_atlas.sample(SAMPLER_LINEAR_CLAMP, pos.xy, level(0.0))).x;
+                if (d > z_norm)
+                {
+                    blocker_average += d;
+                    blocker_count += 1.0;
+                }
+            }
+            if (blocker_count > 0.0)
+            {
+                blocker_average /= blocker_count;
+                float penumbra = ((-z_norm) + blocker_average) / (1.0 - blocker_average);
+                tangent *= penumbra;
+                bitangent *= penumbra;
+                z_norm += (inv_center_range * area_lights.data[idx].shadow_bias);
+                shadow = 0.0;
+                for (uint i_1 = 0u; i_1 < sc_penumbra_shadow_samples(); i_1++)
+                {
+                    float2 disk_1 = disk_rotation * scene_data_block.data.penumbra_shadow_kernel[i_1].xy;
+                    float3 pos_1 = (local_vert + (tangent * disk_1.x)) + (bitangent * disk_1.y);
+                    pos_1 = fast::normalize(pos_1);
+                    pos_1 = fast::normalize(pos_1 + normal_bias);
+                    float4 uv_rect_1 = base_uv_rect;
+                    pos_1.z = 1.0 + abs(pos_1.z);
+                    float _10444 = pos_1.z;
+                    float3 _10445 = pos_1;
+                    float2 _10448 = _10445.xy / float2(_10444);
+                    pos_1.x = _10448.x;
+                    pos_1.y = _10448.y;
+                    float3 _10453 = pos_1;
+                    float2 _10457 = (_10453.xy * 0.5) + float2(0.5);
+                    pos_1.x = _10457.x;
+                    pos_1.y = _10457.y;
+                    float3 _10464 = pos_1;
+                    float2 _10469 = uv_rect_1.xy + (_10464.xy * uv_rect_1.zw);
+                    pos_1.x = _10469.x;
+                    pos_1.y = _10469.y;
+                    float4 _10482 = float4(pos_1.xy, z_norm, 1.0);
+                    float4 _10485 = _10482;
+                    _10485.z = _10482.w;
+                    shadow += shadow_atlas.sample_compare(shadow_sampler, _10485.xy / _10485.z, _10482.z / _10485.z);
+                }
+                shadow /= float(sc_penumbra_shadow_samples());
+                shadow = mix(1.0, shadow, area_lights.data[idx].shadow_opacity);
+            }
+            else
+            {
+                shadow = 1.0;
+            }
+        }
+        else
+        {
+            float4 uv_rect_2 = base_uv_rect;
+            float3 shadow_sample = fast::normalize(shadow_dir + normal_bias);
+            shadow_sample.z = 1.0 + abs(shadow_sample.z);
+            float2 pos_2 = shadow_sample.xy / float2(shadow_sample.z);
+            float depth = shadow_len - area_lights.data[idx].shadow_bias;
+            depth *= inv_center_range;
+            depth = 1.0 - depth;
+            float param_4 = area_lights.data[idx].soft_shadow_scale / shadow_sample.z;
+            float2 param_5 = pos_2;
+            float4 param_6 = uv_rect_2;
+            float2 param_7 = float2(0.0);
+            float param_8 = depth;
+            float param_9 = taa_frame_count;
+            shadow = mix(1.0, sample_omni_pcf_shadow(shadow_atlas, param_4, param_5, param_6, param_7, param_8, param_9, scene_data_block, shadow_sampler, gl_FragCoord), area_lights.data[idx].shadow_opacity);
+        }
+    }
+    light_attenuation_ltc *= shadow;
+    float light_attenuation = light_attenuation_raw * shadow;
+    float3 color = float3(area_lights.data[idx].color);
+    float max_mipmap = area_lights.data[idx].cone_angle;
+    float3 h_area_width = area_width / float3(2.0);
+    float3 h_area_height = area_height / float3(2.0);
+    spvUnsafeArray<float3, 4> points;
+    points[0] = ((float3(area_lights.data[idx].position) - h_area_width) - h_area_height) - vertex0;
+    points[1] = ((float3(area_lights.data[idx].position) + h_area_width) - h_area_height) - vertex0;
+    points[2] = ((float3(area_lights.data[idx].position) + h_area_width) + h_area_height) - vertex0;
+    points[3] = ((float3(area_lights.data[idx].position) - h_area_width) + h_area_height) - vertex0;
+    float ltc_diffuse = 0.0;
+    float3 ltc_diffuse_tex_color = float3(1.0);
+    float ltc_specular = 0.0;
+    float3 ltc_specular_tex_color = float3(1.0);
+    float2 ltc_fresnel = float2(0.0);
+    float3 fresnel_color = float3(0.0);
+    float3 param_10 = normal;
+    float3 param_11 = eye_vec;
+    float3x3 param_12 = float3x3(float3(1.0, 0.0, 0.0), float3(0.0, 1.0, 0.0), float3(0.0, 0.0, 1.0));
+    spvUnsafeArray<float3, 4> param_13 = points;
+    float4 param_14 = area_lights.data[idx].projector_rect;
+    float param_15 = max_mipmap;
+    float param_16;
+    float3 param_17;
+    ltc_evaluate(param_10, param_11, param_12, param_13, param_14, param_15, area_light_atlas, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, param_16, param_17);
+    ltc_diffuse = param_16;
+    ltc_diffuse_tex_color = param_17;
+    float3 param_18 = normal;
+    float3 param_19 = eye_vec;
+    float param_20 = roughness;
+    spvUnsafeArray<float3, 4> param_21 = points;
+    float4 param_22 = area_lights.data[idx].projector_rect;
+    float param_23 = max_mipmap;
+    float param_24;
+    float2 param_25;
+    float3 param_26;
+    ltc_evaluate_specular(param_18, param_19, param_20, param_21, param_22, param_23, area_light_atlas, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, ltc_lut1, ltc_lut1Smplr, ltc_lut2, ltc_lut2Smplr, param_24, param_25, param_26);
+    ltc_specular = param_24;
+    ltc_fresnel = param_25;
+    ltc_specular_tex_color = param_26;
+    float f90 = fast::clamp(dot(f0, float3(16.5)), metallic, 1.0);
+    fresnel_color = (f0 * fast::max(ltc_fresnel.x, 0.0)) + ((float3(f90) - f0) * fast::max(ltc_fresnel.y, 0.0));
+    float specular_amount = area_lights.data[idx].specular_amount;
+    float area = a_len * b_len;
+    float cc_attenuation = 1.0;
+    if (metallic < 1.0)
+    {
+        diffuse_light += ((((ltc_diffuse_tex_color * ltc_diffuse) * color) * light_attenuation_ltc) * cc_attenuation);
+    }
+    float3 spec = ((ltc_specular_tex_color * ltc_specular) * color) * fresnel_color;
+    specular_light += (((spec * specular_amount) * light_attenuation_ltc) * cc_attenuation);
+}
+
+static inline __attribute__((always_inline))
+float sc_packed_2()
+{
+    return pso_sc_packed_2;
+}
+
+static inline __attribute__((always_inline))
+float sc_luminance_multiplier()
+{
+    return sc_packed_2();
+}
+
+static inline __attribute__((always_inline))
+bool sc_float_color_dither()
+{
+    return (sc_packed_3() & 8u) != 0u;
+}
+
+static inline __attribute__((always_inline))
+float3 float_color_dither_noise(thread const float2& p_pixel)
+{
+    return fract(float3(dot(float2(171.0, 231.0), p_pixel + float2(0.535000026226043701171875, 8.715000152587890625))) / float3(103.0, 71.0, 97.0));
+}
+
+static inline __attribute__((always_inline))
+float3 float_color_dither(thread const float3& p_color, thread const float3& p_noise)
+{
+    float3 color = fast::min(float3(64000.0), fast::max(float3(0.0), p_color));
+    float3 power = as_type<float3>(as_type<uint3>(fast::max(color, float3(6.103515625e-05))) & uint3(2139095040u));
+    float3 step_size = power * float3(0.015625, 0.015625, 0.03125);
+    return floor((color / step_size) + p_noise) * step_size;
+}
+
+static inline __attribute__((always_inline))
+bool sc_use_material_debanding()
+{
+    return ((sc_packed_0() >> uint(11)) & 1u) != 0u;
+}
+
+fragment main0_out main0(main0_in in [[stage_in]], constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], constant spvDescriptorSetBuffer1& spvDescriptorSet1 [[buffer(1)]], constant spvDescriptorSetBuffer2& spvDescriptorSet2 [[buffer(2)]], constant spvDescriptorSetBuffer3& spvDescriptorSet3 [[buffer(3)]], constant DrawCall& draw_call [[buffer(4)]], float4 gl_FragCoord [[position]])
+{
+    main0_out out = {};
+    uint2 page_feedback = uint2(0u);
+    float positional_shadow_offset = 0.0;
+    uint record_fade = sc_multimesh() ? in.record_fade_interp : 0u;
+    bool needs_full_hit_unused;
+    if (record_fade != 0u)
+    {
+        float share = float(record_fade & 127u) / 127.0;
+        float threshold = fract(52.98291778564453125 * fract(dot(floor(gl_FragCoord.xy), float2(0.067110560834407806396484375, 0.005837149918079376220703125))));
+        bool _12587;
+        if ((record_fade & 128u) != 0u)
+        {
+            _12587 = threshold >= share;
+        }
+        else
+        {
+            _12587 = threshold < share;
+        }
+        if (_12587)
+        {
+            discard_fragment();
+        }
+    }
+    float3 vertex0 = in.vertex_interp;
+    float3 eye_offset = float3(0.0);
+    float3 view_highp = -fast::normalize(in.vertex_interp);
+    float3 albedo_highp = float3(1.0);
+    float3 backlight_highp = float3(0.0);
+    float4 transmittance_color_highp = float4(0.0, 0.0, 0.0, 1.0);
+    float transmittance_depth_highp = 0.0;
+    float transmittance_boost_highp = 0.0;
+    float metallic_highp = 0.0;
+    float specular_highp = 0.5;
+    float3 emission_highp = float3(0.0);
+    float emission_indirect = 1.0;
+    float4 bake_output0 = float4(0.0);
+    float4 bake_output1 = float4(0.0);
+    float4 bake_output2 = float4(0.0);
+    float4 bake_output3 = float4(0.0);
+    float bake_output4 = 0.0;
+    float transmission = 0.0;
+    float ior = 0.0;
+    float3 absorption = float3(0.0);
+    float3 scattering = float3(0.0);
+    float scattering_anisotropy = 0.0;
+    float hair = 0.0;
+    float3 hair_absorption = float3(-1.0);
+    float2 hair_roughness = float2(0.300000011920928955078125);
+    float roughness_highp = 1.0;
+    float rim_highp = 0.0;
+    float rim_tint_highp = 0.0;
+    float clearcoat_highp = 0.0;
+    float clearcoat_roughness_highp = 0.0;
+    float3 specular_normal = float3(0.0);
+    float anisotropy_highp = 0.0;
+    float2 anisotropy_flow_highp = float2(1.0, 0.0);
+    float4 fog_highp = float4(0.0);
+    float ao_highp = 1.0;
+    float ao_light_affect_highp = 0.0;
+    float alpha_highp = 1.0;
+    float3 binormal_highp = float3(0.0);
+    float3 tangent_highp = float3(0.0);
+    float3 normal_highp = in.normal_interp;
+    float2 uv2 = in.uv2_interp;
+    float4 color_highp = in.color_interp;
+    float normal_map_depth_highp = 1.0;
+    float2 screen_uv = gl_FragCoord.xy * (*spvDescriptorSet1.scene_data_block).data.screen_pixel_size;
+    float sss_strength_highp = 0.0;
+    float4x4 inv_view_matrix = transpose(float4x4(float4((*spvDescriptorSet1.scene_data_block).data.inv_view_matrix[0]), float4((*spvDescriptorSet1.scene_data_block).data.inv_view_matrix[1]), float4((*spvDescriptorSet1.scene_data_block).data.inv_view_matrix[2]), float4(0.0, 0.0, 0.0, 1.0)));
+    float4x4 read_model_matrix = transpose(float4x4(float4((*spvDescriptorSet1.instances).data[draw_call.instance_index].transform[0]), float4((*spvDescriptorSet1.instances).data[draw_call.instance_index].transform[1]), float4((*spvDescriptorSet1.instances).data[draw_call.instance_index].transform[2]), float4(0.0, 0.0, 0.0, 1.0)));
+    float directional_shadow_offset = 0.0;
+    float sun_shadow = 1.0;
+    float3x3 model_normal_matrix;
+    if (((*spvDescriptorSet1.instances).data[draw_call.instance_index].flags & 16u) != 0u)
+    {
+        model_normal_matrix = transpose(spvInverse3x3(float3x3(read_model_matrix[0].xyz, read_model_matrix[1].xyz, read_model_matrix[2].xyz)));
+    }
+    else
+    {
+        model_normal_matrix = float3x3(read_model_matrix[0].xyz, read_model_matrix[1].xyz, read_model_matrix[2].xyz);
+    }
+    float4x4 read_view_matrix = transpose(float4x4(float4((*spvDescriptorSet1.scene_data_block).data.view_matrix[0]), float4((*spvDescriptorSet1.scene_data_block).data.view_matrix[1]), float4((*spvDescriptorSet1.scene_data_block).data.view_matrix[2]), float4(0.0, 0.0, 0.0, 1.0)));
+    float2 read_viewport_size = (*spvDescriptorSet1.scene_data_block).data.viewport_size;
+    bool _12807;
+    if (true)
+    {
+        _12807 = ((device float*)&(*spvDescriptorSet0.global_shader_uniforms).data[(*spvDescriptorSet3.material).m_camera_cutout])[3u] > 0.0;
+    }
+    else
+    {
+        _12807 = true;
+    }
+    bool _12829;
+    if (_12807)
+    {
+        float3 param = (inv_view_matrix * float4(vertex0, 1.0)).xyz;
+        float4x4 param_1 = inv_view_matrix;
+        float4x4 param_2 = (*spvDescriptorSet1.scene_data_block).data.projection_matrix;
+        float2 param_3 = gl_FragCoord.xy;
+        _12829 = m_camera_cutout_discard(param, param_1, param_2, param_3, (*spvDescriptorSet0.global_shader_uniforms), (*spvDescriptorSet3.material));
+    }
+    else
+    {
+        _12829 = _12807;
+    }
+    if (_12829)
+    {
+        discard_fragment();
+    }
+    if ((*spvDescriptorSet3.material).m_climate_bare != 0u)
+    {
+        float3 param_4 = in.m_v_wp;
+        float m_cb = m_wc_climate_bare(param_4, (*spvDescriptorSet0.global_shader_uniforms), (*spvDescriptorSet3.material), spvDescriptorSet1.SAMPLER_LINEAR_REPEAT, spvDescriptorSet3.m_terrain_climate_map);
+        float m_fp = (length(in.m_v_wp - inv_view_matrix[3].xyz) * 2.0) / (abs((*spvDescriptorSet1.scene_data_block).data.projection_matrix[1].y) * read_viewport_size.y);
+        bool _12858 = m_cb > 0.0;
+        bool _12869;
+        if (_12858)
+        {
+            float3 param_5 = in.m_v_wp;
+            float param_6 = m_cb;
+            float param_7 = m_fp;
+            _12869 = m_wc_bare_patch(param_5, param_6, param_7) > 0.5;
+        }
+        else
+        {
+            _12869 = _12858;
+        }
+        if (_12869)
+        {
+            discard_fragment();
+        }
+        if (((device float*)&(*spvDescriptorSet0.global_shader_uniforms).data[(*spvDescriptorSet3.material).m_terrain_frost_rect])[2u] > 0.0)
+        {
+            float2 m_fuv = (in.m_v_wp.xz - (*spvDescriptorSet0.global_shader_uniforms).data[(*spvDescriptorSet3.material).m_terrain_frost_rect].xy) / (*spvDescriptorSet0.global_shader_uniforms).data[(*spvDescriptorSet3.material).m_terrain_frost_rect].zw;
+            bool _12896 = all(m_fuv >= float2(0.0));
+            bool _12902;
+            if (_12896)
+            {
+                _12902 = all(m_fuv <= float2(1.0));
+            }
+            else
+            {
+                _12902 = _12896;
+            }
+            if (_12902)
+            {
+                float2 m_fr = spvDescriptorSet3.m_terrain_frost_map.sample(spvDescriptorSet1.SAMPLER_LINEAR_REPEAT, m_fuv, level(0.0)).xy;
+                float param_8 = m_fr.y;
+                if ((m_fr.x * (1.0 - m_wc_sorted_keep(param_8))) > 0.5)
+                {
+                    discard_fragment();
+                }
+            }
+        }
+    }
+    float3 param_9 = in.m_v_wp;
+    float3 param_10 = float3(0.20000000298023223876953125, 0.1599999964237213134765625, 0.100000001490116119384765625);
+    float3 _12928 = m_grass_ground(param_9, param_10, spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, (*spvDescriptorSet0.global_shader_uniforms), (*spvDescriptorSet3.material), spvDescriptorSet3.m_crop_ground_map, spvDescriptorSet1.SAMPLER_LINEAR_REPEAT, spvDescriptorSet3.m_crop_ground_plots, spvDescriptorSet1.SAMPLER_NEAREST_REPEAT, spvDescriptorSet3.m_forest_floor_map, spvDescriptorSet1.SAMPLER_LINEAR_WITH_MIPMAPS_ANISOTROPIC_REPEAT, spvDescriptorSet3.m_forest_scan_leaves, spvDescriptorSet3.m_forest_scan_needles, spvDescriptorSet3.m_forest_scan_moss, spvDescriptorSet3.m_grass_graze_map, spvDescriptorSet3.m_ground_wear_map, spvDescriptorSet3.m_grass_ground_map, spvDescriptorSet3.m_grass_ground_litter, spvDescriptorSet3.m_grass_mow_map, spvDescriptorSet1.SAMPLER_NEAREST_CLAMP, spvDescriptorSet3.m_grass_mow_state, spvDescriptorSet3.m_terrain_climate_map);
+    albedo_highp = _12928 * color_highp.x;
+    roughness_highp = 0.949999988079071044921875;
+    float3 param_11 = in.m_v_wp;
+    float2 param_12 = m_snow_pack_at(param_11, (*spvDescriptorSet0.global_shader_uniforms), (*spvDescriptorSet3.material), spvDescriptorSet1.SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, spvDescriptorSet3.m_snow_world_map, spvDescriptorSet3.m_snow_map);
+    float param_13 = (*spvDescriptorSet3.material).m_sward_height;
+    float m_sw = m_grass_snow_cover(param_12, param_13);
+    if (m_sw > 0.0)
+    {
+        float3 param_14 = in.m_v_wp;
+        albedo_highp = mix(albedo_highp, float3(m_snow_cover_at(param_14, (*spvDescriptorSet0.global_shader_uniforms), (*spvDescriptorSet3.material), spvDescriptorSet1.SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT, spvDescriptorSet3.m_snow_world_map, spvDescriptorSet3.m_snow_map, spvDescriptorSet3.m_snow_catch_map).y), float3(m_sw));
+        roughness_highp = mix(roughness_highp, 0.699999988079071044921875, m_sw);
+    }
+    float3 param_15 = in.m_v_wp;
+    float param_16 = 0.300000011920928955078125;
+    float _12960 = m_grass_ground_specular(param_15, param_16, spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, (*spvDescriptorSet0.global_shader_uniforms), (*spvDescriptorSet3.material), spvDescriptorSet3.m_crop_ground_map, spvDescriptorSet1.SAMPLER_LINEAR_REPEAT, spvDescriptorSet3.m_crop_ground_plots, spvDescriptorSet1.SAMPLER_NEAREST_REPEAT, spvDescriptorSet3.m_ground_wear_map, spvDescriptorSet3.m_grass_ground_map);
+    specular_highp = _12960;
+    float3 view = view_highp;
+    float3 albedo = albedo_highp;
+    float3 backlight = backlight_highp;
+    float4 transmittance_color = transmittance_color_highp;
+    float transmittance_depth = transmittance_depth_highp;
+    float transmittance_boost = transmittance_boost_highp;
+    float metallic = metallic_highp;
+    float specular = specular_highp;
+    float3 emission = emission_highp;
+    float roughness = roughness_highp;
+    float rim = rim_highp;
+    float rim_tint = rim_tint_highp;
+    float clearcoat = clearcoat_highp;
+    float clearcoat_roughness = clearcoat_roughness_highp;
+    float anisotropy = anisotropy_highp;
+    float2 anisotropy_flow = anisotropy_flow_highp;
+    float ao = ao_highp;
+    float ao_light_affect = ao_light_affect_highp;
+    float alpha = alpha_highp;
+    float normal_map_depth = normal_map_depth_highp;
+    float sss_strength = sss_strength_highp;
+    float4 fog = fog_highp;
+    float3 binormal = binormal_highp;
+    float3 tangent = tangent_highp;
+    float3 normal = normal_highp;
+    float4 color = color_highp;
+    float3 geo_normal = fast::normalize(normal);
+    normal = geo_normal;
+    bool _13018 = !sc_disable_fog();
+    bool _13025;
+    if (_13018)
+    {
+        _13025 = ((*spvDescriptorSet1.scene_data_block).data.flags & 16u) != 0u;
+    }
+    else
+    {
+        _13025 = _13018;
+    }
+    if (_13025)
+    {
+        float3 param_17 = vertex0;
+        fog = fog_process(param_17, (*spvDescriptorSet1.scene_data_block), (*spvDescriptorSet0.directional_lights), spvDescriptorSet0.DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, spvDescriptorSet1.radiance_octmap);
+    }
+    if (sc_use_volumetric_fog())
+    {
+        float2 fog_uv = screen_uv;
+        float2 param_18 = fog_uv;
+        float param_19 = -vertex0.z;
+        float4 volumetric_fog = volumetric_fog_process(param_18, param_19, (*spvDescriptorSet1.scene_data_block), spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, gl_FragCoord, spvDescriptorSet1.volumetric_fog_texture, spvDescriptorSet1.volumetric_fog_noise);
+        float4 fixed_fog = float4(fog.xyz * fog.w, 1.0 - fog.w);
+        float4 res;
+        if (((*spvDescriptorSet1.scene_data_block).data.volumetric_fog_sampling & 256u) != 0u)
+        {
+            res.w = fixed_fog.w * volumetric_fog.w;
+            float3 _13078 = mix(volumetric_fog.xyz, fixed_fog.xyz, float3(volumetric_fog.w));
+            res.x = _13078.x;
+            res.y = _13078.y;
+            res.z = _13078.z;
+        }
+        else
+        {
+            res.w = fixed_fog.w * volumetric_fog.w;
+            float3 _13099 = (fixed_fog.xyz * volumetric_fog.w) + volumetric_fog.xyz;
+            res.x = _13099.x;
+            res.y = _13099.y;
+            res.z = _13099.z;
+        }
+        float opacity = 1.0 - res.w;
+        float3 _13112;
+        if (opacity > 9.9999997473787516355514526367188e-05)
+        {
+            _13112 = res.xyz / float3(opacity);
+        }
+        else
+        {
+            _13112 = float3(0.0);
+        }
+        fog = float4(_13112, opacity);
+    }
+    float3 vertex_ddx = dfdx(vertex0);
+    float3 vertex_ddy = dfdy(vertex0);
+    uint param_20 = 8u;
+    uint decal_count = sc_decals(param_20);
+    uint2 decal_indices = (*spvDescriptorSet1.instances).data[draw_call.instance_index].decals;
+    uint _13154;
+    float _13211;
+    float _13225;
+    float4 decal_albedo;
+    float3 decal_normal;
+    float3 decal_orm;
+    for (uint i = 0u; i < decal_count; i++)
+    {
+        if (i > 3u)
+        {
+            _13154 = (decal_indices.y >> ((i - 4u) * 8u)) & 255u;
+        }
+        else
+        {
+            _13154 = (decal_indices.x >> (i * 8u)) & 255u;
+        }
+        uint decal_index = _13154;
+        if (decal_index == 255u)
+        {
+            break;
+        }
+        float3 uv_local = ((*spvDescriptorSet0.decals).data[decal_index].xform * float4(vertex0, 1.0)).xyz;
+        bool _13196 = any(uv_local < float3(0.0, -1.0, 0.0));
+        bool _13203;
+        if (!_13196)
+        {
+            _13203 = any(uv_local > float3(1.0));
+        }
+        else
+        {
+            _13203 = _13196;
+        }
+        if (_13203)
+        {
+            continue;
+        }
+        if (uv_local.y > 0.0)
+        {
+            _13211 = uv_local.y;
+        }
+        else
+        {
+            _13211 = -uv_local.y;
+        }
+        if (uv_local.y > 0.0)
+        {
+            _13225 = (*spvDescriptorSet0.decals).data[decal_index].upper_fade;
+        }
+        else
+        {
+            _13225 = (*spvDescriptorSet0.decals).data[decal_index].lower_fade;
+        }
+        float fade = powr(1.0 - _13211, _13225);
+        if ((*spvDescriptorSet0.decals).data[decal_index].normal_fade > 0.0)
+        {
+            fade *= smoothstep((*spvDescriptorSet0.decals).data[decal_index].normal_fade, 1.0, (dot(geo_normal, float3((*spvDescriptorSet0.decals).data[decal_index].normal)) * 0.5) + 0.5);
+        }
+        float2 ddx = ((*spvDescriptorSet0.decals).data[decal_index].xform * float4(vertex_ddx, 0.0)).xz;
+        float2 ddy = ((*spvDescriptorSet0.decals).data[decal_index].xform * float4(vertex_ddy, 0.0)).xz;
+        if (any((*spvDescriptorSet0.decals).data[decal_index].albedo_rect != float4(0.0)))
+        {
+            if (sc_decal_use_mipmaps())
+            {
+                decal_albedo = spvDescriptorSet0.decal_atlas_srgb.sample(spvDescriptorSet1.decal_sampler, ((uv_local.xz * (*spvDescriptorSet0.decals).data[decal_index].albedo_rect.zw) + (*spvDescriptorSet0.decals).data[decal_index].albedo_rect.xy), gradient2d(ddx * (*spvDescriptorSet0.decals).data[decal_index].albedo_rect.zw, ddy * (*spvDescriptorSet0.decals).data[decal_index].albedo_rect.zw));
+            }
+            else
+            {
+                decal_albedo = spvDescriptorSet0.decal_atlas_srgb.sample(spvDescriptorSet1.decal_sampler, ((uv_local.xz * (*spvDescriptorSet0.decals).data[decal_index].albedo_rect.zw) + (*spvDescriptorSet0.decals).data[decal_index].albedo_rect.xy), level(0.0));
+            }
+            decal_albedo *= (*spvDescriptorSet0.decals).data[decal_index].modulate;
+            decal_albedo.w *= fade;
+            albedo = mix(albedo, decal_albedo.xyz, float3(decal_albedo.w * (*spvDescriptorSet0.decals).data[decal_index].albedo_mix));
+            if (any((*spvDescriptorSet0.decals).data[decal_index].normal_rect != float4(0.0)))
+            {
+                if (sc_decal_use_mipmaps())
+                {
+                    decal_normal = spvDescriptorSet0.decal_atlas.sample(spvDescriptorSet1.decal_sampler, ((uv_local.xz * (*spvDescriptorSet0.decals).data[decal_index].normal_rect.zw) + (*spvDescriptorSet0.decals).data[decal_index].normal_rect.xy), gradient2d(ddx * (*spvDescriptorSet0.decals).data[decal_index].normal_rect.zw, ddy * (*spvDescriptorSet0.decals).data[decal_index].normal_rect.zw)).xyz;
+                }
+                else
+                {
+                    decal_normal = spvDescriptorSet0.decal_atlas.sample(spvDescriptorSet1.decal_sampler, ((uv_local.xz * (*spvDescriptorSet0.decals).data[decal_index].normal_rect.zw) + (*spvDescriptorSet0.decals).data[decal_index].normal_rect.xy), level(0.0)).xyz;
+                }
+                float3 _13415 = decal_normal;
+                float2 _13421 = (_13415.xy * float2(2.0, -2.0)) - float2(1.0, -1.0);
+                decal_normal.x = _13421.x;
+                decal_normal.y = _13421.y;
+                decal_normal.z = sqrt(fast::max(0.0, 1.0 - dot(decal_normal.xy, decal_normal.xy)));
+                decal_normal = ((*spvDescriptorSet0.decals).data[decal_index].normal_xform * decal_normal.xzy).xyz;
+                normal = fast::normalize(mix(normal, decal_normal, float3(decal_albedo.w)));
+            }
+            if (any((*spvDescriptorSet0.decals).data[decal_index].orm_rect != float4(0.0)))
+            {
+                if (sc_decal_use_mipmaps())
+                {
+                    decal_orm = spvDescriptorSet0.decal_atlas.sample(spvDescriptorSet1.decal_sampler, ((uv_local.xz * (*spvDescriptorSet0.decals).data[decal_index].orm_rect.zw) + (*spvDescriptorSet0.decals).data[decal_index].orm_rect.xy), gradient2d(ddx * (*spvDescriptorSet0.decals).data[decal_index].orm_rect.zw, ddy * (*spvDescriptorSet0.decals).data[decal_index].orm_rect.zw)).xyz;
+                }
+                else
+                {
+                    decal_orm = spvDescriptorSet0.decal_atlas.sample(spvDescriptorSet1.decal_sampler, ((uv_local.xz * (*spvDescriptorSet0.decals).data[decal_index].orm_rect.zw) + (*spvDescriptorSet0.decals).data[decal_index].orm_rect.xy), level(0.0)).xyz;
+                }
+                ao = mix(ao, decal_orm.x, decal_albedo.w);
+                roughness = mix(roughness, decal_orm.y, decal_albedo.w);
+                metallic = mix(metallic, decal_orm.z, decal_albedo.w);
+            }
+        }
+        if (any((*spvDescriptorSet0.decals).data[decal_index].emission_rect != float4(0.0)))
+        {
+            if (sc_decal_use_mipmaps())
+            {
+                emission += ((spvDescriptorSet0.decal_atlas_srgb.sample(spvDescriptorSet1.decal_sampler, ((uv_local.xz * (*spvDescriptorSet0.decals).data[decal_index].emission_rect.zw) + (*spvDescriptorSet0.decals).data[decal_index].emission_rect.xy), gradient2d(ddx * (*spvDescriptorSet0.decals).data[decal_index].emission_rect.zw, ddy * (*spvDescriptorSet0.decals).data[decal_index].emission_rect.zw)).xyz * (*spvDescriptorSet0.decals).data[decal_index].emission_energy) * fade);
+            }
+            else
+            {
+                emission += ((spvDescriptorSet0.decal_atlas_srgb.sample(spvDescriptorSet1.decal_sampler, ((uv_local.xz * (*spvDescriptorSet0.decals).data[decal_index].emission_rect.zw) + (*spvDescriptorSet0.decals).data[decal_index].emission_rect.xy), level(0.0)).xyz * (*spvDescriptorSet0.decals).data[decal_index].emission_energy) * fade);
+            }
+        }
+    }
+    if (sc_scene_roughness_limiter_enabled())
+    {
+        float3 dn = normal;
+        float3 dndu = dfdx(dn);
+        float3 dndv = dfdy(dn);
+        float roughness2 = roughness * roughness;
+        float variance = (*spvDescriptorSet1.scene_data_block).data.roughness_limiter_amount * (dot(dndu, dndu) + dot(dndv, dndv));
+        float kernelRoughness2 = fast::min(2.0 * variance, (*spvDescriptorSet1.scene_data_block).data.roughness_limiter_limit);
+        float filteredRoughness2 = fast::min(1.0, roughness2 + kernelRoughness2);
+        roughness = sqrt(filteredRoughness2);
+    }
+    float3 indirect_specular_light = float3(0.0);
+    float3 energy_compensation = float3(1.0);
+    float3 direct_specular_light = float3(0.0);
+    float3 diffuse_light = float3(0.0);
+    float3 ambient_light = float3(0.0);
+    emission *= (*spvDescriptorSet1.scene_data_block).data.emissive_exposure_normalization;
+    float3 indirect_normal = normal;
+    float3 param_21 = float3(dot((*spvDescriptorSet1.scene_data_block).data.inv_view_matrix[0], float4(vertex0, 1.0)), dot((*spvDescriptorSet1.scene_data_block).data.inv_view_matrix[1], float4(vertex0, 1.0)), dot((*spvDescriptorSet1.scene_data_block).data.inv_view_matrix[2], float4(vertex0, 1.0)));
+    float3 param_22 = float3((*spvDescriptorSet1.scene_data_block).data.inv_view_matrix[0].w, (*spvDescriptorSet1.scene_data_block).data.inv_view_matrix[1].w, (*spvDescriptorSet1.scene_data_block).data.inv_view_matrix[2].w);
+    float sky_light_clouds = cloud_sky_light(param_21, param_22, (*spvDescriptorSet0.cloud_sky_data), spvDescriptorSet0.cloud_sky_texture, spvDescriptorSet1.SAMPLER_LINEAR_CLAMP);
+    if (sc_scene_use_reflection_cubemap())
+    {
+        float3 ref_vec = reflect(-view, indirect_normal);
+        ref_vec = mix(ref_vec, indirect_normal, float3(roughness * roughness));
+        float horizon = fast::min(1.0 + dot(ref_vec, indirect_normal), 1.0);
+        ref_vec = (*spvDescriptorSet1.scene_data_block).data.radiance_inverse_xform * ref_vec;
+        float lod = sqrt(roughness) * 7.0;
+        float3 param_23 = ref_vec;
+        float2 param_24 = float2((*spvDescriptorSet1.scene_data_block).data.radiance_border_size, 1.0 - ((*spvDescriptorSet1.scene_data_block).data.radiance_border_size * 2.0));
+        float2 ref_uv = vec3_to_oct_with_border(param_23, param_24);
+        float3 sky_light = spvDescriptorSet1.radiance_octmap.sample(spvDescriptorSet0.DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, ref_uv, level(lod)).xyz;
+        indirect_specular_light = fast::min(sky_light * (((1.0 * (*spvDescriptorSet1.scene_data_block).data.IBL_exposure_normalization) * sky_light_clouds) * (*spvDescriptorSet1.scene_data_block).data.ambient_light_color_energy.w), float3(4.2535293329816107476463022935565e+37));
+        indirect_specular_light *= (horizon * horizon);
+    }
+    if (((*spvDescriptorSet1.scene_data_block).data.flags & 1u) != 0u)
+    {
+        ambient_light = (*spvDescriptorSet1.scene_data_block).data.ambient_light_color_energy.xyz;
+        if (sc_scene_use_ambient_cubemap())
+        {
+            float3 ambient_dir = (*spvDescriptorSet1.scene_data_block).data.radiance_inverse_xform * indirect_normal;
+            float roughness_lod = 7.0;
+            float3 param_25 = ambient_dir;
+            float2 param_26 = float2((*spvDescriptorSet1.scene_data_block).data.radiance_border_size, 1.0 - ((*spvDescriptorSet1.scene_data_block).data.radiance_border_size * 2.0));
+            float2 ambient_uv = vec3_to_oct_with_border(param_25, param_26);
+            float3 octmap_ambient = spvDescriptorSet1.radiance_octmap.sample(spvDescriptorSet0.DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, ambient_uv, level(roughness_lod)).xyz;
+            float3 sky_ambient = fast::min(octmap_ambient * (((1.0 * (*spvDescriptorSet1.scene_data_block).data.IBL_exposure_normalization) * sky_light_clouds) * (*spvDescriptorSet1.scene_data_block).data.ambient_light_color_energy.w), float3(4.2535293329816107476463022935565e+37));
+            ambient_light = mix(ambient_light, sky_ambient, float3((*spvDescriptorSet1.scene_data_block).data.ambient_color_sky_mix));
+        }
+    }
+    if (sc_use_sdfgi())
+    {
+        float3 cam_pos = float3x3(inv_view_matrix[0].xyz, inv_view_matrix[1].xyz, inv_view_matrix[2].xyz) * vertex0;
+        float3 cam_normal = float3x3(inv_view_matrix[0].xyz, inv_view_matrix[1].xyz, inv_view_matrix[2].xyz) * indirect_normal;
+        float3 cam_reflection = float3x3(inv_view_matrix[0].xyz, inv_view_matrix[1].xyz, inv_view_matrix[2].xyz) * reflect(-view, indirect_normal);
+        cam_pos.y *= (*spvDescriptorSet0.sdfgi).y_mult;
+        cam_normal.y *= (*spvDescriptorSet0.sdfgi).y_mult;
+        cam_normal = fast::normalize(cam_normal);
+        cam_reflection.y *= (*spvDescriptorSet0.sdfgi).y_mult;
+        cam_reflection = fast::normalize(cam_reflection);
+        uint cascade = 4294967295u;
+        float3 cascade_pos;
+        for (uint i_1 = 0u; i_1 < (*spvDescriptorSet0.sdfgi).max_cascades; i_1++)
+        {
+            cascade_pos = (cam_pos - float3((*spvDescriptorSet0.sdfgi).cascades[i_1].position)) * (*spvDescriptorSet0.sdfgi).cascades[i_1].to_probe;
+            bool _13894 = any(cascade_pos < float3(0.0));
+            bool _13903;
+            if (!_13894)
+            {
+                _13903 = any(cascade_pos >= float3((*spvDescriptorSet0.sdfgi).cascade_probe_size));
+            }
+            else
+            {
+                _13903 = _13894;
+            }
+            if (_13903)
+            {
+                continue;
+            }
+            cascade = i_1;
+            break;
+        }
+        if (cascade < 8u)
+        {
+            bool use_specular = true;
+            uint param_27 = cascade;
+            float3 param_28 = cascade_pos;
+            float3 param_29 = cam_pos;
+            float3 param_30 = cam_normal;
+            float3 param_31 = cam_reflection;
+            bool param_32 = use_specular;
+            float param_33 = roughness;
+            float3 param_34;
+            float3 param_35;
+            float param_36;
+            sdfgi_process(param_27, param_28, param_29, param_30, param_31, param_32, param_33, param_34, param_35, param_36, spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, (*spvDescriptorSet0.sdfgi), spvDescriptorSet1.sdfgi_occlusion_cascades, spvDescriptorSet1.sdfgi_lightprobe_texture);
+            float3 diffuse = param_34;
+            float3 specular_1 = param_35;
+            float blend = param_36;
+            diffuse *= (*spvDescriptorSet0.sdfgi).energy;
+            specular_1 *= (*spvDescriptorSet0.sdfgi).energy;
+            if (blend > 0.0)
+            {
+                if (cascade == ((*spvDescriptorSet0.sdfgi).max_cascades - 1u))
+                {
+                    diffuse = mix(diffuse, ambient_light, float3(blend));
+                    specular_1 = mix(specular_1, indirect_specular_light, float3(blend));
+                }
+                else
+                {
+                    cascade_pos = (cam_pos - float3((*spvDescriptorSet0.sdfgi).cascades[cascade + 1u].position)) * (*spvDescriptorSet0.sdfgi).cascades[cascade + 1u].to_probe;
+                    uint param_37 = cascade + 1u;
+                    float3 param_38 = cascade_pos;
+                    float3 param_39 = cam_pos;
+                    float3 param_40 = cam_normal;
+                    float3 param_41 = cam_reflection;
+                    bool param_42 = use_specular;
+                    float param_43 = roughness;
+                    float3 param_44;
+                    float3 param_45;
+                    float param_46;
+                    sdfgi_process(param_37, param_38, param_39, param_40, param_41, param_42, param_43, param_44, param_45, param_46, spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, (*spvDescriptorSet0.sdfgi), spvDescriptorSet1.sdfgi_occlusion_cascades, spvDescriptorSet1.sdfgi_lightprobe_texture);
+                    float3 diffuse2 = param_44;
+                    float3 specular2 = param_45;
+                    float blend2 = param_46;
+                    diffuse = mix(diffuse, diffuse2 * (*spvDescriptorSet0.sdfgi).energy, float3(blend));
+                    specular_1 = mix(specular_1, specular2 * (*spvDescriptorSet0.sdfgi).energy, float3(blend));
+                }
+            }
+            ambient_light = diffuse;
+            indirect_specular_light = specular_1;
+        }
+    }
+    if (sc_use_ssao())
+    {
+        float2 param_47 = screen_uv;
+        float ssao = spvDescriptorSet1.ao_buffer.sample(spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, multiview_uv(param_47, (*spvDescriptorSet1.scene_data_block))).x;
+        ao = fast::min(ao, ssao);
+        ao_light_affect = mix(ao_light_affect, fast::max(ao_light_affect, (*spvDescriptorSet1.scene_data_block).data.ssao_light_affect), (*spvDescriptorSet1.scene_data_block).data.ssao_ao_affect);
+    }
+    uint param_48 = 8u;
+    uint reflection_probe_count = sc_reflection_probes(param_48);
+    if (reflection_probe_count > 0u)
+    {
+        float4 reflection_accum = float4(0.0);
+        float4 ambient_accum = float4(0.0);
+        float3 bent_normal = normal;
+        float3 ref_vec_1 = fast::normalize(reflect(-view, bent_normal));
+        ref_vec_1 = mix(ref_vec_1, bent_normal, float3(((roughness * roughness) * roughness) * roughness));
+        uint2 reflection_indices = (*spvDescriptorSet1.instances).data[draw_call.instance_index].reflection_probes;
+        uint _14095;
+        for (uint i_2 = 0u; i_2 < reflection_probe_count; i_2++)
+        {
+            if (i_2 > 3u)
+            {
+                _14095 = (reflection_indices.y >> ((i_2 - 4u) * 8u)) & 255u;
+            }
+            else
+            {
+                _14095 = (reflection_indices.x >> (i_2 * 8u)) & 255u;
+            }
+            uint reflection_index = _14095;
+            if (reflection_index == 255u)
+            {
+                break;
+            }
+            bool _14120 = reflection_accum.w >= 1.0;
+            bool _14126;
+            if (_14120)
+            {
+                _14126 = ambient_accum.w >= 1.0;
+            }
+            else
+            {
+                _14126 = _14120;
+            }
+            if (_14126)
+            {
+                break;
+            }
+            uint param_49 = reflection_index;
+            float3 param_50 = vertex0;
+            float3 param_51 = ref_vec_1;
+            float3 param_52 = normal;
+            float param_53 = roughness;
+            float3 param_54 = ambient_light;
+            float4 param_55 = ambient_accum;
+            float4 param_56 = reflection_accum;
+            reflection_process(param_49, param_50, param_51, param_52, param_53, param_54, param_55, param_56, (*spvDescriptorSet1.scene_data_block), (*spvDescriptorSet0.reflections), spvDescriptorSet1.reflection_atlas, spvDescriptorSet0.DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP);
+            ambient_accum = param_55;
+            reflection_accum = param_56;
+        }
+        if (ambient_accum.w < 1.0)
+        {
+            float _14158 = ambient_accum.w;
+            float4 _14161 = ambient_accum;
+            float3 _14163 = (ambient_light * (1.0 - _14158)) + _14161.xyz;
+            ambient_accum.x = _14163.x;
+            ambient_accum.y = _14163.y;
+            ambient_accum.z = _14163.z;
+        }
+        if (reflection_accum.w < 1.0)
+        {
+            float _14177 = reflection_accum.w;
+            float4 _14180 = reflection_accum;
+            float3 _14182 = (indirect_specular_light * (1.0 - _14177)) + _14180.xyz;
+            reflection_accum.x = _14182.x;
+            reflection_accum.y = _14182.y;
+            reflection_accum.z = _14182.z;
+        }
+        if (reflection_accum.w > 0.0)
+        {
+            indirect_specular_light = reflection_accum.xyz;
+        }
+        if (ambient_accum.w > 0.0)
+        {
+            ambient_light = ambient_accum.xyz;
+        }
+    }
+    ambient_light *= ao;
+    float specular_occlusion = (((ambient_light.x * 0.300000011920928955078125) + (ambient_light.y * 0.589999973773956298828125)) + (ambient_light.z * 0.10999999940395355224609375)) * 2.0;
+    specular_occlusion = fast::min(specular_occlusion * 4.0, 1.0);
+    float reflective_f = (1.0 - roughness) * metallic;
+    specular_occlusion = fast::max(fast::min((reflective_f * specular_occlusion) * 10.0, 1.0), specular_occlusion);
+    indirect_specular_light *= specular_occlusion;
+    ambient_light *= albedo;
+    ao = mix(1.0, ao, ao_light_affect);
+    float param_57 = metallic;
+    float param_58 = specular;
+    float3 param_59 = albedo;
+    float3 f0 = F0(param_57, param_58, param_59);
+    float4 r = (float4(-1.0, -0.0274999998509883880615234375, -0.572000026702880859375, 0.02199999988079071044921875) * roughness) + float4(1.0, 0.0425000004470348358154296875, 1.03999996185302734375, -0.039999999105930328369140625);
+    float ndotv = fast::clamp(dot(normal, view), 0.0, 1.0);
+    float a004 = (fast::min(r.x * r.x, exp2((-9.27999973297119140625) * ndotv)) * r.x) + r.y;
+    float2 env = (float2(-1.03999996185302734375, 1.03999996185302734375) * a004) + r.zw;
+    energy_compensation = float3(1.0) + (f0 * ((1.0 / (env.x + env.y)) - 1.0));
+    indirect_specular_light *= (energy_compensation * ((f0 * env.x) + float3(env.y * fast::clamp(50.0 * f0.y, metallic, 1.0))));
+    uint param_60 = (*spvDescriptorSet1.scene_data_block).data.directional_light_count;
+    uint directional_lights_count = sc_directional_lights(param_60);
+    if (directional_lights_count > 0u)
+    {
+        float shadowmask = 1.0;
+        float4 pssm_coord;
+        float blur_factor;
+        float pssm_blend;
+        float blur_factor2;
+        spvUnsafeArray<float, 8> shadows;
+        for (uint i_3 = 0u; i_3 < directional_lights_count; i_3++)
+        {
+            if (!(((*spvDescriptorSet0.directional_lights).data[i_3].mask & (*spvDescriptorSet1.instances).data[draw_call.instance_index].layer_mask) != 0u))
+            {
+                continue;
+            }
+            bool _14356 = (*spvDescriptorSet0.directional_lights).data[i_3].bake_mode == 1u;
+            bool _14365;
+            if (_14356)
+            {
+                _14365 = ((*spvDescriptorSet1.instances).data[draw_call.instance_index].flags & 256u) != 0u;
+            }
+            else
+            {
+                _14365 = _14356;
+            }
+            if (_14365)
+            {
+                continue;
+            }
+            float shadow = 1.0;
+            if ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_opacity > 0.001000000047497451305389404296875)
+            {
+                float depth_z = -vertex0.z;
+                float3 light_dir = float3((*spvDescriptorSet0.directional_lights).data[i_3].direction);
+                float3 base_normal_bias = geo_normal * (1.0 - fast::max(0.0, dot(light_dir, -geo_normal)));
+                if (depth_z < (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x)
+                {
+                    float4 v = float4(vertex0, 1.0);
+                    float3 normal_bias = base_normal_bias * (*spvDescriptorSet0.directional_lights).data[i_3].shadow_normal_bias.x;
+                    normal_bias -= (light_dir * dot(light_dir, normal_bias));
+                    normal_bias += (light_dir * ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_bias.x + directional_shadow_offset));
+                    float4 _14429 = v;
+                    float3 _14431 = _14429.xyz + normal_bias;
+                    v.x = _14431.x;
+                    v.y = _14431.y;
+                    v.z = _14431.z;
+                    pssm_coord = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_matrix1 * v;
+                    blur_factor = 1.0;
+                }
+                else
+                {
+                    if (depth_z < (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.y)
+                    {
+                        float4 v_1 = float4(vertex0, 1.0);
+                        float3 normal_bias_1 = base_normal_bias * (*spvDescriptorSet0.directional_lights).data[i_3].shadow_normal_bias.y;
+                        normal_bias_1 -= (light_dir * dot(light_dir, normal_bias_1));
+                        normal_bias_1 += (light_dir * ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_bias.y + directional_shadow_offset));
+                        float4 _14482 = v_1;
+                        float3 _14484 = _14482.xyz + normal_bias_1;
+                        v_1.x = _14484.x;
+                        v_1.y = _14484.y;
+                        v_1.z = _14484.z;
+                        pssm_coord = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_matrix2 * v_1;
+                        blur_factor = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x / (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.y;
+                    }
+                    else
+                    {
+                        if (depth_z < (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.z)
+                        {
+                            float4 v_2 = float4(vertex0, 1.0);
+                            float3 normal_bias_2 = base_normal_bias * (*spvDescriptorSet0.directional_lights).data[i_3].shadow_normal_bias.z;
+                            normal_bias_2 -= (light_dir * dot(light_dir, normal_bias_2));
+                            normal_bias_2 += (light_dir * ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_bias.z + directional_shadow_offset));
+                            float4 _14540 = v_2;
+                            float3 _14542 = _14540.xyz + normal_bias_2;
+                            v_2.x = _14542.x;
+                            v_2.y = _14542.y;
+                            v_2.z = _14542.z;
+                            pssm_coord = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_matrix3 * v_2;
+                            blur_factor = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x / (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.z;
+                        }
+                        else
+                        {
+                            float4 v_3 = float4(vertex0, 1.0);
+                            float3 normal_bias_3 = base_normal_bias * (*spvDescriptorSet0.directional_lights).data[i_3].shadow_normal_bias.w;
+                            normal_bias_3 -= (light_dir * dot(light_dir, normal_bias_3));
+                            normal_bias_3 += (light_dir * ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_bias.w + directional_shadow_offset));
+                            float4 _14591 = v_3;
+                            float3 _14593 = _14591.xyz + normal_bias_3;
+                            v_3.x = _14593.x;
+                            v_3.y = _14593.y;
+                            v_3.z = _14593.z;
+                            pssm_coord = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_matrix4 * v_3;
+                            blur_factor = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x / (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.w;
+                        }
+                    }
+                }
+                pssm_coord /= float4(pssm_coord.w);
+                uint param_61 = i_3;
+                bool blend_split = sc_directional_light_blend_split(param_61);
+                float blend_split_weight = float(blend_split);
+                float2 param_62 = ((*spvDescriptorSet1.scene_data_block).data.directional_shadow_pixel_size * (*spvDescriptorSet0.directional_lights).data[i_3].soft_shadow_scale) * (blur_factor + ((1.0 - blur_factor) * blend_split_weight));
+                float4 param_63 = pssm_coord;
+                float param_64 = (*spvDescriptorSet1.scene_data_block).data.taa_frame_count;
+                shadow = sample_directional_pcf_shadow(spvDescriptorSet1.directional_shadow_atlas, param_62, param_63, param_64, (*spvDescriptorSet1.scene_data_block), spvDescriptorSet0.shadow_sampler, gl_FragCoord);
+                if (blend_split)
+                {
+                    if (depth_z < (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x)
+                    {
+                        float4 v_4 = float4(vertex0, 1.0);
+                        float3 normal_bias_4 = base_normal_bias * (*spvDescriptorSet0.directional_lights).data[i_3].shadow_normal_bias.y;
+                        normal_bias_4 -= (light_dir * dot(light_dir, normal_bias_4));
+                        normal_bias_4 += (light_dir * ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_bias.y + directional_shadow_offset));
+                        float4 _14684 = v_4;
+                        float3 _14686 = _14684.xyz + normal_bias_4;
+                        v_4.x = _14686.x;
+                        v_4.y = _14686.y;
+                        v_4.z = _14686.z;
+                        pssm_coord = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_matrix2 * v_4;
+                        pssm_blend = smoothstep((*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x - ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x * 0.100000001490116119384765625), (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x, depth_z);
+                        blur_factor2 = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x / (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.y;
+                    }
+                    else
+                    {
+                        if (depth_z < (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.y)
+                        {
+                            float4 v_5 = float4(vertex0, 1.0);
+                            float3 normal_bias_5 = base_normal_bias * (*spvDescriptorSet0.directional_lights).data[i_3].shadow_normal_bias.z;
+                            normal_bias_5 -= (light_dir * dot(light_dir, normal_bias_5));
+                            normal_bias_5 += (light_dir * ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_bias.z + directional_shadow_offset));
+                            float4 _14757 = v_5;
+                            float3 _14759 = _14757.xyz + normal_bias_5;
+                            v_5.x = _14759.x;
+                            v_5.y = _14759.y;
+                            v_5.z = _14759.z;
+                            pssm_coord = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_matrix3 * v_5;
+                            pssm_blend = smoothstep((*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.y - ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.y * 0.100000001490116119384765625), (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.y, depth_z);
+                            blur_factor2 = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x / (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.z;
+                        }
+                        else
+                        {
+                            if (depth_z < (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.z)
+                            {
+                                float4 v_6 = float4(vertex0, 1.0);
+                                float3 normal_bias_6 = base_normal_bias * (*spvDescriptorSet0.directional_lights).data[i_3].shadow_normal_bias.w;
+                                normal_bias_6 -= (light_dir * dot(light_dir, normal_bias_6));
+                                normal_bias_6 += (light_dir * ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_bias.w + directional_shadow_offset));
+                                float4 _14828 = v_6;
+                                float3 _14830 = _14828.xyz + normal_bias_6;
+                                v_6.x = _14830.x;
+                                v_6.y = _14830.y;
+                                v_6.z = _14830.z;
+                                pssm_coord = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_matrix4 * v_6;
+                                pssm_blend = smoothstep((*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.z - ((*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.z * 0.100000001490116119384765625), (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.z, depth_z);
+                                blur_factor2 = (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.x / (*spvDescriptorSet0.directional_lights).data[i_3].shadow_split_offsets.w;
+                            }
+                            else
+                            {
+                                pssm_blend = 0.0;
+                                blur_factor2 = 1.0;
+                            }
+                        }
+                    }
+                    pssm_coord /= float4(pssm_coord.w);
+                    float2 param_65 = ((*spvDescriptorSet1.scene_data_block).data.directional_shadow_pixel_size * (*spvDescriptorSet0.directional_lights).data[i_3].soft_shadow_scale) * (blur_factor2 + ((1.0 - blur_factor2) * blend_split_weight));
+                    float4 param_66 = pssm_coord;
+                    float param_67 = (*spvDescriptorSet1.scene_data_block).data.taa_frame_count;
+                    float shadow2 = sample_directional_pcf_shadow(spvDescriptorSet1.directional_shadow_atlas, param_65, param_66, param_67, (*spvDescriptorSet1.scene_data_block), spvDescriptorSet0.shadow_sampler, gl_FragCoord);
+                    shadow = mix(shadow, shadow2, pssm_blend);
+                }
+                shadow = mix(shadow, 1.0, smoothstep((*spvDescriptorSet0.directional_lights).data[i_3].fade_from, (*spvDescriptorSet0.directional_lights).data[i_3].fade_to, vertex0.z));
+            }
+            if (i_3 == 0u)
+            {
+                shadow *= sun_shadow;
+                if (sc_use_screen_space_shadows())
+                {
+                    float contact_shadow = spvDescriptorSet1.screen_space_shadow.read(uint2(int2(gl_FragCoord.xy)), 0).x;
+                    shadow *= contact_shadow;
+                }
+            }
+            shadows[i_3] = shadow;
+        }
+        uint param_68 = (*spvDescriptorSet1.scene_data_block).data.directional_light_count;
+        uint directional_lights_count_1 = sc_directional_lights(param_68);
+        float _14993;
+        for (uint i_4 = 0u; i_4 < directional_lights_count_1; i_4++)
+        {
+            if (!(((*spvDescriptorSet0.directional_lights).data[i_4].mask & (*spvDescriptorSet1.instances).data[draw_call.instance_index].layer_mask) != 0u))
+            {
+                continue;
+            }
+            bool _14966 = (*spvDescriptorSet0.directional_lights).data[i_4].bake_mode == 1u;
+            bool _14975;
+            if (_14966)
+            {
+                _14975 = ((*spvDescriptorSet1.instances).data[draw_call.instance_index].flags & 256u) != 0u;
+            }
+            else
+            {
+                _14975 = _14966;
+            }
+            if (_14975)
+            {
+                continue;
+            }
+            float shadow_1 = 1.0;
+            shadow_1 = mix(1.0, shadows[i_4], (*spvDescriptorSet0.directional_lights).data[i_4].shadow_opacity);
+            float param_69 = shadow_1;
+            float3 tint = float3(1.0);
+            if (sc_use_light_soft_shadows())
+            {
+                _14993 = (*spvDescriptorSet0.directional_lights).data[i_4].size;
+            }
+            else
+            {
+                _14993 = 0.0;
+            }
+            float size_A = _14993;
+            uint param_70 = i_4;
+            float3 param_71 = vertex0;
+            uint param_72 = i_4;
+            float3 param_73 = vertex0;
+            uint param_74 = i_4;
+            float3 param_75 = vertex0;
+            float3 param_76 = normal;
+            float3 param_77 = float3((*spvDescriptorSet0.directional_lights).data[i_4].direction);
+            float3 param_78 = view;
+            float param_79 = size_A;
+            float3 param_80 = (((float3((*spvDescriptorSet0.directional_lights).data[i_4].color) * (*spvDescriptorSet0.directional_lights).data[i_4].energy) * tint) * directional_cloud_projector(param_70, param_71, (*spvDescriptorSet1.scene_data_block), (*spvDescriptorSet0.cloud_sky_data), spvDescriptorSet0.cloud_sky_texture, spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, (*spvDescriptorSet0.directional_lights), spvDescriptorSet0.decal_atlas_srgb, spvDescriptorSet1.light_projector_sampler)) * (directional_volume_shadow(param_72, param_73, spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, (*spvDescriptorSet0.directional_lights), spvDescriptorSet0.volume_shadow_texture) * directional_smoke_shadow(param_74, param_75, spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, (*spvDescriptorSet0.directional_lights), spvDescriptorSet0.smoke_shadow_a, spvDescriptorSet0.smoke_shadow_b));
+            bool param_81 = true;
+            float param_82 = shadow_1;
+            float3 param_83 = f0;
+            float param_84 = roughness;
+            float param_85 = metallic;
+            float param_86 = (*spvDescriptorSet0.directional_lights).data[i_4].specular;
+            float3 param_87 = albedo;
+            float param_88 = alpha;
+            float2 param_89 = screen_uv;
+            float3 param_90 = energy_compensation;
+            float3 param_91 = diffuse_light;
+            float3 param_92 = direct_specular_light;
+            light_compute(param_76, param_77, param_78, param_79, param_80, param_81, param_82, param_83, param_84, param_85, param_86, param_87, param_88, param_89, param_90, param_91, param_92);
+            alpha = param_88;
+            diffuse_light = param_91;
+            direct_specular_light = param_92;
+        }
+    }
+    uint param_93 = 8u;
+    uint omni_light_count = sc_omni_lights(param_93);
+    uint2 omni_indices = (*spvDescriptorSet1.instances).data[draw_call.instance_index].omni_lights;
+    uint _15090;
+    for (uint i_5 = 0u; i_5 < omni_light_count; i_5++)
+    {
+        if (i_5 > 3u)
+        {
+            _15090 = (omni_indices.y >> ((i_5 - 4u) * 8u)) & 255u;
+        }
+        else
+        {
+            _15090 = (omni_indices.x >> (i_5 * 8u)) & 255u;
+        }
+        uint light_index = _15090;
+        if ((i_5 > 0u) && (light_index == 255u))
+        {
+            break;
+        }
+        uint param_94 = light_index;
+        float3 param_95 = vertex0;
+        float3 param_96 = view;
+        float3 param_97 = normal;
+        float3 param_98 = vertex_ddx;
+        float3 param_99 = vertex_ddy;
+        float3 param_100 = f0;
+        float param_101 = roughness;
+        float param_102 = metallic;
+        float param_103 = (*spvDescriptorSet1.scene_data_block).data.taa_frame_count;
+        float3 param_104 = albedo;
+        float param_105 = alpha;
+        float2 param_106 = screen_uv;
+        float3 param_107 = energy_compensation;
+        float3 param_108 = diffuse_light;
+        float3 param_109 = direct_specular_light;
+        light_process_omni(param_94, param_95, param_96, param_97, param_98, param_99, param_100, param_101, param_102, param_103, param_104, param_105, param_106, param_107, param_108, param_109, positional_shadow_offset, (*spvDescriptorSet1.scene_data_block), spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, spvDescriptorSet0.decal_atlas_srgb, spvDescriptorSet1.light_projector_sampler, spvDescriptorSet0.shadow_sampler, gl_FragCoord, (*spvDescriptorSet0.omni_lights), spvDescriptorSet1.shadow_atlas);
+        alpha = param_105;
+        diffuse_light = param_108;
+        direct_specular_light = param_109;
+    }
+    uint param_110 = 8u;
+    uint spot_light_count = sc_spot_lights(param_110);
+    uint2 spot_indices = (*spvDescriptorSet1.instances).data[draw_call.instance_index].spot_lights;
+    uint _15175;
+    for (uint i_6 = 0u; i_6 < spot_light_count; i_6++)
+    {
+        if (i_6 > 3u)
+        {
+            _15175 = (spot_indices.y >> ((i_6 - 4u) * 8u)) & 255u;
+        }
+        else
+        {
+            _15175 = (spot_indices.x >> (i_6 * 8u)) & 255u;
+        }
+        uint light_index_1 = _15175;
+        if ((i_6 > 0u) && (light_index_1 == 255u))
+        {
+            break;
+        }
+        uint param_111 = light_index_1;
+        float3 param_112 = vertex0;
+        float3 param_113 = view;
+        float3 param_114 = normal;
+        float3 param_115 = vertex_ddx;
+        float3 param_116 = vertex_ddy;
+        float3 param_117 = f0;
+        float param_118 = roughness;
+        float param_119 = metallic;
+        float param_120 = (*spvDescriptorSet1.scene_data_block).data.taa_frame_count;
+        float3 param_121 = albedo;
+        float param_122 = alpha;
+        float2 param_123 = screen_uv;
+        float3 param_124 = energy_compensation;
+        float3 param_125 = diffuse_light;
+        float3 param_126 = direct_specular_light;
+        light_process_spot(param_111, param_112, param_113, param_114, param_115, param_116, param_117, param_118, param_119, param_120, param_121, param_122, param_123, param_124, param_125, param_126, positional_shadow_offset, (*spvDescriptorSet1.scene_data_block), spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, spvDescriptorSet0.decal_atlas_srgb, spvDescriptorSet1.light_projector_sampler, spvDescriptorSet0.shadow_sampler, gl_FragCoord, spvDescriptorSet1.shadow_atlas, (*spvDescriptorSet0.spot_lights));
+        alpha = param_122;
+        diffuse_light = param_125;
+        direct_specular_light = param_126;
+    }
+    uint param_127 = 8u;
+    uint area_light_count = sc_area_lights(param_127);
+    uint2 area_indices = (*spvDescriptorSet1.instances).data[draw_call.instance_index].area_lights;
+    uint _15260;
+    for (uint i_7 = 0u; i_7 < area_light_count; i_7++)
+    {
+        if (i_7 > 3u)
+        {
+            _15260 = (area_indices.y >> ((i_7 - 4u) * 8u)) & 255u;
+        }
+        else
+        {
+            _15260 = (area_indices.x >> (i_7 * 8u)) & 255u;
+        }
+        uint light_index_2 = _15260;
+        if ((i_7 > 0u) && (light_index_2 == 255u))
+        {
+            break;
+        }
+        uint param_128 = light_index_2;
+        float3 param_129 = vertex0;
+        float3 param_130 = view;
+        float3 param_131 = normal;
+        float3 param_132 = vertex_ddx;
+        float3 param_133 = vertex_ddy;
+        float3 param_134 = f0;
+        float param_135 = roughness;
+        float param_136 = metallic;
+        float param_137 = (*spvDescriptorSet1.scene_data_block).data.taa_frame_count;
+        float3 param_138 = albedo;
+        float param_139 = alpha;
+        float2 param_140 = screen_uv;
+        float3 param_141 = energy_compensation;
+        float3 param_142 = diffuse_light;
+        float3 param_143 = direct_specular_light;
+        light_process_area(param_128, param_129, param_130, param_131, param_132, param_133, param_134, param_135, param_136, param_137, param_138, param_139, param_140, param_141, param_142, param_143, (*spvDescriptorSet1.scene_data_block), spvDescriptorSet1.SAMPLER_LINEAR_CLAMP, spvDescriptorSet0.shadow_sampler, gl_FragCoord, spvDescriptorSet1.shadow_atlas, (*spvDescriptorSet0.area_lights), spvDescriptorSet0.area_light_atlas, spvDescriptorSet1.SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, spvDescriptorSet0.ltc_lut1, spvDescriptorSet0.ltc_lut1Smplr, spvDescriptorSet0.ltc_lut2, spvDescriptorSet0.ltc_lut2Smplr);
+        alpha = param_139;
+        diffuse_light = param_142;
+        direct_specular_light = param_143;
+    }
+    diffuse_light *= albedo;
+    diffuse_light *= ao;
+    direct_specular_light *= ao;
+    diffuse_light *= (1.0 - metallic);
+    ambient_light *= (1.0 - metallic);
+    float4 out_color = float4((((emission + ambient_light) + diffuse_light) + direct_specular_light) + indirect_specular_light, alpha);
+    float4 _15357 = out_color;
+    float3 _15364 = mix(_15357.xyz, fog.xyz, float3(fog.w));
+    out_color.x = _15364.x;
+    out_color.y = _15364.y;
+    out_color.z = _15364.z;
+    float4 _15371 = out_color;
+    float3 _15375 = _15371.xyz / float3(sc_luminance_multiplier());
+    out_color.x = _15375.x;
+    out_color.y = _15375.y;
+    out_color.z = _15375.z;
+    out.frag_color = out_color;
+    if (sc_float_color_dither())
+    {
+        float2 param_144 = gl_FragCoord.xy;
+        float3 param_145 = out.frag_color.xyz;
+        float3 param_146 = float_color_dither_noise(param_144);
+        float3 _15396 = float_color_dither(param_145, param_146);
+        out.frag_color.x = _15396.x;
+        out.frag_color.y = _15396.y;
+        out.frag_color.z = _15396.z;
+    }
+    else
+    {
+        if (sc_use_material_debanding())
+        {
+            float3 dither = float3(dot(float2(171.0, 231.0), gl_FragCoord.xy + float2(0.535000026226043701171875, 8.715000152587890625)));
+            dither = fract(dither / float3(103.0, 71.0, 97.0));
+            float4 _15423 = out.frag_color;
+            float3 _15425 = _15423.xyz + ((dither - float3(0.5)) / float3(1023.0));
+            out.frag_color.x = _15425.x;
+            out.frag_color.y = _15425.y;
+            out.frag_color.z = _15425.z;
+        }
+    }
+    return out;
+}
+
