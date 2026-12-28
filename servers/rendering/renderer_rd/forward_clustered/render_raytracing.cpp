@@ -4444,6 +4444,8 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_SKY_RAYS_CAMERA,
 	RT_LEAF_COUNT_SKY_SHARE_OUT,
 	RT_LEAF_COUNT_SKY_NEED_OUT,
+	RT_LEAF_COUNT_CAUSTICS_LOOKUPS,
+	RT_LEAF_COUNT_CAUSTICS_BY_TILE,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4476,6 +4478,10 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 		print_line(vformat("RT_SUN_PHOTON_COUNT sent from the sun to look for water %d (%d of them probes), left out %d (%.1f%%), entered water %d",
 				photons, c[RT_LEAF_COUNT_SUN_PROBES], c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT],
 				100.0 * c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] / (double(photons) + double(c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT])), c[RT_LEAF_COUNT_SUN_PHOTONS_WET]));
+	}
+	if (c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS] > 0) {
+		print_line(vformat("RT_CAUSTICS_LOOKUP_COUNT maps asked at a point inside their square %d, found empty by one bit %d (%.1f%%)", c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS], c[RT_LEAF_COUNT_CAUSTICS_BY_TILE],
+				100.0 * c[RT_LEAF_COUNT_CAUSTICS_BY_TILE] / double(c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS])));
 	}
 	print_line(vformat("RT_HIT_MOTION_COUNT hits that ask where their point was last frame %d, times it was worked out %d (%.2f a hit)",
 			c[RT_LEAF_COUNT_MOTION_HITS], c[RT_LEAF_COUNT_MOTION_LOOKUPS], c[RT_LEAF_COUNT_MOTION_LOOKUPS] / MAX(1.0, double(c[RT_LEAF_COUNT_MOTION_HITS]))));
@@ -21840,7 +21846,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// turn then, so the one written next was cleared by the last frame that ran, and that frame's map is not read.
 		// The same while the traced variant leaves the photons out (RT_FLAG_SCENE_NO_MEDIA): a material that brings water
 		// may only be found after the frame picked its variant, and a slot turned without its photon pass is not cleared.
-		if (p_state && (p_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA) == 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media()) {
+		// And while the photons' own variant is being built (caustics_own_pass).
+		if (p_state && p_state->caustics_ready && (p_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA) == 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media()) {
 			if (!p_state->caustics_buffer.is_valid()) {
 				Vector<uint8_t> zeros;
 				zeros.resize(RT_CAUSTICS_VOLUME_UINTS * sizeof(uint32_t));
@@ -21853,11 +21860,13 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			const uint32_t cascades = (uint32_t)CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/pathtracing/caustics_cascades"), 1, (int)RT_CAUSTICS_CASCADES);
 			const bool caustics_by_need = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_by_need");
 			const bool caustics_volume = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_volume");
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_STATE] = float(1u + p_state->caustics_slot + (p_state->caustics_history ? 4u : 0u) + 8u * (cascades - 1u) + (caustics_volume ? 32u : 0u) + (caustics_by_need ? 64u : 0u));
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_STATE] = float(1u + p_state->caustics_slot + (p_state->caustics_history ? 4u : 0u) + 8u * (cascades - 1u) + (caustics_volume ? 32u : 0u) + (caustics_by_need ? 64u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_lookup_by_tile") ? 128u : 0u));
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_SIZE] = MAX(1.0f, (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/caustics_area"));
 			p_state->caustics_history = true;
+			p_state->caustics_active = true;
 		} else if (p_state) {
 			p_state->caustics_history = false;
+			p_state->caustics_active = false;
 		}
 		// Color backgrounds, as the raster clear (render_forward_clustered.cpp): camera rays that
 		// miss show them instead of the radiance map, which holds no sky here.

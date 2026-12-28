@@ -5072,6 +5072,42 @@ with `--shaders --by-need=0`, on lavapipe). Not timed on a graphics card.
 Water that flows in from beside a wet tile has them at once. A puddle far smaller than a tile (1, 4 and 16 m) may be
 missed for a while; its share of the photons was too small to draw a line before.
 
+## Caustics that cost dry ground nothing (path tracer, 28 Dec)
+
+**Problem.** On an RTX 4090 in the path traced valley at 1920x1080 (27 Dec) caustics cost 5.6 ms of 28.5 in a high view and 6.8 of
+28.1 on a slope (time of the trace), where hardly any water is in sight. Sending a tenth of the photons (`caustics_by_need`) saved none of
+it: 28.1 to 28.4 ms by need, 28.1 to 29.0 with every photon. Two reasons, both read from the code and neither timed alone yet:
+- A graphics card runs 32 neighbouring threads as one group, which waits for its last ray. One pixel in 4 x 4 still probed, so
+  every group held two rays and none was spared.
+- A lookup on dry ground read twelve values of a cascade's map, found nothing and went on to the next cascade: up to 36 reads at
+  a lit point, and again before the radiance cache. With every photon sent the first cascade answered. In the bench's dry
+  view by need asked 96,457 maps where every photon asked 51,309.
+
+**What others do.** NVIDIA's `vk_gltf_renderer` (`docs/caustics.md`, 2026) traces its photons in a dispatch before the path
+tracer, 262,144 of them, and gives 0.3 ms for it. The transparents' light grid here lost most of its cost by leaving the main
+trace (docs/ideas/pt-light-grid-pass.md).
+
+**Built.**
+- `rendering/pathtracing/caustics_own_pass` (on, restart): two launches before the trace, timed as `PT Caustic Photons`. The first
+  has a thread a pixel and sends the wet tiles' photons. The second has a thread a probe (3/32 of the pixels) and nothing
+  else. The variant is one raygen beside the trace's own hit shaders: the light grid's sample mode with the depth composite's flag, which
+  only a camera segment reads. The trace's raygen loses the photons' code: 16,737 to 13,549 instructions (RADV navi31,
+  offline, gas and water in, no Ray Reconstruction guides), registers unchanged.
+- `rendering/pathtracing/caustics_lookup_by_tile` (on, followed at run time): 64 x 64 bits a cascade beside its map. A
+  straight photon sets the bit of each tile from which a lookup could read it. A lookup reads one word first and stops
+  where its bit is not set; it would have found no straight photon there, which is what it answers without them too.
+
+**Checked** (docs/bench/caustics_by_need, lavapipe, `--own-pass=0 --by-tile=0` against both on): 0 pixels differ in all 14
+stills, and the photons sent, probes and photons into water are equal in number. Lookups that one read answered
+(`RT_CAUSTICS_LOOKUP_COUNT`): 100% with no water within 300 m, 24 to 29% with the pool filling the view.
+
+**Tried and dropped.** Probing in blocks of 8 x 8 pixels, so that whole groups send or skip. A block's photons land side by
+side, so a small frame looked at a tile once in 16 frames instead of every frame, and water that came into view was lit evenly for
+longer: 147 pixels differ six frames after a cut, by up to 19 of 255, against 1 pixel by 1.
+
+**Off.** Nothing runs without water in the scene (the variant is not even built) or with `rendering/pathtracing/caustics` off. The ray-traced GI
+tier sends no photons, as before. Raster has caustics of its own.
+
 ## The foam's pattern read from a table (phones, 27 Dec)
 
 **Problem.** The sea took 39 to 71 ms of a Galaxy S25's frame at half size, over ten times what its calculations
