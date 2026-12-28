@@ -1026,7 +1026,7 @@ Dictionary SceneShaderRaytracing::_entry_to_dict(const CustomShaderEntry &p_entr
 	}
 	d["texture_uniforms"] = textures;
 	uint32_t bits = 0;
-	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural, p_entry.rest_variants, p_entry.albedo_opacity, p_entry.thin_caster };
+	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural, p_entry.rest_variants, p_entry.albedo_opacity, p_entry.thin_caster, p_entry.whole_surface };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		bits |= flags[i] ? (1u << i) : 0u;
 	}
@@ -1071,7 +1071,7 @@ bool SceneShaderRaytracing::_entry_from_dict(const Dictionary &p_dict, CustomSha
 		r_entry.texture_uniforms.push_back(t);
 	}
 	const uint32_t bits = (uint32_t)(int64_t)p_dict["flags"];
-	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural, &r_entry.rest_variants, &r_entry.albedo_opacity, &r_entry.thin_caster };
+	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural, &r_entry.rest_variants, &r_entry.albedo_opacity, &r_entry.thin_caster, &r_entry.whole_surface };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		*flags[i] = (bits & (1u << i)) != 0;
 	}
@@ -1099,7 +1099,7 @@ void SceneShaderRaytracing::_load_hit_group_entries() {
 	// folder, as on the PC's test worktrees) can call what this build doesn't have. A12 22 Dec: 11 bark and leaf hit
 	// groups recorded by an older tree failed to compile on every variant ("RT_TEXTURE_DEBUG: no matching overloaded
 	// function"), so each frame took ~9 s. Records are kept per engine build.
-	if (f.is_null() || f->get_pascal_string() != "berlenga-rt-hit-group-entries 2" || f->get_pascal_string() != String(GODOT_VERSION_HASH)) {
+	if (f.is_null() || f->get_pascal_string() != "berlenga-rt-hit-group-entries 3" || f->get_pascal_string() != String(GODOT_VERSION_HASH)) {
 		return;
 	}
 	const Variant v = f->get_var();
@@ -1159,7 +1159,7 @@ void SceneShaderRaytracing::_save_hit_group_entries() {
 	if (f.is_null()) {
 		return;
 	}
-	f->store_pascal_string("berlenga-rt-hit-group-entries 2");
+	f->store_pascal_string("berlenga-rt-hit-group-entries 3");
 	f->store_pascal_string(String(GODOT_VERSION_HASH));
 	f->store_var(entries);
 	f.unref();
@@ -1830,8 +1830,9 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.albedo_opacity = opacity_albedo && detected_alpha_clip && !r_entry.bounds_medium && !p_is_procedural && !hair_strands &&
 			(!detected_discard || RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code));
-	r_entry.thin_caster = thin_caster && r_entry.casts_transmitted_shadow && !r_entry.uses_alpha_clip && !r_entry.bounds_medium &&
-			!detected_alpha && blend_modei == RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
+	r_entry.whole_surface = !r_entry.uses_alpha_clip && !r_entry.bounds_medium && !detected_alpha &&
+			blend_modei == RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
+	r_entry.thin_caster = thin_caster && r_entry.casts_transmitted_shadow && r_entry.whole_surface;
 	r_entry.may_refract = uses_transmission && uses_ior;
 	r_entry.displaces = !p_is_procedural && uses_displacement;
 	r_entry.needs_full_any_hit = detected_alpha || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX || r_entry.casts_transmitted_shadow;

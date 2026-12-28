@@ -22,6 +22,7 @@ extends Node3D
 #     --thin=SHARE --tells          and their material tells the light they let through (thin_shadow_light_by_material), so
 #                                   --shadow-rays=auto goes inline: compare it with traced at --frames=80
 #     --leaf-material               ... or a textured, back-lit BaseMaterial3D as the loose leaves in the wind have; with
+#                                   --half the leaves are half transparent, and automatic mode must keep the rays traced; with
 #                                   --told=0 its shader tells the light, else its material: the means must agree
 #     --lamps=N                     N more omni lamps among the casters (half of them just above the floor)
 #     --spp=N --bounces=N           path tracing samples and bounces (16, 1)
@@ -352,6 +353,9 @@ func _forest() -> void:
 		std.backlight = Color(0.55, 0.85, 0.35).linear_to_srgb()
 		std.wetness_enabled = true
 		std.wetness_canopy = true
+		if args.has("half"):
+			std.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			std.albedo_color.a = 0.5
 		leaf = std
 	else:
 		var std := StandardMaterial3D.new()

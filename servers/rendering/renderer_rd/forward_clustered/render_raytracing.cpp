@@ -11058,7 +11058,7 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 			continue;
 		}
 		const SceneShaderRaytracing::CustomShaderEntry *cse = shader->get_custom_shader_entry(mat->rt_sbt_offset);
-		if (thin_light_told && cse && (cse->thin_caster || (mat->thin_caster && !cse->uses_alpha_clip)) && (mat->data.thin_light >> 31) != 0 &&
+		if (thin_light_told && cse && (cse->thin_caster || (mat->thin_caster && cse->whole_surface)) && (mat->data.thin_light >> 31) != 0 &&
 				!(thin_light_lost && (mat->data.thin_light & RT_THIN_LIGHT_VERTEX_COLOR))) {
 			thin_told_slots[slot] = frame;
 			shadow_callable_slots.erase(slot);
