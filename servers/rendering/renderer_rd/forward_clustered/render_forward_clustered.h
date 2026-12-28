@@ -133,6 +133,7 @@ public:
 	virtual bool supports_cached_shadows() const override { return RD::get_singleton()->has_feature(RD::SUPPORTS_PARTIAL_DEPTH_COPIES); }
 	virtual bool supports_kept_cascade_movers() const override { return true; }
 	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const override;
+	virtual bool is_vrs_supported() const override { return RendererSceneRenderRD::is_vrs_supported() && !RD::get_singleton()->vrs_needs_subsampled_images(); } // Draws into ordinary images only.
 	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
 
@@ -253,6 +254,7 @@ protected:
 	uint64_t lightmap_texture_array_version = 0xFFFFFFFF;
 
 	RID volume_shadow_texture_bound; // the volume shadow texture render_base_uniform_set holds
+	RID lamp_smoke_shadows_bound;
 	RID smoke_shadow_bound[2]; // the smoke shadow textures render_base_uniform_set holds
 	RID gas_glow_texture_bound; // the gas glow texture render_base_uniform_set holds
 	// The clouds' sky visibility (the weather_cloud_sky_map and weather_cloud_sky_rect shader globals, set 0 bindings

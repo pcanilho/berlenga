@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="AnimatedImpostor" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Animated figures as flat, lit pictures, for the far part of a [MultiMesh] crowd.
+	</brief_description>
+	<description>
+		Holds a skinned mesh in the poses of a [BakedBoneAnimation], seen from many sides: albedo, normals, depth and roughness. A [MultiMesh] that plays the animation draws its far instances as cards of six triangles with these pictures ([member MultiMesh.impostor]), which move in step with the mesh and take the scene's lights and shadows like it.
+		[codeblock]
+		var impostor = AnimatedImpostor.new()
+		if impostor.bake(mesh, baked_animation) == OK:
+		    baked_animation.impostor = impostor # For every crowd that plays it.
+		[/codeblock]
+		The import of a 3D scene can make one along with a crowd animation: turn on [b]Crowd Animation > Impostor[/b] (see [BakedBoneAnimation]).
+		Cards are a choice per crowd: they save the most with detailed figures, and a crowd whose far figures are already very simple meshes may draw faster without them.
+		With the default values and three clips the pictures take about 9 MB.
+		[b]Note:[/b] Vertex colors not marked as sRGB ([member BaseMaterial3D.vertex_color_is_srgb]) are baked as the Forward+ and Mobile renderers read them. The Compatibility renderer draws such a mesh darker than its cards.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="bake">
+			<return type="int" enum="Error" />
+			<param index="0" name="mesh" type="Mesh" />
+			<param index="1" name="animation" type="BakedBoneAnimation" />
+			<param index="2" name="clips" type="PackedStringArray" default="PackedStringArray()" />
+			<description>
+				Bakes the picture of [param mesh] in the poses of [param animation], on the CPU. [param clips] names the clips to bake with [member poses] poses; all if empty. The others keep one pose, so their figures stand still far off. Returns [constant ERR_UNAVAILABLE], and says why, for a mesh whose look the cards can't keep: a material that glows, is unshaded or see-through, or a [ShaderMaterial] that doesn't have the standard material's [code]albedo[/code] or [code]texture_albedo[/code], or reads [code]INSTANCE_CUSTOM[/code].
+			</description>
+		</method>
+		<method name="get_albedo_images" qualifiers="const">
+			<return type="Image[]" />
+			<description>
+				Returns the layers of the baked picture: albedo, with coverage in alpha. Compressed as the device needs them.
+			</description>
+		</method>
+		<method name="get_card_coverage" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the share of the cards' area that the figure covers, over all frames. The rest is drawn for nothing: [code]1.0 / get_card_coverage()[/code] is the overdraw of a card by itself.
+			</description>
+		</method>
+		<method name="get_card_mesh" qualifiers="const">
+			<return type="Mesh" />
+			<description>
+				Returns the mesh of a card with its material, as [MultiMesh] uses it: eight corners, six triangles. The pose is read from the instance's custom data.
+			</description>
+		</method>
+		<method name="get_clip_poses" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<description>
+				Returns, per clip of the baked animation, the number of its first pose and how many poses it has.
+			</description>
+		</method>
+		<method name="get_frame_layer" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="pose" type="int" />
+			<param index="1" name="tilt" type="int" />
+			<param index="2" name="view" type="int" />
+			<description>
+				Returns the layer of the pictures that holds a frame.
+			</description>
+		</method>
+		<method name="get_frame_rect" qualifiers="const">
+			<return type="Rect2" />
+			<param index="0" name="pose" type="int" />
+			<param index="1" name="tilt" type="int" />
+			<param index="2" name="view" type="int" />
+			<description>
+				Returns a frame's box in its layer, in texels, cropped to the figure.
+			</description>
+		</method>
+		<method name="get_normal_images" qualifiers="const">
+			<return type="Image[]" />
+			<description>
+				Returns the layers of the second baked picture: the normal's X and Y in the frame's own axes, how far the surface stands before the card, and roughness.
+			</description>
+		</method>
+		<method name="get_texture_memory" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how much memory the pictures take, in bytes.
+			</description>
+		</method>
+		<method name="is_baked" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if there is anything to draw.
+			</description>
+		</method>
+		<method name="is_made_for" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="mesh" type="Mesh" />
+			<description>
+				Returns [code]true[/code] if the impostor was baked from [param mesh], or from one with the same surfaces and size.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="frame_size" type="int" setter="set_frame_size" getter="get_frame_size" default="48">
+			The height of a frame in texels. The tallest pose fills it. More than a figure's height on screen where cards begin ([member MultiMesh.impostor_pixels]) doesn't show.
+		</member>
+		<member name="max_tilt" type="float" setter="set_max_tilt" getter="get_max_tilt" default="60.0">
+			The steepest baked view from above, in degrees. From higher up the figure looks as from here.
+		</member>
+		<member name="poses" type="int" setter="set_poses" getter="get_poses" default="12">
+			The most poses baked for each clip.
+		</member>
+		<member name="tilts" type="int" setter="set_tilts" getter="get_tilts" default="3">
+			How many heights each direction is seen from, from level to [member max_tilt].
+		</member>
+		<member name="views" type="int" setter="set_views" getter="get_views" default="16">
+			How many directions round the figure are baked.
+		</member>
+	</members>
+</class>

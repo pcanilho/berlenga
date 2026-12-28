@@ -10,16 +10,24 @@ extends "main.gd"
 
 const CASES := ["shrink", "grow", "empty", "unset", "rebake", "reload", "duplicate", "custom_box", "visible", "hidden_one",
 		"move", "colors", "overlay", "cutout", "world_vertex", "second_view", "held", "pingpong", "backward", "speed_change",
-		"swap_mesh", "omni", "spot", "far_time", "eight_weights"]
+		"swap_mesh", "omni", "spot", "far_time", "eight_weights", "cards", "cards_project", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho",
+		"cards_scaled", "cards_big_node", "cards_fewer", "cards_visible", "cards_move", "cards_off", "cards_back_on", "cards_reload",
+		"cards_override", "cards_few", "cards_faded"]
 const AGAINST_SKELETONS := ["held", "pingpong", "backward", "omni", "spot", "eight_weights"]
+# Far figures as cards (docs/ideas/crowd-impostors.md) against the mesh itself: not alike to the pixel, but as bright.
+const AGAINST_MESH := ["cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho", "cards_scaled", "cards_big_node"]
 const T := 0.4
 
 var trail_mesh: ArrayMesh
+var card_mesh: ArrayMesh
 var plain_mesh: ArrayMesh
 var bake: BakedBoneAnimation
 var world: Node3D
 var playing: MultiMesh # Its clock when its picture was taken is the skeletons' pose.
 var lamp_time := 0.0
+var crowd: MultiMesh # Of a case with cards.
+var cards_from := [-1.0, -1.0]
+var card_bake: BakedBoneAnimation
 
 func _ready() -> void:
 	var cases := PackedStringArray(CASES)
@@ -29,21 +37,30 @@ func _ready() -> void:
 	grid = 3
 	library = _clips()
 	_scene()
+	card_mesh = _with_material(_figure_mesh(), true)
+	clothes = false
 	trail_mesh = _with_material(_figure_mesh(), true)
 	plain_mesh = _with_material(_figure_mesh(), false)
 	bake = _bake(trail_mesh)
+	card_bake = bake.duplicate()
+	var cards := AnimatedImpostor.new()
+	cards.bake(card_mesh, card_bake)
+	card_bake.impostor = cards
+	await _frames(10) # Compatibility draws nothing in its first.
 	for c in cases:
 		var pictures: Array[Image] = []
 		for reference in [false, true]:
 			world = Node3D.new()
 			add_child(world)
 			players.clear()
+			crowd = null
 			await call("_case_" + c, reference)
 			await _frames(4)
 			await RenderingServer.frame_post_draw
 			if playing:
 				lamp_time = playing.animation_time
 				playing = null
+			cards_from[1 if reference else 0] = crowd.get_impostor_distance() if crowd else -1.0
 			var img := get_viewport().get_texture().get_image()
 			img.convert(Image.FORMAT_RGB8)
 			pictures.append(img)
@@ -52,7 +69,18 @@ func _ready() -> void:
 			world.queue_free()
 			await _frames(3)
 		var p := _psnr(pictures[0], pictures[1])
-		print("CROWD_STATE case=%s psnr=%.2f %s" % [c, p, "PASS" if p >= (38.0 if c in AGAINST_SKELETONS else 45.0) else "FAIL"])
+		var ok := p >= (24.0 if c in AGAINST_MESH else (38.0 if c in AGAINST_SKELETONS else 45.0))
+		var more := ""
+		if c.begins_with("cards"):
+			ok = ok and cards_from[0] > 0.0 and (cards_from[1] > 0.0) == (not c in AGAINST_MESH)
+			if c in ["cards_off", "cards_override", "cards_few"]: # Meshes, both of them.
+				ok = p >= 45.0 and cards_from[0] < 0.0 and cards_from[1] < 0.0
+			more = " cards_from=%.1f,%.1f" % [cards_from[0], cards_from[1]]
+			if c in AGAINST_MESH:
+				var light := _light(pictures[0]) / _light(pictures[1])
+				ok = ok and absf(light - 1.0) < 0.03
+				more += " light=%.3f" % light
+		print("CROWD_STATE case=%s psnr=%.2f%s %s" % [c, p, more, "PASS" if ok else "FAIL"])
 	print("CROWD_STATES done")
 	get_tree().quit()
 
@@ -95,6 +123,7 @@ func _with_material(mesh: ArrayMesh, trails: bool) -> ArrayMesh:
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = Color(0.75, 0.55, 0.4)
 	mat.vertex_color_use_as_albedo = trails
+	mat.vertex_color_is_srgb = trails # Compatibility reads them so either way.
 	mat.use_particle_trails = trails
 	mesh.surface_set_material(0, mat)
 	return mesh
@@ -424,3 +453,171 @@ func _case_eight_weights(reference: bool) -> void:
 		_skeletons(CLIPS, library, plain_mesh)
 	else:
 		_show(_crowd(9, bake, mesh))
+
+# The mean of a picture's lower half in linear light.
+func _light(img: Image) -> float:
+	var half := img.get_region(Rect2i(0, img.get_height() / 4, img.get_width(), img.get_height() / 2))
+	half.srgb_to_linear()
+	half.convert(Image.FORMAT_RGBF)
+	var sum := 0.0
+	for v in half.get_data().to_float32_array():
+		sum += v
+	return sum
+
+# A crowd of 12 x 12 far enough off to be cards, and what it looks like as meshes.
+func _far_crowd(as_cards: bool, count := 144, mesh: Mesh = card_mesh, animation := card_bake) -> MultiMeshInstance3D:
+	grid = 12
+	crowd = MultiMesh.new()
+	crowd.mesh = mesh
+	crowd.baked_animation = animation
+	crowd.impostor_pixels = 32.0 if as_cards else 0.0
+	_fill(crowd, 0, count)
+	_freeze(crowd, T)
+	grid = 3
+	var mi := _show(crowd)
+	mi.position.z = -10.0
+	return mi
+
+func _case_cards(reference: bool) -> void:
+	_far_crowd(not reference)
+
+func _case_cards_project(reference: bool) -> void:
+	# The project's size, changed while the crowd is drawn.
+	_far_crowd(true)
+	if not reference:
+		const SETTING := "rendering/mesh_lod/lod_change/crowd_impostor_pixels"
+		var before: float = ProjectSettings.get_setting(SETTING)
+		crowd.impostor_pixels = -1.0
+		ProjectSettings.set_setting(SETTING, 0.0)
+		await _frames(4)
+		if crowd.get_impostor_distance() >= 0.0:
+			crowd.impostor_pixels = 0.0 # Fails: none asked for, some drawn.
+		ProjectSettings.set_setting(SETTING, 32.0)
+		world.tree_exited.connect(func(): ProjectSettings.set_setting(SETTING, before))
+
+func _case_cards_cut(reference: bool) -> void:
+	_far_crowd(not reference)
+	crowd.impostor_fade = false
+
+func _case_cards_lamp(reference: bool) -> void:
+	_far_crowd(not reference)
+	get_node("Sun").visible = false
+	var lamp := OmniLight3D.new()
+	lamp.position = Vector3(3.0, 3.0, -14.0)
+	lamp.omni_range = 20.0
+	lamp.light_energy = 6.0
+	lamp.shadow_enabled = true
+	world.add_child(lamp)
+	world.tree_exited.connect(func(): get_node("Sun").visible = true)
+
+func _case_cards_tint(reference: bool) -> void:
+	# A figure's colour goes on the surface that takes it (its left half), not on the other.
+	var mesh := ArrayMesh.new()
+	var arrays := trail_mesh.surface_get_arrays(0)
+	var parts := [PackedInt32Array(), PackedInt32Array()]
+	var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	for i in range(0, indices.size(), 3):
+		parts[0 if vertices[indices[i]].y > 0.95 else 1].append_array(indices.slice(i, i + 3))
+	for k in 2:
+		arrays[Mesh.ARRAY_INDEX] = parts[k]
+		arrays[Mesh.ARRAY_COLOR] = null
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.9, 0.9, 0.85) if k == 0 else Color(0.2, 0.25, 0.4)
+		mat.vertex_color_use_as_albedo = k == 0
+		mat.vertex_color_is_srgb = true
+		mat.use_particle_trails = true
+		mesh.surface_set_material(k, mat)
+	var b: BakedBoneAnimation = bake.duplicate()
+	var cards := AnimatedImpostor.new()
+	cards.bake(mesh, b)
+	b.impostor = cards
+	_far_crowd(not reference, 144, mesh, b)
+	for i in 144:
+		crowd.set_animated_instance_color(i, Color.from_hsv(i / 144.0, 0.8, 1.0))
+
+func _case_cards_ortho(reference: bool) -> void:
+	_far_crowd(not reference)
+	var cam := Camera3D.new()
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	cam.size = 16.0
+	cam.position = Vector3(0, 12, 6)
+	cam.rotation_degrees = Vector3(-30, 0, 0)
+	world.add_child(cam)
+	cam.current = true
+
+func _case_cards_scaled(reference: bool) -> void:
+	_far_crowd(not reference)
+	for i in 144:
+		crowd.set_animated_instance_transform(i, crowd.get_animated_instance_transform(i).scaled_local(Vector3.ONE * (0.6 + 0.5 * (i % 3) / 2.0)))
+
+func _case_cards_big_node(reference: bool) -> void:
+	var mi := _far_crowd(not reference)
+	mi.scale = Vector3.ONE * 1.5
+	mi.position.z = -20.0
+
+func _case_cards_fewer(reference: bool) -> void:
+	_far_crowd(true, 100 if reference else 144)
+	if not reference:
+		await _frames(4)
+		crowd.set_animated_instance_count(100)
+
+func _case_cards_visible(reference: bool) -> void:
+	_far_crowd(true, 100 if reference else 144)
+	if not reference:
+		await _frames(4)
+		crowd.visible_instance_count = 100 * bake.bone_count
+
+func _case_cards_move(reference: bool) -> void:
+	# Seen near, as meshes, then sent off: no figure of the last pose may stay behind.
+	var mi := _far_crowd(true)
+	if not reference:
+		mi.position.z = 1.0
+		await _frames(6)
+		mi.position.z = -10.0
+		await _frames(2)
+
+func _case_cards_off(reference: bool) -> void:
+	_far_crowd(not reference)
+	if not reference:
+		await _frames(4)
+		crowd.impostor_pixels = 0.0
+
+func _case_cards_back_on(reference: bool) -> void:
+	_far_crowd(reference)
+	if not reference:
+		await _frames(4)
+		crowd.impostor_pixels = 32.0
+
+func _case_cards_reload(reference: bool) -> void:
+	var mi := _far_crowd(true)
+	if not reference:
+		var path := "user://crowd_cards.res"
+		ResourceSaver.save(crowd, path)
+		crowd = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE_DEEP)
+		_freeze(crowd, T)
+		mi.multimesh = crowd
+
+func _case_cards_override(reference: bool) -> void:
+	# Another material than the cards show: the figures stay meshes.
+	var mat := StandardMaterial3D.new()
+	mat.use_particle_trails = true
+	mat.albedo_color = Color(0.2, 0.7, 0.3)
+	_far_crowd(not reference).material_override = mat
+
+func _case_cards_few(reference: bool) -> void:
+	_far_crowd(not reference, 40)
+
+func _case_cards_faded(reference: bool) -> void:
+	# A crowd's own range still ends it: figure by figure, or on Compatibility all at once (here: not yet).
+	var mi := _far_crowd(true, 144)
+	mi.visibility_range_end = 18.0 if RenderingServer.get_rendering_device() else 60.0
+	if reference:
+		mi.visibility_range_end = 0.0
+		if RenderingServer.get_rendering_device() == null:
+			return
+		var at := get_viewport().get_camera_3d().global_position
+		for i in 144:
+			if (mi.global_transform * crowd.get_animated_instance_transform(i)).origin.distance_to(at) > 18.0:
+				crowd.set_animated_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ZERO), Vector3()))

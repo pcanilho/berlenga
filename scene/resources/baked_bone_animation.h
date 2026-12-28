@@ -35,6 +35,8 @@ class BakedBoneAnimation : public Resource {
 	PackedFloat32Array root_motion; // Empty, or per clip its frames plus the end of the clip, 7 floats each: position, rotation.
 	AABB bounds; // Every baked pose of the mesh, in the mesh's space.
 
+	Ref<Resource> impostor; // An AnimatedImpostor, for the crowds of the mesh it was made of.
+
 	// The root's transform at a frame of a clip (up to the frame count: the clip's end) and at a normalised phase.
 	Transform3D _root_frame(int p_clip, int p_frame) const;
 	Transform3D _root_at_phase(int p_clip, double p_phase) const;
@@ -59,6 +61,8 @@ public:
 	PackedFloat32Array get_root_motion() const { return root_motion; }
 	void set_bounds(const AABB &p_bounds);
 	AABB get_bounds() const { return bounds; }
+	void set_impostor(const Ref<Resource> &p_impostor);
+	Ref<Resource> get_impostor() const { return impostor; }
 
 	int get_frame_count() const;
 	int get_clip_count() const { return clips.size() / 4; }

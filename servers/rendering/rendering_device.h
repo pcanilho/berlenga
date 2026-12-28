@@ -606,6 +606,7 @@ private:
 	DataFormat vrs_format = DATA_FORMAT_MAX;
 	Size2i vrs_texel_size;
 	bool vrs_attachment_drawable = true; // Berlenga: see vrs_is_attachment_drawable().
+	bool vrs_subsampled_only = false; // Berlenga: see vrs_needs_subsampled_images().
 	Size2i vrs_max_fragment_size = Size2i(1, 1); // Berlenga: the coarsest fragment the rate attachment can ask for.
 
 	static RDG::ResourceUsage _vrs_usage_from_method(VRSMethod p_method);
@@ -618,6 +619,7 @@ public:
 	DataFormat vrs_get_format() const;
 	Size2i vrs_get_texel_size() const;
 	bool vrs_is_attachment_drawable() const { return vrs_attachment_drawable; } // Berlenga: the rate image can also be a color attachment (not on Direct3D 12).
+	bool vrs_needs_subsampled_images() const { return vrs_subsampled_only; } // Berlenga: only passes whose attachments are all subsampled may take the density map (TextureFormat::is_subsampled).
 	Size2i vrs_get_max_fragment_size() const { return vrs_max_fragment_size; }
 
 	/*********************/
@@ -1154,7 +1156,8 @@ public:
 
 	bool has_feature(const Features p_feature) const;
 
-	Vector<uint8_t> shader_compile_spirv_from_source(ShaderStage p_stage, const String &p_source_code, ShaderLanguage p_language = SHADER_LANGUAGE_GLSL, String *r_error = nullptr, bool p_allow_cache = true);
+	// p_target_format: another driver's, when the shader is baked for it (its SPIR-V version can differ).
+	Vector<uint8_t> shader_compile_spirv_from_source(ShaderStage p_stage, const String &p_source_code, ShaderLanguage p_language = SHADER_LANGUAGE_GLSL, String *r_error = nullptr, bool p_allow_cache = true, const RenderingShaderContainerFormat *p_target_format = nullptr);
 	Vector<uint8_t> shader_compile_binary_from_spirv(const Vector<ShaderStageSPIRVData> &p_spirv, const String &p_shader_name = "");
 
 	RID shader_create_from_spirv(const Vector<ShaderStageSPIRVData> &p_spirv, const String &p_shader_name = "");

@@ -262,6 +262,56 @@ TEST_CASE("[MultiMeshPoseSchedule] The lag stays under the threshold anywhere in
 	}
 }
 
+TEST_CASE("[MultiMeshPoseSchedule] A figure drawn as a card has no bones to pose") {
+	Crowd crowd;
+	crowd.add(Vector3(0, -1, -10));
+	crowd.add(Vector3(0, -1, -40));
+	crowd.start();
+	MultiMeshPoseSchedule::View view = Crowd::view();
+	view.cards_from = 20.0f;
+	crowd.schedule.set_views({ view }, 0.0f);
+	crowd.schedule.select(0.0, ++crowd.frame, false, UINT32_MAX, crowd.poses);
+	CHECK_MESSAGE(crowd.poses.has(1), "Its records have to say where it is.");
+	CHECK(crowd.count(0, 20) == 20);
+	CHECK(crowd.count(1, 20) == 0);
+
+	// Seen nearer, or by a second view that shows it as a mesh.
+	MultiMeshPoseSchedule::View near = Crowd::view();
+	near.eye = Vector3(0, 0, -30);
+	near.cards_from = 20.0f;
+	crowd.schedule.set_views({ view, near }, 0.0f);
+	CHECK(crowd.count(1, 20) == 20);
+
+	// One that jumps out of the meshes' reach leaves its old place first.
+	crowd.instances.write[11] = -200.0f;
+	crowd.schedule.set_instances(crowd.instances);
+	crowd.schedule.set_views({ view }, 0.0f);
+	crowd.schedule.select(1.0, ++crowd.frame, false, UINT32_MAX, crowd.poses);
+	CHECK(crowd.poses.has(0));
+	CHECK(crowd.count(0, 20) == 0);
+}
+
+TEST_CASE("[MultiMeshPoseSchedule] The pose of a card") {
+	// Two clips: a loop of 10 frames at 10 frames a second with poses 0 to 3, a held one of 11 frames with 4 to 6.
+	const Vector<float> clips = { 0, 10, 10, 1, 10, 11, 10, 0 };
+	const Vector<int> clip_poses = { 0, 4, 4, 3 };
+	auto pose = [&](float p_clip, float p_blend, float p_rate, float p_offset, double p_time) {
+		const float playback[4] = { p_clip, p_blend, p_rate, p_offset };
+		return MultiMeshPoseSchedule::card_pose(playback, p_time, clips, clip_poses);
+	};
+	CHECK(pose(0, 0, 1, 0, 0.0) == 0);
+	CHECK(pose(0, 0, 1, 0, 0.26) == 1);
+	CHECK_MESSAGE(pose(0, 0, 1, 0, 0.9) == 0, "Nearest to the start of the next round.");
+	CHECK(pose(0, 0, 1, 0, 7.5) == 2);
+	CHECK(pose(0, 0, 2, 0.25f, 0.125) == 2);
+	CHECK_MESSAGE(pose(0, 0, 1, 0, -0.25) == 3, "Backward.");
+	CHECK(pose(1, 0, 1, 0, 0.0) == 4);
+	CHECK(pose(1, 0, 1, 0, 0.5) == 5);
+	CHECK_MESSAGE(pose(1, 0, 1, 0, 30.0) == 6, "Holds its last.");
+	CHECK_MESSAGE(pose(0 + 4096 * 1, 0.4f, 1, 0, 0.5) == 2, "The clip that weighs most.");
+	CHECK_MESSAGE(pose(0 + 4096 * 1, 0.6f, 1, 0, 0.5) == 5, "At the phase of the first.");
+}
+
 TEST_CASE("[MultiMeshPoseSchedule] A figure moved or changed is posed when that shows") {
 	Crowd crowd;
 	crowd.add(Vector3(0, -1, -100), 0.0f);

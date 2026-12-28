@@ -35,6 +35,7 @@
 #include "core/os/condition_variable.h"
 #include "core/templates/rb_set.h"
 #include "editor/export/editor_export_plugin.h"
+#include "servers/rendering/rendering_shader_library.h"
 
 class ShaderRD;
 class RenderingShaderContainerFormat;
@@ -45,6 +46,8 @@ class ShaderBakerExportPluginPlatform : public RefCounted {
 public:
 	virtual RenderingShaderContainerFormat *create_shader_container_format(const Ref<EditorExportPlatform> &p_platform, const Ref<EditorExportPreset> &p_preset) = 0;
 	virtual bool matches_driver(const String &p_driver) = 0;
+	// Shader groups that the target's GPUs ask for, whatever this editor's GPU does.
+	virtual BitField<RenderingShaderLibrary::FeatureBits> get_renderer_features() const { return {}; }
 	virtual ~ShaderBakerExportPluginPlatform() {}
 };
 
@@ -80,6 +83,7 @@ protected:
 	Mutex shader_work_results_mutex;
 	LocalVector<ShaderGroupItem> shader_group_items;
 	RenderingShaderContainerFormat *shader_container_format = nullptr;
+	BitField<RenderingShaderLibrary::FeatureBits> shader_container_features = {};
 	String shader_container_driver;
 	Vector<Ref<ShaderBakerExportPluginPlatform>> platforms;
 	uint64_t customization_configuration_hash = 0;

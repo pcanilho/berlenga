@@ -1233,6 +1233,7 @@ func _ready() -> void:
 			cf += 1
 			if cf % 300 == 0:
 				_log("cluster builds wait: %d frames, %d s" % [cf, (Time.get_ticks_msec() - tc) / 1000])
+		await _wait_for_shaders()
 		get_viewport().disable_3d = false
 		_log("cluster builds %s after %d frames, %.1f s" % ["done" if (int(RenderingServer.get_rendering_not_ready_reasons()) & cluster_flag) == 0 else "NOT done", cf, (Time.get_ticks_msec() - tc) / 1000.0])
 		_mem_log("after cluster builds")
@@ -11821,6 +11822,8 @@ func _shot_setup() -> void:
 	while snow != null and snow.has_method("is_updating") and snow.is_updating() and waited < 600:
 		await get_tree().process_frame
 		waited += 1
+	if get_viewport().disable_3d:
+		await _wait_for_shaders()
 	get_viewport().disable_3d = false
 	_log("shot: cover %s %d frames, far colours in %d, snow in %d" % ["settled in" if cover == null or cover.is_stream_idle() else "NOT SETTLED after", sw, bw, waited])
 	if landscape != null:
@@ -12340,3 +12343,17 @@ func _probe_multimesh(p_mm: MultiMesh, p_xform: Transform3D, p_from: Vector3, p_
 		if ib.intersects_segment(p_from, p_to):
 			hits += " [instance %d box %s%s]" % [k, ib, (" custom %s" % p_mm.get_instance_custom_data(k)) if p_mm.use_custom_data else ""]
 	return "" if hits == "" else "mesh %s %s%s" % [p_mm.mesh.resource_name, p_mm.mesh.resource_path, hits]
+
+
+# What a loading screen does before it lets the picture through: waits until every shader that the scene has asked for is
+# compiled (with an empty cache, one of the water's takes over 30 s, and a draw that needs it would stand still that long).
+# Eight clear frames in a row, since one shader's end can ask for the next. --shader-wait=S caps it (600 s).
+func _wait_for_shaders() -> void:
+	var flag: int = RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+	var limit_ms := float(args.get("shader-wait", "600")) * 1000.0
+	var t := Time.get_ticks_msec()
+	var clear := 0
+	while clear < 8 and Time.get_ticks_msec() - t < limit_ms:
+		await get_tree().process_frame
+		clear = clear + 1 if (int(RenderingServer.get_rendering_not_ready_reasons()) & flag) == 0 else 0
+	_log("shaders %s after %.1f s" % ["ready" if clear >= 8 else "NOT ready", (Time.get_ticks_msec() - t) / 1000.0])

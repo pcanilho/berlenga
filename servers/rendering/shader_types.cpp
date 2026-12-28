@@ -759,6 +759,16 @@ ShaderTypes::ShaderTypes() {
 		func.return_type = ShaderLanguage::TYPE_FLOAT;
 		shader_modes[RSE::SHADER_SKY].functions["sky"].stage_functions["far_panorama_depth"] = func;
 	}
+	// The quarter resolution pass as a table of directions (rendering/environment/sky/mobile/quarter_res_table): its size in
+	// texels, 0 in a pass that has none. The pass then draws the direction the shader chose for each texel.
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["QUARTER_RES_TABLE"] = constt(ShaderLanguage::TYPE_VEC2);
+	{
+		// quarter_res_table(uv): what the shader's quarter resolution pass wrote there, filtered, repeating across.
+		ShaderLanguage::StageFunctionInfo func;
+		func.arguments.push_back(ShaderLanguage::StageFunctionInfo::Argument("uv", ShaderLanguage::TYPE_VEC2));
+		func.return_type = ShaderLanguage::TYPE_VEC4;
+		shader_modes[RSE::SHADER_SKY].functions["sky"].stage_functions["quarter_res_table"] = func;
+	}
 	{
 		// Early ray termination across the segments of a segmented march (docs/ideas/async-sky.md): publishes this
 		// segment's own running transmittance and returns the product of the running transmittances of the segments

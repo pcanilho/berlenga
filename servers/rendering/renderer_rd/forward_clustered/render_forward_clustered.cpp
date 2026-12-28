@@ -1152,6 +1152,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
 				RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
 				const uint64_t stall_t0 = _pipeline_stall_log() ? OS::get_singleton()->get_ticks_usec() : 0;
+				uint64_t stall_asked_usec = 0;
+				uint64_t stall_begun_usec = 0;
+				if (_pipeline_stall_log()) {
+					shader->pipeline_hash_map.get_compilation_times(pipeline_hash, stall_asked_usec, stall_begun_usec);
+				}
 				const bool stall_submitted = _pipeline_stall_log() && shader->pipeline_hash_map.was_compilation_submitted(pipeline_hash);
 				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader || _ubershaders_skipped(), pipeline_source);
 				if (_pipeline_stall_log() && pipeline_key.ubershader) {
@@ -1168,7 +1173,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 							precompile_fb = _get_color_framebuffer_format_for_pipeline(_render_buffers_get_preferred_color_format(), _render_buffers_can_be_storage(), RD::TextureSamples(global_pipeline_data_required.texture_samples), f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR, f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS, (f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW) ? 2 : 1);
 							fb_samples = int(RD::get_singleton()->framebuffer_format_get_texture_samples(pipeline_key.framebuffer_format_id, 0));
 						}
-						print_line(vformat("PIPELINE_STALL %.1f ms version %d color_pass_flags %d framebuffer_format %d (precompile %d, samples %d) pass_mode %d screen_readers_only %d peel_front %d front_face %d primitive %d vertex_format %d color_split %d own_depth %d precompiled %d shader '%s' (%d chars) '%s'", stall_usec / 1000.0, int(pipeline_key.version), int(pipeline_key.color_pass_flags), int64_t(pipeline_key.framebuffer_format_id), int64_t(precompile_fb), fb_samples, int(p_pass_mode), int(p_params->screen_readers_only), int(peel_front_pass), int(pipeline_key.front_face), int(pipeline_key.primitive_type), int64_t(pipeline_key.vertex_format_id), int(pipeline_key.color_split), int(pipeline_key.own_depth), int(stall_submitted), shader->path.is_empty() ? String("<generated>") : shader->path, shader->code.length(), shader->code.substr(0, 120).replace("\n", " ").replace("\t", " ")));
+						const String asked = !stall_submitted ? String("not asked for before") : vformat("asked for %.2f s before, %s", (stall_t0 - stall_asked_usec) / 1000000.0, stall_begun_usec == 0 ? String("still queued") : vformat("begun %.2f s before", (stall_t0 - stall_begun_usec) / 1000000.0));
+						print_line(vformat("PIPELINE_STALL %.1f ms (%s) version %d color_pass_flags %d framebuffer_format %d (precompile %d, samples %d) pass_mode %d screen_readers_only %d peel_front %d front_face %d primitive %d vertex_format %d color_split %d own_depth %d precompiled %d shader '%s' (%d chars) '%s'", stall_usec / 1000.0, asked, int(pipeline_key.version), int(pipeline_key.color_pass_flags), int64_t(pipeline_key.framebuffer_format_id), int64_t(precompile_fb), fb_samples, int(p_pass_mode), int(p_params->screen_readers_only), int(peel_front_pass), int(pipeline_key.front_face), int(pipeline_key.primitive_type), int64_t(pipeline_key.vertex_format_id), int(pipeline_key.color_split), int(pipeline_key.own_depth), int(stall_submitted), shader->path.is_empty() ? String("<generated>") : shader->path, shader->code.length(), shader->code.substr(0, 120).replace("\n", " ").replace("\t", " ")));
 					}
 				}
 
@@ -2225,7 +2231,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		}
 
 		// A MultiMesh whose records fade per record on the GPU (step 4) stays opaque: the cull pass dithers each record.
-		if ((inst->fade_near || inst->fade_far) && !_mm_cull_record_ranges(inst)) {
+		if ((inst->fade_near || inst->fade_far) && !inst->fade_records_only && !_mm_cull_record_ranges(inst)) {
 			float fade_dist = inst->transformed_aabb.get_center().distance_to(p_render_data->scene_data->cam_transform.origin);
 			// Use `smoothstep()` to make opacity changes more gradual and less noticeable to the player.
 			if (inst->fade_far && fade_dist > inst->fade_far_begin) {
@@ -3338,9 +3344,9 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 		}
 
 		RD::get_singleton()->draw_command_begin_label("MetalFX Temporal");
-		// Scale to ±0.5.
-		Vector2 jitter = p_render_data->scene_data->taa_jitter * 0.5f;
-		jitter *= Vector2(1.0, -1.0); // Flip y-axis as bottom left is origin.
+		RENDER_TIMESTAMP("MetalFX Temporal");
+		// In pixels of the input, within ±0.5, as MTLFXTemporalScaler and FSR 2 above take it.
+		const Vector2 jitter = p_render_data->scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
 
 		for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 			RendererRD::MFXTemporalEffect::Params params;
@@ -10471,7 +10477,7 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 
 	const RID sky_texture = _update_cloud_sky();
 
-	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || render_base_uniform_set_depth.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set_depth) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture_bound != light_storage->directional_volume_shadow_get_texture() || smoke_shadow_bound[0] != light_storage->directional_smoke_shadow_get_texture(0) || smoke_shadow_bound[1] != light_storage->directional_smoke_shadow_get_texture(1) || gas_glow_texture_bound != light_storage->gas_glow_get_texture() || cloud_sky_texture_bound != sky_texture) {
+	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || render_base_uniform_set_depth.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set_depth) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture_bound != light_storage->directional_volume_shadow_get_texture() || smoke_shadow_bound[0] != light_storage->directional_smoke_shadow_get_texture(0) || smoke_shadow_bound[1] != light_storage->directional_smoke_shadow_get_texture(1) || lamp_smoke_shadows_bound != light_storage->lamp_smoke_shadows_get_texture() || gas_glow_texture_bound != light_storage->gas_glow_get_texture() || cloud_sky_texture_bound != sky_texture) {
 		if (render_base_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set)) {
 			RD::get_singleton()->free_rid(render_base_uniform_set);
 		}
@@ -10713,6 +10719,10 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 		for (int k = 0; k < 2; k++) {
 			smoke_shadow_bound[k] = light_storage->directional_smoke_shadow_get_texture(k);
 			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 27 + k, smoke_shadow_bound[k]));
+		}
+		lamp_smoke_shadows_bound = light_storage->lamp_smoke_shadows_get_texture();
+		if (smoke_shadow_max_lamps > 0) {
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 29, lamp_smoke_shadows_bound));
 		}
 
 		render_base_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, scene_shader.default_shader_rd, SCENE_UNIFORM_SET);
@@ -13097,6 +13107,10 @@ void RenderForwardClustered::enable_features(BitField<FeatureBits> p_feature_bit
 
 	if (p_feature_bits.has_flag(FEATURE_VRS_BIT)) {
 		gi.enable_vrs_shader_group();
+	}
+
+	if (p_feature_bits.has_flag(FEATURE_FOG_ATOMICS_BIT)) {
+		RendererRD::Fog::get_singleton()->enable_atomics_shader_group();
 	}
 }
 

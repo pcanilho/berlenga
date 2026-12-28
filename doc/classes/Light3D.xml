@@ -168,6 +168,10 @@
 		</member>
 		<member name="shadow_transmittance_bias" type="float" setter="set_param" getter="get_param" default="0.05">
 		</member>
+		<member name="smoke_shadow_enabled" type="bool" setter="set_smoke_shadow_enabled" getter="is_smoke_shadow_enabled" default="false">
+			If [code]true[/code], particle smoke casts a soft shadow in this light, onto the scene and onto the smoke itself: [GPUParticles3D], [CPUParticles3D] and [MultiMeshInstance3D] nodes with a [member GeometryInstance3D.transmittance_shadow_density]. Works without [member shadow_enabled].
+			Only for [OmniLight3D] and [SpotLight3D], with the Forward+ and Mobile renderers, and only with [member ProjectSettings.rendering/lights_and_shadows/smoke_shadows/max_lamps] above [code]0[/code]. For a [DirectionalLight3D], see [member ProjectSettings.rendering/lights_and_shadows/smoke_shadows/mode].
+		</member>
 	</members>
 	<constants>
 		<constant name="PARAM_ENERGY" value="0" enum="Param">
