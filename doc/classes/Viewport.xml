@@ -580,7 +580,7 @@
 			The amount of scaling can be set using [member scaling_3d_scale]. To determine the minimum input scale, use the [method RenderingDevice.limit_get] method with [constant RenderingDevice.LIMIT_METALFX_TEMPORAL_SCALER_MIN_SCALE].
 			Values less than [code]1.0[/code] will result in the viewport being upscaled using MetalFX. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use MetalFX at native resolution as a TAA solution.
 			More information: [url=https://developer.apple.com/documentation/metalfx]MetalFX[/url].
-			[b]Note:[/b] Only supported when the Metal rendering driver is in use, which limits this scaling mode to macOS and iOS.
+			[b]Note:[/b] Only supported when the Metal rendering driver is in use, which limits this scaling mode to macOS and iOS. Supported by the Forward+ and Mobile renderers.
 		</constant>
 		<constant name="SCALING_3D_MODE_NEAREST" value="5" enum="Scaling3DMode">
 			Use nearest-neighbor filtering for the viewport's 3D buffer. This looks crisper than [constant SCALING_3D_MODE_BILINEAR] and has no additional rendering cost. The amount of scaling can be set using [member scaling_3d_scale]. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] disables scaling.
@@ -593,7 +593,11 @@
 			Use Snapdragon Game Super Resolution 1 upscaling for the viewport's 3D buffer: one fragment pass with edge-adaptive sharpening, suited to tile-based mobile GPUs. The amount of scaling can be set using [member scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using GSR. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] disables scaling.
 			[b]Note:[/b] Only supported by the Forward+ and Mobile renderers. With [member ProjectSettings.rendering/scaling_3d/dynamic_resolution] on the Mobile renderer, the render size moves under GSR every frame.
 		</constant>
-		<constant name="SCALING_3D_MODE_MAX" value="8" enum="Scaling3DMode">
+		<constant name="SCALING_3D_MODE_GSR2" value="8" enum="Scaling3DMode">
+			Use Snapdragon Game Super Resolution 2 upscaling for the viewport's 3D buffer: a temporal upscaler in two draws over the screen, suited to tile-based mobile GPUs. It gathers the detail of several frames, so thin geometry crawls and flickers less than under the spatial upscalers. The amount of scaling can be set using [member scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using GSR 2. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use GSR 2 at native resolution as a TAA solution. MSAA is not used with it.
+			[b]Note:[/b] Only supported by the Mobile renderer. Forward+ uses FSR 2 in its place, and the Mobile renderer uses GSR 2 in place of FSR 2.
+		</constant>
+		<constant name="SCALING_3D_MODE_MAX" value="9" enum="Scaling3DMode">
 			Represents the size of the [enum Scaling3DMode] enum.
 		</constant>
 		<constant name="MSAA_DISABLED" value="0" enum="MSAA">

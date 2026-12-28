@@ -1,0 +1,100 @@
+# Temporal upscaling on the Mobile renderer
+
+`Viewport.scaling_3d_mode` on Mobile takes two temporal upscalers: Snapdragon GSR 2 (`SCALING_3D_MODE_GSR2`, any
+Vulkan or Metal device) and MetalFX (`SCALING_3D_MODE_METALFX_TEMPORAL`, where the device has it). A spatial upscaler
+sees one frame, so fine geometry crawls as the camera moves; a temporal one adds up the samples of several jittered
+frames.
+
+## What others ship (checked December 2026)
+
+| Technique | Fit for the Mobile renderer |
+| --- | --- |
+| [MetalFX temporal](https://developer.apple.com/videos/play/wwdc2025/211) (Apple) | Taken on Apple devices. The scaler takes an input that is a part of its texture, which dynamic resolution needs. |
+| [Snapdragon GSR 2](https://github.com/SnapdragonGameStudios/snapdragon-gsr) (Qualcomm, BSD-3-Clause) | Taken elsewhere, the two-pass fragment version: Qualcomm recommends it for phones, 0.9 to 1.1 ms to 1260x2800 on a Snapdragon 8 Gen 3 against 1.8 to 2.4 for the compute versions. Runs on any vendor's GPU. *Neverness to Everness* ships it ([GDC 2026 recap](https://www.qualcomm.com/developer/blog/2026/05/snapdragon-game-studios-developer-forum-gdc-2026-recap)). |
+| [Arm ASR](https://github.com/arm/accuracy-super-resolution-generic-library) (from FSR 2.2.2) | Compute, more passes. A later choice for Mali if GSR 2 costs more there than expected. |
+| FSR 2 | Compute, sized for desktop cards; Forward+ keeps it. On Mobile the mode becomes GSR 2. |
+| Arm Neural Super Sampling, [Adreno Neural Fusion](https://www.qualcomm.com/developer/blog/2026/09/introducing-adreno-neural-fusion-sdk-for-snapdragon-mobile-platforms) | Need the newest GPUs (Snapdragon 8 Elite Gen 6 and up for the second). Same inputs as here, so they can join later. |
+| Unity STP | Compute. Its motion vector order is the one used here: the camera's from depth, movers drawn over it. |
+| Mob-FGSR (SIGGRAPH 2024) | Frame generation with super resolution, about 1.7 ms on a Snapdragon 8 Gen 3. Research code. |
+
+## How a frame goes
+
+1. The projection is jittered and textures get the mip bias, as in Forward+.
+2. The opaque and transparent passes run unchanged. Their depth is stored, as a later pass reads it.
+3. **Motion Vectors**: of the opaque list, only what moves by itself is drawn again, into an RG16F target cleared to -1
+   and tested against the finished depth. That is: a transform set this frame, vertices skinned or blended this frame,
+   particles, a MultiMesh written since the last frame, and materials whose vertices or cut-outs follow `TIME`. Skipped
+   when nothing does.
+4. **GSR 2 Convert**: the camera's motion from the depth where the target still says -1, the nearest depth of a 3x3 block
+   for silhouettes, and the edge term. For MetalFX the same shader writes the plain motion (**Camera Motion**).
+5. **GSR 2 Upscale** or **MetalFX Temporal**, before depth of field, glow and tonemapping, which then run at the output size.
+
+Two changes to Qualcomm's second pass, each measured below:
+
+- **History through a Catmull-Rom filter** in five bilinear taps (Jimenez, "Filmic SMAA", SIGGRAPH 2016) where the picture
+  moves. The original's single bilinear tap softens a moving picture a little every frame.
+- **Velocity rejection** (as in Unity's HDRP). What a mover uncovers holds the mover in its history, and the clamp to the
+  colours around lets part of it through where the background has detail, for eight frames and more. The first pass now
+  writes how far each pixel moved by itself, and where that differs from the last frame's, the mean of the colours around
+  takes the history's place. Without the camera's part, so a jerky camera loses nothing. Costs one fetch, and a second
+  motion texture once something has moved.
+
+The last output is the history: the two textures change places every frame. Only depth of field, which draws over the
+picture, needs a copy.
+
+With the mode off, none of these passes exist and no shader or pipeline of theirs is compiled.
+
+Not covered, as in Forward+: transparent surfaces have no motion of their own (they take that of what is behind them).
+A headset keeps to its own reprojection and gets bilinear scaling.
+
+## Where a mode is not available
+
+- MetalFX temporal without support for it: MetalFX spatial where there is that, else GSR 2.
+- MetalFX temporal at a scale outside the device's limits: GSR 2.
+- FSR 2 on Mobile: GSR 2. GSR 2 on Forward+: FSR 2.
+
+## Dynamic resolution
+
+Both work with `rendering/scaling_3d/dynamic_resolution`: a frame draws a part of the buffers, and the upscaler is told its
+size. The history is at the output size, so nothing is lost when the part changes. MetalFX is held to the scaler's own limits.
+
+## Seeing that it runs
+
+`RenderingServer.get_perf_feature_counters()`: `temporal_upscales` counts upscaled frames since the start, `object_motion_draws` of
+`object_motion_listed` is how many of the opaque draws were drawn again for their motion. The passes have GPU timestamps
+of their own (the names in bold above).
+
+## Measured (28 December 2026, lavapipe, `docs/bench/mobile_upscaling`, 960x540, 60% per axis)
+
+Against the same frames at twice the size with 4x MSAA, by `tools/upscaling_compare.py`: psnr in dB (higher is closer), crawl
+is how much the error of a 4x4 block changes between frames (lower is steadier), and the share of pixels far off.
+
+| | still camera, movers | panning camera | walking camera |
+| --- | --- | --- | --- |
+| Full size, no upscaling | 28.1 / 0.18 / 2.1% | 28.2 / 1.45 / 2.0% | 28.2 / 1.30 / 2.0% |
+| FSR 1 | 24.3 / 0.29 / 4.6% | 24.5 / 3.07 / 4.4% | 24.2 / 2.85 / 4.6% |
+| GSR 2 as Qualcomm has it | | 26.0 / 2.74 / 3.1% | 25.6 / 2.00 / 3.3% |
+| with the history filter | 27.2 / 0.59 / 2.7% | 26.8 / 2.44 / 2.7% | 26.4 / 1.74 / 2.8% |
+| with velocity rejection too (shipped) | 27.6 / 0.55 / 2.3% | 26.8 / 2.43 / 2.6% | 26.5 / 1.73 / 2.7% |
+
+- With a still camera a spatial upscaler shows the same wrong picture every frame, so its crawl is only the movers'. GSR 2's is
+  the jitter on wires thinner than a pixel.
+- Controls: the jitter's y turned round gives 24.6 dB for a still view in place of 27.6; movers left out of the motion pass
+  smear, 26.1 dB in place of 27.2 at that step.
+- Dynamic resolution at 80% of a 75% buffer gives 26.8 / 2.42 / 2.6%, what 60% alone gives.
+- 5 of 20 opaque draws are redrawn for their motion: the two boxes, the skinned tube, the MultiMesh and the swaying leaves. The
+  fences, wires and floor are not. A MultiMesh of 3000 culled on the GPU (`--crowd`) works the same.
+- With the mode off or FSR 1, 16 pictures with glow, glass and depth of field are byte for byte those of the engine before.
+
+Cost, counted by Arm's offline compiler (2026.7), not measured on a phone:
+
+| Longest path, cycles a pixel | Mali-G68 | Mali-G720 |
+| --- | --- | --- |
+| Convert, a pixel of the input | 1.3, with movers 2.1 | 1.0, with movers 1.1 |
+| Upscale, a pixel of the output | 8.9 (6.0 without the two changes) | 3.9 (3.0) |
+
+At 1080x2340 from 60% that is about 6.4 ms on a Galaxy A35 (3.8 billion cycles a second, the rate that matched its SSAO). It has
+to be won back by the 64% of pixels not shaded, which a scene that is limited by its vertices or the CPU does not do.
+
+Open: GPU times on an iPhone (MetalFX) and on Android phones, and the picture on Apple hardware. The Metal code is type-checked
+only.

@@ -212,6 +212,12 @@ Comment: Snapdragon Game Super Resolution 1 (port)
 Copyright: 2023-2025, Qualcomm Innovation Center, Inc.
 License: BSD-3-clause
 
+Files: servers/rendering/renderer_rd/shaders/effects/gsr2_convert.glsl
+ servers/rendering/renderer_rd/shaders/effects/gsr2_upscale.glsl
+Comment: Snapdragon Game Super Resolution 2 (port)
+Copyright: 2024, Qualcomm Innovation Center, Inc.
+License: BSD-3-clause
+
 Files: thirdparty/angle/*
 Comment: ANGLE
 Copyright: 2018, The ANGLE Project Authors.

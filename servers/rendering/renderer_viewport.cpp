@@ -240,9 +240,11 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			// under a spatial upscaler that reads a part of its input (FSR 1, GSR 1): kept at scale 1, and skipped by the
 			// post-process pass while the render size is the output size.
 			p_viewport->dynres_configured = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution");
+			const String rendering_method = OS::get_singleton()->get_current_rendering_method();
+			const bool mobile = rendering_method == "mobile";
 			const bool mobile_dynres = p_viewport->dynres_configured && upscaler_available &&
 					(scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR) &&
-					OS::get_singleton()->get_current_rendering_method() == "mobile";
+					mobile;
 			if (!mobile_dynres && (!upscaler_available || (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_SPATIAL)) && scaling_3d_scale >= (1.0 - EPSILON) && scaling_3d_scale <= (1.0 + EPSILON)) {
 				// No 3D scaling for spatial modes? Ignore scaling mode, this just introduces overhead.
 				// - Mobile can't perform optimal path
@@ -252,18 +254,27 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
 			}
 
-			if (scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_OFF && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST && OS::get_singleton()->get_current_rendering_method() == "gl_compatibility") {
+			if (scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_OFF && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST && rendering_method == "gl_compatibility") {
 				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR;
 				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 				WARN_PRINT_ONCE("MetalFX, FSR and GSR upscaling are not supported in the Compatibility renderer. Falling back to bilinear scaling.");
 			}
 
-			// FSR 1 and GSR 1 run on Mobile (spatial, after the tonemap); the temporal upscalers need motion vectors and
-			// history that the Mobile renderer does not keep.
-			if ((scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) && OS::get_singleton()->get_current_rendering_method() == "mobile") {
+			// The temporal upscalers of the Mobile renderer (docs/ideas/mobile-temporal-upscaling.md) are MetalFX and GSR 2,
+			// for one view; FSR 2 is Forward+'s, whose compute passes are not made for phones.
+			const RSE::ViewportScaling3DMode renderer_temporal_mode = mobile ? RSE::VIEWPORT_SCALING_3D_MODE_GSR2 : RSE::VIEWPORT_SCALING_3D_MODE_FSR2;
+			const String renderer_temporal_name = mobile ? "GSR 2" : "FSR 2";
+			if (mobile && scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL && p_viewport->view_count != 1) {
 				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR;
 				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
-				WARN_PRINT_ONCE("MetalFX temporal and FSR 2 upscaling are not supported in the Mobile renderer. Falling back to bilinear scaling.");
+				WARN_PRINT_ONCE("The Mobile renderer's temporal upscaling does not support a headset's views. Falling back to bilinear scaling.");
+			}
+			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 && mobile) {
+				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_GSR2;
+				WARN_PRINT_ONCE("FSR 2 upscaling is only supported in the Forward+ renderer. Using GSR 2, the Mobile renderer's temporal upscaler, instead.");
+			} else if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR2 && !mobile) {
+				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_FSR2;
+				WARN_PRINT_ONCE("GSR 2 upscaling is only supported in the Mobile renderer. Using FSR 2 instead.");
 			}
 
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL && !RD::get_singleton()->has_feature(RD::SUPPORTS_METALFX_TEMPORAL)) {
@@ -273,8 +284,8 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 					scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL;
 					WARN_PRINT_ONCE("MetalFX temporal upscaling is not supported by the current renderer or hardware. Falling back to MetalFX Spatial scaling.");
 				} else {
-					scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_FSR2;
-					WARN_PRINT_ONCE("MetalFX upscaling is not supported by the current renderer or hardware. Falling back to FSR 2 scaling.");
+					scaling_3d_mode = renderer_temporal_mode;
+					WARN_PRINT_ONCE(vformat("MetalFX upscaling is not supported by the current renderer or hardware. Falling back to %s scaling.", renderer_temporal_name));
 				}
 				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 			}
@@ -291,12 +302,17 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				double min_scale = (double)RD::get_singleton()->limit_get(RD::LIMIT_METALFX_TEMPORAL_SCALER_MIN_SCALE) / 1000'000.0;
 				double max_scale = (double)RD::get_singleton()->limit_get(RD::LIMIT_METALFX_TEMPORAL_SCALER_MAX_SCALE) / 1000'000.0;
 				if ((double)scaling_3d_scale < min_scale || (double)scaling_3d_scale > max_scale) {
-					scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_FSR2;
-					WARN_PRINT_ONCE(vformat("MetalFX temporal upscaling scale is outside limits; scale must be between %f and %f. Falling back to FSR 2 3D resolution scaling.", min_scale, max_scale));
+					scaling_3d_mode = renderer_temporal_mode;
+					WARN_PRINT_ONCE(vformat("MetalFX temporal upscaling scale is outside limits; scale must be between %f and %f. Falling back to %s 3D resolution scaling.", min_scale, max_scale, renderer_temporal_name));
 				} else if (msaa_3d != RSE::VIEWPORT_MSAA_DISABLED) {
 					WARN_PRINT_ONCE("MetalFX temporal upscaling does not support 3D MSAA. Disabling 3D MSAA internally.");
 					msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
 				}
+			}
+
+			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR2 && msaa_3d != RSE::VIEWPORT_MSAA_DISABLED && scaling_3d_scale < (1.0 + EPSILON)) {
+				WARN_PRINT_ONCE("GSR 2 upscaling does not support 3D MSAA. Disabling 3D MSAA internally.");
+				msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
 			}
 
 			bool scaling_3d_is_not_bilinear = scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_OFF && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR;
@@ -348,6 +364,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL:
 				case RSE::VIEWPORT_SCALING_3D_MODE_FSR:
 				case RSE::VIEWPORT_SCALING_3D_MODE_GSR:
+				case RSE::VIEWPORT_SCALING_3D_MODE_GSR2:
 				case RSE::VIEWPORT_SCALING_3D_MODE_FSR2:
 				case RSE::VIEWPORT_SCALING_3D_MODE_DLSS:
 					target_width = p_viewport->size.width;
@@ -465,11 +482,12 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_h
 		return !force_scales.is_empty();
 	}();
 	// The upscaler must take an input subrect: DLSS (sl::Extent on its inputs, dlss.cpp), and on the Mobile renderer the
-	// spatial upscalers that read a part of their input, FSR 1 and GSR 1 (docs/ideas/mobile-thermal-scaling.md).
+	// spatial upscalers that read a part of their input, FSR 1 and GSR 1 (docs/ideas/mobile-thermal-scaling.md), and the
+	// temporal ones, GSR 2 and MetalFX (docs/ideas/mobile-temporal-upscaling.md).
 	static const bool mobile = OS::get_singleton()->get_current_rendering_method() == "mobile";
 	const RSE::ViewportScaling3DMode mode = p_viewport->scaling_3d_mode_used;
 	const bool subrect_upscaler = p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS ||
-			(mobile && (mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR));
+			(mobile && (mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR || mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR2 || mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL));
 	// A headset's views on Mobile need no upscaler: without scaling the part is drawn straight into the headset's image,
 	// and its interface shows only that part (XRInterface::set_drawn_region), as Meta's and Unity's do.
 	const bool headset_part = mobile && p_headset_shows_part && mode == RSE::VIEWPORT_SCALING_3D_MODE_OFF;
@@ -488,7 +506,7 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_h
 			} else if (p_viewport->view_count != 1 && !views_fit) {
 				off = mode == RSE::VIEWPORT_SCALING_3D_MODE_OFF ? "the headset's interface can't show a part of its image" : "with a headset, leave the 3D scale at 1, or use FSR 1 or GSR 1";
 			} else if (!views_fit) {
-				off = "the upscaler is not DLSS (Mobile: FSR 1 or GSR 1)";
+				off = "the upscaler is not DLSS (Mobile: FSR 1, GSR 1, GSR 2 or MetalFX temporal)";
 			}
 		}
 		if (off && off != last_off) {
@@ -551,6 +569,11 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_h
 		}
 	}
 #endif
+	if (mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) {
+		// Never below what the scaler accepts, with the two pixels the size's rounding may take.
+		const double scaler_min = double(RD::get_singleton()->limit_get(RD::LIMIT_METALFX_TEMPORAL_SCALER_MIN_SCALE)) / 1000'000.0;
+		min_scale = MAX(min_scale, MAX(float((p_viewport->size.width * scaler_min + 2.0) / internal.x), float((p_viewport->size.height * scaler_min + 2.0) / internal.y)));
+	}
 	min_scale = MIN(min_scale, 1.0f);
 	max_scale = MAX(max_scale, min_scale);
 	const float budget_ms = 1000.0f / target_fps * (1.0f - headroom);
@@ -1449,12 +1472,9 @@ void RendererViewport::viewport_set_scaling_3d_mode(RID p_viewport, RSE::Viewpor
 		return;
 	}
 	if (rendering_method != "forward_plus") {
-		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2) {
-			WARN_PRINT_ONCE_ED("FSR2 3D scaling is only available when using the Forward+ renderer.");
-			return;
-		}
-		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) {
-			WARN_PRINT_ONCE_ED("MetalFX Temporal 3D scaling is only available when using the Forward+ renderer.");
+		// Mobile has temporal upscalers of its own, MetalFX and GSR 2, which stands in for FSR 2 (_configure_3d_render_buffers()).
+		if (rendering_method != "mobile" && (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || p_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || p_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR2)) {
+			WARN_PRINT_ONCE_ED("FSR 2, GSR 2 and MetalFX temporal 3D scaling are only available when using the Forward+ or Mobile renderer.");
 			return;
 		}
 		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {

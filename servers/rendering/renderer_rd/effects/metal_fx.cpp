@@ -147,6 +147,11 @@ MFXTemporalContext *MFXTemporalEffect::create_context(CreateParams p_params) con
 	desc->setDepthTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.depth_format));
 	desc->setMotionTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.motion_format));
 	desc->setAutoExposureEnabled(false);
+	if (p_params.dynamic_content) {
+		desc->setInputContentPropertiesEnabled(true);
+		desc->setInputContentMinScale(MIN(float(p_params.output_size.width) / float(p_params.input_size.width), float(p_params.output_size.height) / float(p_params.input_size.height)));
+		desc->setInputContentMaxScale(p_params.content_max_scale);
+	}
 
 	desc->setOutputTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.output_format));
 
@@ -167,6 +172,7 @@ void MFXTemporalEffect::process(RendererRD::MFXTemporalContext *p_ctx, RendererR
 			RDD::TextureID(RD::get_singleton()->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.motion)),
 			p_params.exposure.is_valid() ? RDD::TextureID(RD::get_singleton()->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.exposure)) : RDD::TextureID(),
 			p_params.jitter_offset,
+			p_params.content_size,
 			RDD::TextureID(RD::get_singleton()->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.dst)),
 			*p_ctx,
 			p_params.reset);
@@ -202,6 +208,12 @@ void MFXTemporalEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_b
 	scaler->setExposureTexture(exposure);
 	scaler->setJitterOffsetX(p_userdata->jitter_offset.x);
 	scaler->setJitterOffsetY(p_userdata->jitter_offset.y);
+	if (p_userdata->content_size != Size2i()) {
+		scaler->setInputContentWidth((NS::UInteger)p_userdata->content_size.width);
+		scaler->setInputContentHeight((NS::UInteger)p_userdata->content_size.height);
+		scaler->setMotionVectorScaleX(p_userdata->content_size.width);
+		scaler->setMotionVectorScaleY(p_userdata->content_size.height);
+	}
 	scaler->setOutputTexture(dst_texture);
 	MTLFX::TemporalScaler *s = static_cast<MTLFX::TemporalScaler *>(scaler);
 	MTL3::MDCommandBuffer *cmd = (MTL3::MDCommandBuffer *)(p_command_buffer.id);
