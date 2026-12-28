@@ -744,6 +744,7 @@ float gas_light_transmittance(vec3 p_vertex, vec3 p_light, float p_radius) {
 	return 1.0;
 }
 
+#include "../smoke_shadow_lamps_inc.glsl"
 #include "../scene_forward_lights_inc.glsl"
 
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)

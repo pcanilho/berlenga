@@ -450,6 +450,10 @@ cloud_sky_data;
 // The particle smoke's transmittance map along the sun (LightStorage::SmokeShadow; smoke_shadow_inc.glsl).
 layout(set = 0, binding = 27) uniform texture2D smoke_shadow_a;
 layout(set = 0, binding = 28) uniform texture2D smoke_shadow_b;
+#ifdef LAMP_SMOKE_SHADOWS
+// The particle smoke's shadow maps of omni and spot lights (LightStorage::LampSmokeShadow; smoke_shadow_lamps_inc.glsl).
+layout(set = 0, binding = 29) uniform texture2D lamp_smoke_shadow_atlas;
+#endif
 /* Set 1: Render Pass (changes per render pass) */
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {

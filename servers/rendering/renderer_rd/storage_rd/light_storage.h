@@ -67,6 +67,7 @@ private:
 		bool shadow = false;
 		bool negative = false;
 		bool reverse_cull = false;
+		bool smoke_shadow = false;
 		RSE::LightBakeMode bake_mode = RSE::LIGHT_BAKE_DYNAMIC;
 		uint32_t max_sdfgi_cascade = 2;
 		uint32_t cull_mask = 0xFFFFFFFF;
@@ -301,6 +302,24 @@ private:
 		uint64_t frame = 0;
 	} smoke_shadow;
 	RID smoke_shadow_empty;
+
+public:
+	// The shadows of omni and spot lights through particle smoke: an atlas of small maps, two tiles in a row for each
+	// light, drawn each frame by RendererRD::SmokeShadow (docs/ideas/smoke-shadows-lamps.md).
+	struct LampSmokeShadow {
+		RID light_instance;
+		Basis world_to_lamp; // A rotation; the lamp looks along its -z.
+		float cone_scale = 0.0f; // 1 / tan(half the cone's half angle) for a spot light in one tile, 0 for both halves.
+		float fade = 0.0f;
+	};
+	static constexpr uint32_t MAX_LAMP_SMOKE_SHADOWS = 4;
+
+private:
+	struct LampSmokeShadows {
+		RID texture; // 2D, RGBA16F
+		LampSmokeShadow lamps[MAX_LAMP_SMOKE_SHADOWS]; // By row; empty ones have no light.
+		uint64_t frame = 0;
+	} lamp_smoke_shadows;
 	// The light the medium of the volume shadow scatters onto the surfaces around it: a mipmapped 3D texture over it
 	// (rgb: the light it scatters times its opacity, a: its opacity), which the opaque pass cone-traces for the
 	// light reaching a surface from the medium and how much of the sky the medium hides, and how much of a point or
@@ -622,6 +641,7 @@ public:
 	virtual void light_set_cull_mask(RID p_light, uint32_t p_mask) override;
 	virtual void light_set_distance_fade(RID p_light, bool p_enabled, float p_begin, float p_shadow, float p_length) override;
 	virtual void light_set_reverse_cull_face_mode(RID p_light, bool p_enabled) override;
+	virtual void light_set_smoke_shadow(RID p_light, bool p_enabled) override;
 	virtual void light_set_shadow_caster_mask(RID p_light, uint32_t p_caster_mask) override;
 	virtual uint32_t light_get_shadow_caster_mask(RID p_light) const override;
 	virtual void light_set_shadow_renderers(RID p_light, BitField<RSE::ShadowRenderer> p_renderers) override;
@@ -757,6 +777,13 @@ public:
 		ERR_FAIL_NULL_V(light, 0.0);
 
 		return light->param[RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS];
+	}
+
+	_FORCE_INLINE_ bool light_has_smoke_shadow(RID p_light) const {
+		const Light *light = light_owner.get_or_null(p_light);
+		ERR_FAIL_NULL_V(light, false);
+
+		return light->smoke_shadow;
 	}
 
 	virtual bool light_get_reverse_cull_face_mode(RID p_light) const override {
@@ -1388,6 +1415,9 @@ public:
 	// bound but casts nothing, an empty p_texture_a releases them.
 	void directional_smoke_shadow_set(RID p_light, RID p_texture_a, RID p_texture_b, const Transform3D &p_world_to_map, uint32_t p_mode, float p_depth_range);
 	RID directional_smoke_shadow_get_texture(int p_index); // 0: a, 1: b; a black 2D texture without one
+	// The smoke shadows of this frame's lamps, MAX_LAMP_SMOKE_SHADOWS of them, in the atlas p_texture.
+	void lamp_smoke_shadows_set(RID p_texture, const LampSmokeShadow *p_lamps);
+	RID lamp_smoke_shadows_get_texture(); // A black 2D texture without one.
 	void gas_glow_set(RID p_texture, const Transform3D &p_world_to_glow, float p_albedo, float p_anisotropy);
 	RID gas_glow_get_texture();
 	RID gas_glow_get_buffer();
