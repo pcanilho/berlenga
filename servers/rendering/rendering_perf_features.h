@@ -282,6 +282,11 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RATE_TILES, // Tiles of the picture that adaptive shading rates (rendering/vrs/mode) chose a rate for.
 	PERF_RATE_TILES_COARSE, // Of those, shaded at less than one fragment a pixel, but for the surfaces that keep full rate.
 	PERF_RATE_SHADED_PERCENT, // Fragments a hundred pixels ask for at those rates. The three are 0 where the device has none.
+	// Streamed geometry the raster draws from its pages (rendering/streaming/raster_pages).
+	PERF_PAGED_SURFACES, // Of the camera's opaque list.
+	PERF_PAGE_CLUSTERS_HELD_BACK, // Clusters of those the prepass left to its second phase: hidden in the last frame.
+	PERF_PAGE_CLUSTERS_TESTED, // Clusters the colour pass tested against the depth pyramid,
+	PERF_PAGE_CLUSTERS_HIDDEN, // those of them it did not draw.
 	PERF_FEATURE_MAX,
 };
 
@@ -301,6 +306,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_RT_GI = 1024,
 	PERF_READBACK_MOTION = 2048, // As PLANTS: over every moving surface.
 	PERF_READBACK_RATES = 4096,
+	PERF_READBACK_PAGE_CLUSTERS = 8192,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -606,12 +612,16 @@ inline Dictionary perf_features_get() {
 		"rate_tiles",
 		"rate_tiles_coarse",
 		"rate_shaded_percent",
+		"paged_surfaces",
+		"page_clusters_held_back",
+		"page_clusters_tested",
+		"page_clusters_hidden",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS | PERF_READBACK_RT_GI | PERF_READBACK_MOTION | PERF_READBACK_RATES, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS | PERF_READBACK_RT_GI | PERF_READBACK_MOTION | PERF_READBACK_RATES | PERF_READBACK_PAGE_CLUSTERS, std::memory_order_relaxed);
 	return counters;
 }

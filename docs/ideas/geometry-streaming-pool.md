@@ -68,8 +68,8 @@ which builds on PR 441's cluster LOD hierarchy.
 - `clas_pool`: cluster acceleration structures of resident groups that rays use, persistent allocator as nvpro's
   (scratch build, then one move; bit array of 128 B units). Shared with step 2's step 5 (cached DAG-level BLASes),
   which needs the same allocator. Setting `rendering/streaming/clas_pool_mb`.
-- Default **auto**: each pool = VRAM / 48, clamped 256 MB to 2 GB (4090: 512 MB each, Unreal's CLAS default; a 12 GB
-  card: 256 MB each). Within the content target of the VRAM doc (mesh and records 0.4 GB, AS and ray geometry 0.6 GB).
+- Default **auto**: `clas_pool` = VRAM / 48, clamped 256 MB to 2 GB (4090: 512 MB, Unreal's CLAS default; a 12 GB
+  card: 256 MB). `geometry_pool` = VRAM / 24 since 28 Dec (4090: about 970 MB; it was VRAM / 48, see "Hidden pages"). Within the content target of the VRAM doc (mesh and records 0.4 GB, AS and ray geometry 0.6 GB).
 - **Quality scaling** on both pools, Unreal 5.9's numbers: above 85% use the error threshold grows 2% a frame, below
   70% it shrinks back, never past 1 / 0.3 of the requested detail. The views ask for detail; the pools decide what
   fits. A view never waits: missing groups draw at their finest resident ancestor.
@@ -621,6 +621,34 @@ number says nothing about the mesh's own index buffer.
 
 The gate now also runs with the IDs on and asks for the same stills (`ids_differing_px=0`; every rock was a hole before).
 Its bench takes `--prepass=normals,motion` for the other versions; `BERLENGA_VIS_STATS=1` makes any prepass write the IDs.
+
+## Hidden pages (28 Dec)
+
+On the 4090 (28 Dec, settings otherwise as shipped) pages made the river valley's high view 6 ms faster and its floor 10 ms
+slower: the opaque pass there went from 15.2 to 23.4 ms and the prepass from 3.0 to 4.7 ms, with 1,835 page draws a frame. The
+high view hides little, the floor most of what is in the frustum.
+
+The page draws were written for two-phase occlusion against the depth pyramid (Karis, "Nanite", SIGGRAPH 2021; nvpro
+vk_lod_clusters), but the renderer only set it up when the meshlet path drew the opaque passes
+(`rendering/mesh_shading/meshlets` and `opaque_passes`, both off by default). A paged MultiMesh's cull job has no occlusion of
+its own either, as it leaves that to the clusters. So at default settings nothing hidden was ever skipped. Now a paged surface
+in the camera's opaque list is enough, with `rendering/mesh_shading/occlusion_culling` (on by default) as the switch. Three
+faults showed up once it ran:
+
+- The colour pass's pyramid was only built when some GPU-culled MultiMesh or cluster draw asked for it.
+- The prepass's second phase dropped a paged MultiMesh's clusters in a frame where the GPU culls had a second phase too.
+- `textureSize()` of a level that differs per invocation gets the first invocation's answer on llvmpipe, so clusters in view
+  were taken for hidden (101 pixels of sky in the bench). The size now comes from level 0.
+
+`RenderingServer.get_perf_feature_counters()` has `paged_surfaces`, `page_clusters_held_back`, `page_clusters_tested` and
+`page_clusters_hidden`. The bench takes `--wall`, `--copies` and `--step`; the gate's `hidden_differing_px` compares the
+test on and off with a camera that jumps aside every frame, and `hidden_clusters` shows that it ran.
+
+The pool: 486 MB (VRAM / 48) could not hold the high view even at the coarsest scale (4,224 pages wanted, 3,895 slots), and the
+floor (3,374) stayed above the 70% it takes for detail to come back. With 2 GB the high view settled at 813 MB at full
+detail, which VRAM / 24 holds below the 85% mark.
+
+Not timed on a 4090 yet. Copies wholly hidden still go through the traversal; only their clusters are rejected.
 
 ## Displaced surfaces and the error budget (23 Dec)
 
