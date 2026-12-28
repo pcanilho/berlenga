@@ -236,6 +236,7 @@ TEST_CASE("[SceneTree][MultiMesh] Takes the impostor of its animation, for the m
 	crowd->set_animated_instance_count(100);
 	CHECK(crowd->get_impostor().is_null());
 	CHECK_MESSAGE(crowd->get_impostor_distance() < 0.0f, "Nothing drawn yet.");
+	CHECK_MESSAGE(crowd->get_impostor_pixels() == -1.0f, "The project's.");
 	crowd->set_impostor_pixels(0.0f);
 	crowd->set_impostor(copy);
 	crowd->set_impostor_pixels(20.0f);

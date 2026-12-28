@@ -2247,7 +2247,7 @@ void ResourceImporterScene::get_internal_import_options(InternalImportCategory p
 			r_options->push_back(ImportOption(PropertyInfo(Variant::PACKED_STRING_ARRAY, "crowd_animation/animations"), PackedStringArray()));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::FLOAT, "crowd_animation/fps", PROPERTY_HINT_RANGE, "1,120,1"), 60.0f));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/root_motion_track"), ""));
-			r_options->push_back(ImportOption(PropertyInfo(Variant::BOOL, "crowd_animation/impostor", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_UPDATE_ALL_IF_MODIFIED), true));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::BOOL, "crowd_animation/impostor", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_UPDATE_ALL_IF_MODIFIED), false));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "crowd_animation/impostor_views", PROPERTY_HINT_RANGE, "1,64,1"), 16));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "crowd_animation/impostor_tilts", PROPERTY_HINT_RANGE, "1,16,1"), 3));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "crowd_animation/impostor_poses", PROPERTY_HINT_RANGE, "1,128,1"), 12));
@@ -3237,7 +3237,7 @@ Error ResourceImporterScene::_save_crowd_animation(const String &p_source_file, 
 	}
 	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Baking the crowd animation of \"%s\" failed.", p_mesh_instance->get_name()));
 
-	if (bool(p_settings.get("crowd_animation/impostor", true))) {
+	if (bool(p_settings.get("crowd_animation/impostor", false))) {
 		Ref<AnimatedImpostor> impostor;
 		impostor.instantiate();
 		impostor->set_views(p_settings.get("crowd_animation/impostor_views", 16));

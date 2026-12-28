@@ -3411,10 +3411,11 @@
 			<param index="0" name="multimesh" type="RID" />
 			<param index="1" name="cards" type="RID" />
 			<param index="2" name="clip_poses" type="PackedInt32Array" />
-			<param index="3" name="pixels_per_metre" type="float" />
-			<param index="4" name="fade" type="bool" />
+			<param index="3" name="pixels" type="float" />
+			<param index="4" name="height" type="float" />
+			<param index="5" name="fade" type="bool" />
 			<description>
-				Draws the far instances of a MultiMesh with a baked animation ([method multimesh_set_baked_animation]) as the instances of another MultiMesh, [param cards]. A meter of the instance has to cover fewer than [param pixels_per_metre] pixels. [param cards] needs [constant MULTIMESH_TRANSFORM_3D] with colors and custom data, room for an instance per animated instance, and the mesh of a card. The server writes its instances every frame: placement, color, and in the custom data's [code]x[/code] the pose to show and in its [code]y[/code] how far the card has faded in. [param clip_poses] holds, per clip, the number of its first pose and how many it has. With [param fade], the two are dithered into each other over a tenth of the distance. An empty [param cards] turns it off. See [AnimatedImpostor] and [member MultiMesh.impostor].
+				Draws the far instances of a MultiMesh with a baked animation ([method multimesh_set_baked_animation]) as the instances of another MultiMesh, [param cards]. An instance, [param height] meters tall in the mesh's space, has to cover fewer than [param pixels] pixels; negative takes [member ProjectSettings.rendering/mesh_lod/lod_change/crowd_impostor_pixels]. [param cards] needs [constant MULTIMESH_TRANSFORM_3D] with colors and custom data, room for an instance per animated instance, and the mesh of a card. The server writes its instances every frame: placement, color, and in the custom data's [code]x[/code] the pose to show and in its [code]y[/code] how far the card has faded in. [param clip_poses] holds, per clip, the number of its first pose and how many it has. With [param fade], the two are dithered into each other over a tenth of the distance. An empty [param cards] turns it off. See [AnimatedImpostor] and [member MultiMesh.impostor].
 			</description>
 		</method>
 		<method name="multimesh_set_mesh">

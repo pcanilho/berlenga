@@ -18,7 +18,7 @@ extends Node3D
 #   --pan=DEG          turns the camera that much every frame (figures coming into view)
 #   --blend=W          figures blend walk to run by W on the shared phase (crowd and skeleton)
 #   --impostor=P       far figures as cards (docs/ideas/crowd-impostors.md): on (default: the mesh gives way at the
-#                      MultiMesh's own impostor_pixels), off, or the height in pixels; 1000 draws every figure as a card
+#                      project's crowd_impostor_pixels), off, or the height in pixels; 1000 draws every figure as a card
 #   --no-fade          the change over is a cut
 #   --height=P         a far camera: the nearest figures stand about P pixels tall
 #   --lamp=T           a lamp above the crowd, moving; T seconds along its way (-1: with the clock)

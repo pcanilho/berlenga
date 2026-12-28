@@ -1136,7 +1136,7 @@ public:
 
 	// Mesh parts live with the instances that draw them (RendererSceneCull).
 	FUNC2(mesh_set_parts, RID, const TypedArray<RID> &)
-	FUNC5(multimesh_set_impostor, RID, RID, const PackedInt32Array &, float, bool)
+	FUNC6(multimesh_set_impostor, RID, RID, const PackedInt32Array &, float, float, bool)
 	FUNC1RC(float, multimesh_get_impostor_distance, RID)
 	FUNC1RC(TypedArray<RID>, mesh_get_parts, RID)
 	FUNC2(mesh_set_parts_thinning, RID, float)
