@@ -23,8 +23,8 @@ frames.
 2. The opaque and transparent passes run unchanged. Their depth is stored, as a later pass reads it.
 3. **Motion Vectors**: of the opaque list, only what moves by itself is drawn again, into an RG16F target cleared to -1
    and tested against the finished depth. That is: a transform set this frame, vertices skinned or blended this frame,
-   particles, a MultiMesh written since the last frame, and materials whose vertices or cut-outs follow `TIME`. Skipped
-   when nothing does.
+   particles, a MultiMesh written since the last frame, and materials whose vertices or cut-outs follow `TIME` or whose
+   `vertex()` reads `PREVIOUS_FRAME`. Skipped when nothing does.
 4. **GSR 2 Convert**: the camera's motion from the depth where the target still says -1, the nearest depth of a 3x3 block
    for silhouettes, and the edge term. For MetalFX the same shader writes the plain motion (**Camera Motion**).
 5. **GSR 2 Upscale** or **MetalFX Temporal**, before depth of field, glow and tonemapping, which then run at the output size.
@@ -46,6 +46,38 @@ With the mode off, none of these passes exist and no shader or pipeline of their
 
 Not covered, as in Forward+: transparent surfaces have no motion of their own (they take that of what is behind them).
 A headset keeps to its own reprojection and gets bilinear scaling.
+
+## Motion from a shader uniform
+
+The motion pass runs `vertex()` twice, for last frame and for this one, and both calls read this frame's uniforms. So a
+uniform that moves vertices (a share between two simulation steps, a clock that can pause) is taken for no motion, and
+leaves a trail. The material says where it was, as with Unreal's `PreviousFrameSwitch`:
+
+```glsl
+uniform float share; // Set every frame.
+uniform float share_before; // The value `share` had last frame.
+void vertex() {
+	VERTEX += INSTANCE_CUSTOM.xyz * (PREVIOUS_FRAME ? share_before : share);
+}
+```
+
+`PREVIOUS_FRAME` is true in the call for last frame only. A material whose `vertex()` reads it, itself or in a function it
+calls, counts as moving on Mobile and Forward+. Its transform, bones and MultiMesh records are last frame's by themselves.
+Set `share_before` every frame, also once `share` stands still. On Mobile the built-in was always false before, and on Forward+ reading it
+made nothing count as moving. The path tracer has motion vectors of its own and doesn't read it.
+
+`docs/bench/mobile_upscaling --steps=uniform` against `--steps=written`: 24 balls written 15 times
+a second and blended between, against the same places written every frame. Pixels of 960x540 off by more than 40 of 255,
+12 frames in a row, with a new step in every fourth (lavapipe, 28 December 2026):
+
+| | before | now |
+| --- | --- | --- |
+| Mobile, GSR 2, still camera | 1,032 to 3,740 | 0 or 1 |
+| Mobile, GSR 2, panning camera | 878 to 2,624 | 0 |
+| Forward+, FSR 2, still camera | 2,974 to 4,024 | 0 to 2 |
+| Forward+, FSR 2, panning camera | 2,355 to 3,432 | 0 |
+
+MetalFX takes the same motion texture and was not run.
 
 ## Where a mode is not available
 
