@@ -1012,7 +1012,14 @@ void RasterizerSceneGLES3::_draw_sky(RID p_env, const Projection &p_projection, 
 	const Projection camera = _get_sky_projection(p_env, p_projection, p_flip_y);
 	const Basis sky_transform = _get_sky_orientation(p_env, p_transform);
 
-	if (sky && !p_use_multiview && (shader_data->uses_half_res || shader_data->uses_quarter_res)) {
+	if (p_use_multiview) {
+		// The passes aren't drawn for several views, and the scene's lightmaps may still be bound where the shader reads them.
+		for (int unit : { 3, 4 }) {
+			glActiveTexture(GL_TEXTURE0 + GLES3::Config::get_singleton()->max_texture_image_units - unit);
+			glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+		}
+		glActiveTexture(GL_TEXTURE0);
+	} else if (sky && (shader_data->uses_half_res || shader_data->uses_quarter_res)) {
 		_bind_sky_pass_textures(sky, false, true, true);
 	}
 
