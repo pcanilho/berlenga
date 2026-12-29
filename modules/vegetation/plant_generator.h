@@ -65,6 +65,8 @@ public:
 	// Works out what both bounds need of the mesh and keeps it as its metadata, so they never read the mesh back from
 	// the GPU: from its surfaces' arrays while the caller still has them, else from one read here.
 	static void prime_sway(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
+	// Only what the bounds need, not the poses' boxes: it reads no material, so a worker may call it on a mesh it grew.
+	static void prime_sway_front(const Ref<Mesh> &p_mesh, const TypedArray<Array> &p_arrays);
 	// The boxes get_pose_aabb() answers from, from its surfaces' arrays (prime_sway() calls it) or its shadow mesh's, added
 	// to what the mesh has.
 	static void prime_pose_boxes(const Ref<Mesh> &p_mesh, const TypedArray<Array> &p_arrays);

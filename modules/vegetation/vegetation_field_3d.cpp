@@ -11961,8 +11961,8 @@ VegetationField3D *VegetationField3D::contact_trample_owner = nullptr;
 // presses the plants without saying where), the hard caps. Cells join the pressable group, so trample maps that
 // change under them redraw their shadows. A cell's bound is worked out once, when it is made or its mesh or scale
 // changes, and all of them again only when the wind's bound does: going over every cell twice a second was a quarter of
-// a walking field's step. Then MOTION_BOUND_SWEEP a step: at once, 8,000 cells took 50 ms of one frame, and their kept
-// shadows all drew anew in it.
+// a walking field's step. Then MOTION_BOUND_SWEEP a step: at once, 6,000 cells took 10 to 25 ms of one frame, and their
+// kept shadows all drew anew in it.
 void VegetationField3D::_motion_bound_step(double p_delta) {
 	motion_bound_clock -= p_delta;
 	if (motion_bound_clock <= 0.0 || motion_bound_speed < 0.0f) {
