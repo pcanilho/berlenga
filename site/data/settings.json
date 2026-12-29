@@ -329,6 +329,14 @@
    "title": "Lighting"
   },
   {
+   "name": "rendering/pathtracing/camera_medium_once",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the path tracer finds the medium the camera is in (air, or the water it is under) once a frame, from nine points of the camera's near plane, instead of with a ray from every pixel.",
+   "page": "water",
+   "title": "Water"
+  },
+  {
    "name": "rendering/pathtracing/caustics",
    "type": "bool",
    "default": "true",
@@ -791,6 +799,14 @@
    "about": "If `true`, a bounce that `rendering/pathtracing/radiance_cache` ends reads its cell before the surface's material runs, so neither the material nor its light sampling is paid there."
   },
   {
+   "name": "rendering/pathtracing/radiance_cache_under_caustics",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, a path that left a diffuse surface, or scattered in water, may end in the `rendering/pathtracing/radiance_cache` at a surface that `rendering/pathtracing/caustics` light, as anywhere else.",
+   "page": "water",
+   "title": "Water"
+  },
+  {
    "name": "rendering/pathtracing/radiance_cache_every_bounce",
    "type": "bool",
    "default": "true",
@@ -947,6 +963,12 @@
    "about": "Radius in metres that light travels under a surface with `rendering/pathtracing/subsurface_scattering` at a subsurface strength of `1.0`; the strength scales it.",
    "page": "materials",
    "title": "Materials"
+  },
+  {
+   "name": "rendering/pathtracing/sun_clearance_map",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, light that traced haze scatters toward the eye (see `WeatherMap3D.traced_haze`) sends no shadow ray to the first directional light from a point that nothing stands above."
   },
   {
    "name": "rendering/pathtracing/medium_free_flight_first",
@@ -5519,6 +5541,17 @@
    "topic": ""
   },
   {
+   "name": "Clouds on the Compatibility renderer",
+   "settings": [
+    "WeatherSkyMaterial"
+   ],
+   "note": "",
+   "what": "the weather sky draws in OpenGL too, its clouds at half resolution in one pass, without reprojection. A sky shader's `use_half_res_pass` and `use_quarter_res_pass` work there.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
    "name": "Cloud shadows",
    "settings": [
     "sun_light",
@@ -5569,7 +5602,7 @@
     "physics/physx_3d/water/settled_uniforms"
    ],
    "note": "",
-   "what": "water settings that keep still are constants of the shader from the first frame on, which also makes it shorter to compile, and a scene without weather has no rain or gusts in it. The same scene asks for the same shader on every run and machine, so shaders baked ahead fit. The first change of a setting shows after a short compile in the background.",
+   "what": "water settings that keep still are constants of the shader from the first frame on, which also makes it shorter to compile, and a scene without weather has no rain or gusts in it. The same scene asks for the same shader on every run and machine, so shaders baked ahead fit. A loading screen can wait for the last one (`is_shader_ready()`). The first change of a setting shows after a short compile in the background.",
    "page": "water",
    "title": "Water",
    "topic": "Light in water"
@@ -5671,6 +5704,8 @@
     "caustics_by_need",
     "caustics_own_pass",
     "caustics_lookup_by_tile",
+    "camera_medium_once",
+    "radiance_cache_under_caustics",
     "caustics_enabled",
     "foam_shade",
     "physics/physx_3d/water/caustics_map_size"
@@ -7807,7 +7842,7 @@
     "SCALING_3D_MODE_METALFX_TEMPORAL"
    ],
    "note": "",
-   "what": "GSR 2 on any GPU and MetalFX on Apple devices gather the detail of several frames, so fine shapes crawl less than under GSR 1 and FSR 1. Dynamic resolution works with both.",
+   "what": "GSR 2 on any GPU and MetalFX on Macs and iPhones gather the detail of several frames, so fine shapes crawl less than under GSR 1 and FSR 1. Dynamic resolution works with both. A material that a uniform moves gives last frame's value where `PREVIOUS_FRAME` is true, so it leaves no trail.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""

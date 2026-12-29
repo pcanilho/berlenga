@@ -340,6 +340,7 @@
 "sky-and-clouds#merged-cloud-march": "YYY?",
 "sky-and-clouds#specialized-sky-shaders": "YYYN",
 "sky-and-clouds#specialized-sky-passes-on-mobile": "NNYN",
+"sky-and-clouds#clouds-on-the-compatibility-renderer": "NNNY",
 "sky-and-clouds#cloud-shadows": "YYYN",
 "sky-and-clouds#sky-light-under-clouds": "YYYY",
 "sky-and-clouds#sun-projector": "YYYN",
@@ -2988,6 +2989,13 @@
 "name": "Specialized sky passes on Mobile",
 "id": "specialized-sky-passes-on-mobile",
 "r": "NNYN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Clouds on the Compatibility renderer",
+"id": "clouds-on-the-compatibility-renderer",
+"r": "NNNY"
 },
 {
 "page": "sky-and-clouds",
