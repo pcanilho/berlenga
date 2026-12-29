@@ -74,8 +74,9 @@ jobs:
             grep -E "MOBILE_VRS|PHONE_SCENE|ERROR|DYNRES" "out/$name.log" | sort | uniq -c | sort -k2,2 -s | head -40 || true
           }
           # Without a depth test: WARP stops in every draw that has one under a rate image (#822).
-          all=still,turn,msaa,glow,glass
           for method in mobile forward_plus; do
+            all=still,turn,msaa,glow,glass
+            [ $method = mobile ] && all=$all,edge # render_mode shade_once is Mobile's.
             draw ${method}_on $method 0.025 $all --expect-coarse
             draw ${method}_off $method 0 $all
             python tools/vrs_compare.py out/${method}_on out/${method}_off ${all//,/ } --sensitivity 0.025 || status=1

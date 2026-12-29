@@ -715,7 +715,7 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 						if (!refvar) {
 							continue;
 						}
-						if (refvar->built_in != SpvBuiltInFragDepth) {
+						if (!(refvar->decoration_flags & SPV_REFLECT_DECORATION_BUILT_IN)) { // gl_FragDepth and gl_SampleMask go to no attachment.
 							reflection.fragment_output_mask |= 1 << refvar->location;
 						}
 					}

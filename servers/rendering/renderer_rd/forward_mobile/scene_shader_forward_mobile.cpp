@@ -481,6 +481,9 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 		multisample_state.enable_alpha_to_coverage = false;
 		multisample_state.enable_alpha_to_one = false;
 	}
+	if (p_pipeline_key.shader_specialization.shade_once) {
+		depth_stencil_state.enable_depth_test = false; // Its triangle over the screen compares the kept depth itself, pixel by pixel.
+	}
 
 	// Convert the specialization from the key to pipeline specialization constants.
 	Vector<RD::PipelineSpecializationConstant> specialization_constants;

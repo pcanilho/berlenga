@@ -157,6 +157,11 @@ func _ready() -> void:
 	var view := get_viewport()
 	var water := sheet(SHEET % "shade_once", 0.0)
 	await same("sheet", Vector2i(1, 1))
+	var with: Image = await picture(true, "sheet, seen")
+	water.hide()
+	var share := difference(with, await picture(true, "sheet, hidden")).y
+	water.show()
+	check("sheet, drawn over %.0f %% of the picture" % (share * 100.0), share > 0.2)
 	(water.mesh.material as ShaderMaterial).set_shader_parameter("cut", 0.8)
 	await same("discard", Vector2i(1, 1))
 	(water.mesh.material as ShaderMaterial).set_shader_parameter("cut", 0.0)

@@ -5,6 +5,9 @@
 # the pass split it brings: 1x1 on Forward+, which peels it, and by the image on Mobile. The boxes and balls
 # carry the camera cut-out's discard as the ground does: coarse where the cut can't reach, 1x1 on the quad it can.
 #
+# The edge shot (Mobile) adds a wavy sheet with render_mode shade_once, whose outline the shader cuts: fragments of several
+# pixels have to be cut inside, and the sheet has to cover the pixels it covers at full rate.
+#
 # Each shot runs the camera (still, turning, or moving) for some frames and saves the frame drawn with adaptive rates.
 # Some frames later (reading a picture back makes the next frame shade at full rate) one frame has every material write
 # the size of its fragments, from the derivatives of FRAGCOORD, in place of its colour: the rates of that frame come from
@@ -14,7 +17,7 @@
 # "PHONE_SCENE mobile_vrs PASS", FAIL (a full-rate surface shaded coarsely, or none coarse where --expect-coarse) or
 # UNSUPPORTED (no coarse pixel at all).
 # Arguments (after --):
-#   --shots=a,b,...    still,turn,move,msaa,ssao,glow,glass,part,part_smaa,part_dof (default all; part* want BERLENGA_DYNRES_FORCE=S)
+#   --shots=a,b,...    still,turn,move,msaa,ssao,glow,glass,edge,part,part_smaa,part_dof (default all; part* want BERLENGA_DYNRES_FORCE=S)
 #   --frames=N         frames per shot before its still (default 12)
 #   --expect-coarse    fail when nothing was shaded coarsely, or no cut-out surface the cut can't reach
 #   --no-depth-test    draws back to front without a depth test or a sky: WARP, Microsoft's software Direct3D 12 device, stops in
@@ -44,6 +47,7 @@ var _frame := 0
 var _cam: Camera3D
 var _env: Environment
 var _glass: MeshInstance3D
+var _sheet: MeshInstance3D
 var _dof: CameraAttributesPractical
 var _probing := false
 var _failed: PackedStringArray
@@ -61,7 +65,7 @@ func _mobile() -> bool:
 # A lit surface; p_body sets ALBEDO, p_keep marks (blue) a surface that has to stay at 1x1, p_cut (half blue) one with the cut-out,
 # p_reader (a quarter) one that reads the screen.
 func _material(p_body: String, p_keep := false, p_modes := "", p_uniforms := "", p_cut := false, p_reader := false) -> ShaderMaterial:
-	if _args.has("no-depth-test"):
+	if _args.has("no-depth-test") and not p_modes.contains("shade_once"): # Its own pass tests depth, without a rate image.
 		p_modes += (", " if p_modes else "") + "depth_test_disabled, depth_draw_never"
 	var shader := Shader.new()
 	shader.code = "shader_type spatial;\n" + ("render_mode %s;\n" % p_modes if p_modes else "") + RATE + p_uniforms + (CUT_UNIFORMS if p_cut else "") + """
@@ -101,7 +105,7 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
-	_shots = _arg("shots", "still,turn,move,msaa,ssao,glow,glass,part,part_smaa,part_dof").split(",", false)
+	_shots = _arg("shots", "still,turn,move,msaa,ssao,glow,glass,edge,part,part_smaa,part_dof").split(",", false)
 	RenderingServer.global_shader_parameter_add("vrs_probe", RenderingServer.GLOBAL_VAR_TYPE_BOOL, false)
 
 	_cam = Camera3D.new()
@@ -161,6 +165,20 @@ func _ready() -> void:
 	ALBEDO = vec3(0.0);
 	EMISSION = textureLod(screen, SCREEN_UV + bend, 0.0).rgb * vec3(0.8, 0.95, 0.9);
 	ALPHA = 1.0;""", not _mobile(), "", "uniform sampler2D screen : hint_screen_texture, repeat_disable, filter_linear_mipmap;\n", false, _mobile()))
+	var waves := PlaneMesh.new()
+	waves.size = Vector2(3.0, 1.6)
+	waves.subdivide_width = 60
+	waves.subdivide_depth = 40
+	waves.orientation = PlaneMesh.FACE_Z
+	_sheet = _add(waves, Vector3(0.2, 1.5, -1.2), _material("""
+	ALBEDO = vec3(0.0);
+	EMISSION = vec3(0.1, 0.25, 0.4) * (1.0 + 0.2 * UV.x) + textureLod(screen, SCREEN_UV, 0.0).rgb * 0.05;
+	ALPHA = 1.0;""", false, "shade_once, cull_disabled", """uniform sampler2D screen : hint_screen_texture, repeat_disable, filter_linear_mipmap;
+void vertex() {
+	VERTEX.xy += 0.12 * vec2(sin(VERTEX.y * 9.0), sin(VERTEX.x * 7.0));
+	VERTEX.z += 0.1 * sin(VERTEX.x * 5.0) * cos(VERTEX.y * 4.0);
+}
+""", false, true))
 	print("MOBILE_VRS %s %s %s" % [RenderingServer.get_current_rendering_method(), RenderingServer.get_video_adapter_name(), RenderingServer.get_current_rendering_driver_name()])
 	_next_shot()
 
@@ -178,6 +196,7 @@ func _next_shot() -> void:
 		return
 	var s := _shots[_shot]
 	_glass.visible = s == "glass"
+	_sheet.visible = s == "edge"
 	_env.glow_enabled = s == "glow"
 	_env.ssao_enabled = s == "ssao"
 	get_viewport().msaa_3d = Viewport.MSAA_4X if s == "msaa" else Viewport.MSAA_DISABLED
@@ -215,7 +234,15 @@ func _process(_delta: float) -> void:
 	elif _frame == frames + SETTLE + 1:
 		await RenderingServer.frame_post_draw
 		RenderingServer.global_shader_parameter_set("vrs_probe", false)
-		_judge(shot, get_viewport().get_texture().get_image())
+		var rates := get_viewport().get_texture().get_image()
+		if shot == "edge":
+			_frame = frames + SETTLE + 2 # Hold the shot for the frame after a read back, which shades at full rate.
+			RenderingServer.global_shader_parameter_set("vrs_probe", true)
+			await RenderingServer.frame_post_draw
+			var full := get_viewport().get_texture().get_image()
+			RenderingServer.global_shader_parameter_set("vrs_probe", false)
+			_judge_edge(rates.duplicate(), full)
+		_judge(shot, rates)
 		_next_shot()
 
 # Kept surface two pixels up, down, left and right as well: an upscaler blends a surface's rim with what is beside it.
@@ -225,6 +252,44 @@ func _inside(p_data: PackedByteArray, p_at: int, p_row: int) -> bool:
 		if i < 0 or i >= p_data.size() or p_data[i] < 204: # sRGB of 0.6.
 			return false
 	return true
+
+# The size of the fragment that drew a pixel of the sheet, or zero.
+func _sheet_at(p_data: PackedByteArray, p_at: int) -> Vector2i:
+	var c := Color8(p_data[p_at], p_data[p_at + 1], p_data[p_at + 2]).srgb_to_linear()
+	return Vector2i(roundi(c.r / 0.2), roundi(c.g / 0.2)) if c.b > 0.14 and c.b < 0.26 else Vector2i.ZERO
+
+func _judge_edge(p_rates: Image, p_full: Image) -> void:
+	p_rates.convert(Image.FORMAT_RGB8)
+	p_full.convert(Image.FORMAT_RGB8)
+	var data := p_rates.get_data()
+	var full := p_full.get_data()
+	var width := p_rates.get_width()
+	var covered := 0
+	var wrong := 0
+	var coarse := 0
+	var cut := 0
+	for y in p_rates.get_height():
+		for x in width:
+			var size := _sheet_at(data, (y * width + x) * 3)
+			var there := _sheet_at(full, (y * width + x) * 3)
+			covered += int(there != Vector2i.ZERO)
+			wrong += int((size == Vector2i.ZERO) != (there == Vector2i.ZERO))
+			if size.x * size.y > 1:
+				coarse += 1
+				var corner := Vector2i(x - x % size.x, y - y % size.y)
+				for i in size.x * size.y:
+					var at := corner + Vector2i(i % size.x, i / size.x)
+					if _sheet_at(data, (at.y * width + at.x) * 3) == Vector2i.ZERO:
+						cut += 1
+						break
+	var once: int = RenderingServer.get_perf_feature_counters()["shade_once_drawn"]
+	print("MOBILE_VRS edge sheet=%d coarse=%d in_cut_fragments=%d wrong=%d shade_once_drawn=%d" % [covered, coarse, cut, wrong, once])
+	if covered < 1000 or once == 0:
+		_failed.push_back("edge: the sheet was not shaded once")
+	if wrong > 0:
+		_failed.push_back("edge: %d pixels of the sheet's outline follow the fragment, not the sheet" % wrong)
+	if _args.has("expect-coarse") and (coarse == 0 or cut == 0):
+		_failed.push_back("edge: no coarse fragment was cut inside")
 
 func _judge(p_shot: String, p_rates: Image) -> void:
 	p_rates.convert(Image.FORMAT_RGB8)

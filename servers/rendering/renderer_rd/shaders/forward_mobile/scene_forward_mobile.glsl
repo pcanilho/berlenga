@@ -1127,7 +1127,8 @@ vec3 normal_interp;
 #endif
 float shade_once_depth;
 bool shade_once_front;
-#define SHADER_FRAGCOORD vec4(gl_FragCoord.xy, shade_once_depth, gl_FragCoord.w)
+highp vec2 shade_once_position;
+#define SHADER_FRAGCOORD vec4(shade_once_position, shade_once_depth, gl_FragCoord.w)
 #define SHADER_FRONT_FACING shade_once_front
 #else
 #define SHADER_FRAGCOORD gl_FragCoord
@@ -1296,7 +1297,7 @@ float scene_depth_fetch() {
 #ifdef USE_MULTIVIEW
 	return texelFetch(multiviewSampler(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec3(ivec2(gl_FragCoord.xy), ViewIndex), 0).r;
 #else
-	return texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r;
+	return texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec2(SHADER_FRAGCOORD.xy), 0).r;
 #endif
 }
 
@@ -1546,15 +1547,34 @@ void main() {
 #ifdef SHADE_ONCE
 #ifndef SHADE_ONCE_WRITE
 	if (sc_shade_once()) {
-		const ivec2 shade_once_pixel = ivec2(gl_FragCoord.xy);
-		const float kept = shade_once_load(shade_once_pixel);
-		shade_once_depth = abs(kept);
-		shade_once_front = kept > 0.0;
-		// Nothing here, or behind what the opaque pass drew.
-		if (kept == 0.0 || shade_once_depth < texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), shade_once_pixel, 0).r) {
+		// The surface's edge is cut here and not by the rasterizer, and at a lower shading rate a discard would cut whole
+		// fragments of 2x2 pixels. So every pixel under the fragment is tested, and the sample mask keeps those that pass.
+		const ivec2 fragment_size = clamp(ivec2(round(abs(vec2(dFdx(gl_FragCoord.x), dFdy(gl_FragCoord.y))))), ivec2(1), ivec2(4));
+		const ivec2 middle = ivec2(gl_FragCoord.xy);
+		const ivec2 corner = middle - fragment_size / 2;
+		const int pixels = fragment_size.x * fragment_size.y;
+		int cover = 0; // The corner's bit is the highest (Vulkan's coverage index, D3D12's SV_Coverage).
+		ivec2 shaded = middle; // The pixel whose varyings are used: the middle one, or the last one seen if that is not.
+		for (int i = 0; i < pixels; i++) {
+			const ivec2 pixel = corner + ivec2(i % fragment_size.x, i / fragment_size.x);
+			const highp float pixel_depth = abs(texelFetch(sampler2D(shade_once_buffers[0], SAMPLER_NEAREST_CLAMP), pixel, 0).r);
+			// Something is here, and not behind what the opaque pass drew.
+			const bool seen = pixel_depth > 0.0 && pixel_depth >= texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), pixel, 0).r;
+			if (seen && (cover == 0 || shaded != middle)) {
+				shaded = pixel;
+			}
+			cover = (cover << 1) | int(seen);
+		}
+		if (cover == 0) {
 			discard;
 		}
-		vec4 shade_once_view = inv_projection_matrix * vec4(gl_FragCoord.xy * scene_data.screen_pixel_size * 2.0 - 1.0, shade_once_depth, 1.0);
+		gl_SampleMask[0] = cover;
+		const float kept = shade_once_load(shaded);
+		shade_once_depth = abs(kept);
+		shade_once_front = kept > 0.0;
+		// A whole fragment is shaded at its middle, a cut one at the pixel it took, whose neighbours may be another surface's.
+		shade_once_position = cover == (1 << pixels) - 1 ? gl_FragCoord.xy : vec2(shaded) + 0.5;
+		vec4 shade_once_view = inv_projection_matrix * vec4(shade_once_position * scene_data.screen_pixel_size * 2.0 - 1.0, shade_once_depth, 1.0);
 		vertex_interp = shade_once_view.xyz / shade_once_view.w;
 #ifdef NORMAL_USED
 		// The triangle's own: a normal vertex() smooths is for the material to keep in a varying.
@@ -1570,6 +1590,10 @@ void main() {
 #endif
 		shade_once_depth = gl_FragCoord.z;
 		shade_once_front = gl_FrontFacing;
+		shade_once_position = gl_FragCoord.xy;
+#ifndef SHADE_ONCE_WRITE
+		gl_SampleMask[0] = -1; // Left unwritten it is undefined.
+#endif
 	}
 #endif // SHADE_ONCE
 	{
@@ -1699,7 +1723,7 @@ void main() {
 
 	float normal_map_depth_highp = 1.0;
 
-	vec2 screen_uv = gl_FragCoord.xy * scene_data.screen_pixel_size;
+	vec2 screen_uv = SHADER_FRAGCOORD.xy * scene_data.screen_pixel_size;
 
 	float sss_strength_highp = 0.0;
 
