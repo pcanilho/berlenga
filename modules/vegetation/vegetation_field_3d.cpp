@@ -4538,10 +4538,26 @@ void VegetationField3D::_write_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> 
 		_declare_near_poses(p_mesh, p_customs[0]);
 	}
 	p_mm->set_instance_count(p_xforms.size());
-	for (uint32_t i = 0; i < p_xforms.size(); i++) {
-		p_mm->set_instance_transform(i, p_xforms[i]);
-		p_mm->set_instance_custom_data(i, p_customs[i]);
+	// All records in one call: set one by one, each went through the server's queue and marked its region changed, and the
+	// records' copy grew twice.
+	Vector<float> records;
+	records.resize(p_xforms.size() * DRAW_BLOCK_STRIDE);
+	float *w = records.ptrw();
+	for (uint32_t i = 0; i < p_xforms.size(); i++, w += DRAW_BLOCK_STRIDE) {
+		const Transform3D &x = p_xforms[i];
+		for (int row = 0; row < 3; row++) {
+			w[row * 4 + 0] = x.basis.rows[row][0];
+			w[row * 4 + 1] = x.basis.rows[row][1];
+			w[row * 4 + 2] = x.basis.rows[row][2];
+			w[row * 4 + 3] = x.origin[row];
+		}
+		const Color &c = p_customs[i];
+		w[12] = c.r;
+		w[13] = c.g;
+		w[14] = c.b;
+		w[15] = c.a;
 	}
+	RS::get_singleton()->multimesh_set_buffer(p_mm->get_rid(), records);
 	if (!p_xforms.is_empty() && p_mesh->has_meta(SNAME("vertex_displacement"))) {
 		p_mm->set_custom_aabb(_records_aabb(p_mesh, p_xforms));
 	}
@@ -4653,7 +4669,7 @@ void VegetationField3D::_lazy_near_update(const Vector3 &p_camera) {
 		c.near->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
 		c.near->set_visibility_range_end(c.range);
 		c.near->set_visibility_range_end_margin(margin);
-		add_child(c.near, false, INTERNAL_MODE_BACK);
+		_add_cell(c.near);
 		// Instanced shoots (trees.md 9j): the near mesh's parts (ArrayMesh.parts) hang under each tree's record of the
 		// near MultiMesh (RenderingServer.mesh_set_parts), with its range and crossfade.
 		c.far->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
@@ -5108,6 +5124,7 @@ bool VegetationField3D::_draw_block_place(DrawBlock &r_blk, DrawBlock::Member &r
 		if (r_member.bias > r_blk.lod_bias && !r_blk.nodes.is_empty()) {
 			r_blk.lod_bias = r_member.bias;
 			r_blk.nodes[0]->set_lod_record_scale(r_member.bias);
+			motion_bound_cells.push_back(r_blk.nodes[0]->get_instance_id());
 		}
 	}
 	return true;
@@ -5157,7 +5174,7 @@ void VegetationField3D::_draw_block_build_slotted(const PlaceSetup &p_setup, Dra
 	// Its records live on the GPU only (no CPU copy, which reading one would fetch back with a stall): queries read
 	// the members (_draw_block_records()).
 	mmi->set_meta(SNAME("draw_block"), p_key);
-	add_child(mmi, false, INTERNAL_MODE_BACK);
+	_add_cell(mmi);
 	r_blk.nodes.push_back(mmi);
 	_draw_block_node_added(mmi, pass, r_blk.draw_mesh);
 	draw_block_nodes_built++;
@@ -5193,7 +5210,7 @@ void VegetationField3D::_draw_blocks_flush(const PlaceSetup *p_setup) {
 			}
 		}
 		MultiMeshInstance3D *mmi = _draw_block_node(setup, p_key, r_blk.draw_mesh, p_span, xforms, customs, (p_key.x & DRAW_BLOCK_PARENT) ? "bp" : "b");
-		add_child(mmi, false, INTERNAL_MODE_BACK);
+		_add_cell(mmi);
 		r_blk.nodes.push_back(mmi);
 		_draw_block_node_added(mmi, pass, r_blk.draw_mesh);
 		draw_block_nodes_built++;
@@ -5202,7 +5219,7 @@ void VegetationField3D::_draw_blocks_flush(const PlaceSetup *p_setup) {
 	auto overflow = [&](DrawBlock &r_blk, const Vector4i &p_key, DrawBlock::Member &r_member, float p_span) {
 		const int pass = (p_key.x >> 22) & DRAW_PASS_MASK;
 		MultiMeshInstance3D *mmi = _draw_block_node(setup, p_key, r_blk.draw_mesh, p_span, r_member.xforms, r_member.customs, "o");
-		add_child(mmi, false, INTERNAL_MODE_BACK);
+		_add_cell(mmi);
 		_draw_block_node_added(mmi, pass, r_blk.draw_mesh);
 		r_member.overflow = mmi;
 		block_frame_overflow++;
@@ -5803,7 +5820,7 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 				}
 				const String name = cells > 1 || hull_pass ? vformat("Plants%s_%d_%d_%d_%d_%d", near_pass ? "Near" : (hull_pass ? "Hull" : ""), s, v, tx, tz, b) : vformat("Plants_%d_%d_%d_%d", s, v, tx, tz);
 				MultiMeshInstance3D *mmi = _cell_node(p_setup, s, v, pass, draw_mesh, near_mesh.is_valid(), hull_mesh.is_valid(), ts / cells, bx, bc, name);
-				add_child(mmi, false, INTERNAL_MODE_BACK);
+				_add_cell(mmi);
 				r_nodes.push_back(mmi);
 				if (hull_pass) {
 					continue;
@@ -5840,7 +5857,7 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 	if (far_volume && !streaming && range > 0.0f && far_volume_range > range) {
 		MultiMeshInstance3D *mmi = _far_volume_node(p_setup, p_tile, p_species);
 		if (mmi) {
-			add_child(mmi, false, INTERNAL_MODE_BACK);
+			_add_cell(mmi);
 			r_nodes.push_back(mmi);
 		}
 	}
@@ -11440,6 +11457,7 @@ void VegetationField3D::_set_swap_margins(bool p_traced) {
 
 void VegetationField3D::_update_impostors(bool p_traced) {
 	impostors_traced = p_traced;
+	motion_bound_all = true; // Other meshes in the same cells.
 	_draw_blocks_recommit();
 	if (has_near_swap) {
 		_set_swap_margins(p_traced);
@@ -11889,53 +11907,75 @@ VegetationField3D *VegetationField3D::contact_trample_owner = nullptr;
 // at the strongest wind the weather blows (WeatherMap3D.get_wind_speed_bound(), stepped up to a power of 1.1 so the
 // per-mesh bounds are reused), times the cell's largest record scale. Without a weather map or with a snowpack (it
 // presses the plants without saying where), the hard caps. Cells join the pressable group, so trample maps that
-// change under them redraw their shadows.
+// change under them redraw their shadows. A cell's bound is worked out once, when it is made or its mesh or scale
+// changes, and all of them again only when the wind's bound does: going over every cell twice a second was a quarter of
+// a walking field's step.
 void VegetationField3D::_motion_bound_step(double p_delta) {
 	motion_bound_clock -= p_delta;
-	if (motion_bound_clock > 0.0) {
+	if (motion_bound_clock <= 0.0 || motion_bound_speed < 0.0f) {
+		motion_bound_clock = 0.5;
+		const float speed = VegetationMotionBound::wind_speed_bound();
+		if (speed != motion_bound_speed || VegetationMotionBound::wind_response() != motion_bound_response) {
+			motion_bound_speed = speed;
+			motion_bound_response = VegetationMotionBound::wind_response();
+			motion_offsets.clear();
+			motion_bound_all = true;
+		}
+	}
+	if (motion_bound_all) {
+		motion_bound_all = false;
+		for (int i = 0; i < get_child_count(true); i++) {
+			_motion_bound_cell(Object::cast_to<MultiMeshInstance3D>(get_child(i, true)));
+		}
+	} else {
+		for (const ObjectID &id : motion_bound_cells) {
+			_motion_bound_cell(ObjectDB::get_instance<MultiMeshInstance3D>(id));
+		}
+	}
+	motion_bound_cells.clear();
+}
+
+void VegetationField3D::_motion_bound_cell(MultiMeshInstance3D *p_cell) {
+	if (!p_cell || p_cell->get_parent() != this) {
 		return;
 	}
-	motion_bound_clock = 0.5;
-	const float speed = VegetationMotionBound::wind_speed_bound();
-	if (speed != motion_bound_speed || VegetationMotionBound::wind_response() != motion_bound_response) {
-		motion_bound_speed = speed;
-		motion_bound_response = VegetationMotionBound::wind_response();
-		motion_offsets.clear();
+	perf_feature_add(PERF_PLANT_CELLS_BOUNDED, 1);
+	const String name = p_cell->get_name();
+	if (!name.begins_with("Plants") && !name.ends_with("_Near")) {
+		return; // far volumes and impostors do not sway
 	}
-	for (int i = 0; i < get_child_count(true); i++) {
-		MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(get_child(i, true));
-		if (!mmi) {
-			continue;
-		}
-		const String name = mmi->get_name();
-		if (!name.begins_with("Plants") && !name.ends_with("_Near")) {
-			continue; // far volumes and impostors do not sway
-		}
-		const Ref<MultiMesh> mm = mmi->get_multimesh();
-		const Ref<Mesh> mesh = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
-		if (mesh.is_null() || mm->get_bones_per_instance() > 1) {
-			continue; // Rigged trees: TreeWind3D bounds them from their poses (_publish_motion_bounds()).
-		}
-		const float *offset = motion_offsets.getptr(mesh->get_instance_id());
-		if (!offset) {
-			// Crown hulls (TreeGenerator::_crown_hull(), a StandardMaterial3D) never sway: bound 0. get_bend_bounds()
-			// would give them the defaults' bend (no ShaderMaterial to read), larger than needed but never too small.
-			// Impostor cells lean (VegetationMotionBound::mesh_offset()).
-			const bool still = name.begins_with("PlantsHull");
-			const float bound = still ? 0.0f : VegetationMotionBound::mesh_offset(mesh, speed);
-			offset = &motion_offsets.insert(mesh->get_instance_id(), bound)->value;
-		}
-		// The cell's largest record scale: its lod_record_scale is set to it when the cell is made (_lod_scale()).
-		const float scale = mmi->get_lod_record_scale();
-		bool valid = false;
-		const float current = mmi->get(SNAME("vertex_motion_bound"), &valid);
-		if (!valid) {
-			return; // a build without the motion bound API
-		}
-		VegetationMotionBound::set_bound(mmi, VegetationMotionBound::settle(current, *offset * scale));
-		if (!mmi->is_in_group(VegetationMotionBound::pressable_group())) {
-			mmi->add_to_group(VegetationMotionBound::pressable_group());
-		}
+	const Ref<MultiMesh> mm = p_cell->get_multimesh();
+	const Ref<Mesh> mesh = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
+	if (mesh.is_null() || mm->get_bones_per_instance() > 1) {
+		return; // Rigged trees: TreeWind3D bounds them from their poses (_publish_motion_bounds()).
+	}
+	const float *offset = motion_offsets.getptr(mesh->get_instance_id());
+	if (!offset) {
+		// Crown hulls (TreeGenerator::_crown_hull(), a StandardMaterial3D) never sway: bound 0. get_bend_bounds()
+		// would give them the defaults' bend (no ShaderMaterial to read), larger than needed but never too small.
+		// Impostor cells lean (VegetationMotionBound::mesh_offset()).
+		const bool still = name.begins_with("PlantsHull");
+		const float bound = still ? 0.0f : VegetationMotionBound::mesh_offset(mesh, motion_bound_speed);
+		offset = &motion_offsets.insert(mesh->get_instance_id(), bound)->value;
+	}
+	// The cell's largest record scale: its lod_record_scale is set to it when the cell is made (_lod_scale()).
+	const float scale = p_cell->get_lod_record_scale();
+	bool valid = false;
+	const float current = p_cell->get(SNAME("vertex_motion_bound"), &valid);
+	if (!valid) {
+		return; // a build without the motion bound API
+	}
+	VegetationMotionBound::set_bound(p_cell, VegetationMotionBound::settle(current, *offset * scale));
+	if (!p_cell->is_in_group(VegetationMotionBound::pressable_group())) {
+		p_cell->add_to_group(VegetationMotionBound::pressable_group());
+	}
+}
+
+// Every cell of plants joins the field here: its motion bound is set in the next step.
+void VegetationField3D::_add_cell(MultiMeshInstance3D *p_cell) {
+	add_child(p_cell, false, INTERNAL_MODE_BACK);
+	if (!Engine::get_singleton()->is_editor_hint()) {
+		motion_bound_cells.push_back(p_cell->get_instance_id());
 	}
 }
 
