@@ -118,6 +118,7 @@ func _shot(p_name: String) -> Image:
 func _added(p_on: Image, p_off: Image, p_x0: float, p_x1: float, p_y0: float, p_y1: float) -> Vector2:
 	var h := p_on.get_height()
 	var scale := h / 7.0
+	var brightest := 1.0 if args.has("pt") else INF # the few paths that find the sun in the water are 100 times brighter than the wall
 	var x0 := int(p_on.get_width() * 0.5 + p_x0 * scale)
 	var x1 := int(p_on.get_width() * 0.5 + p_x1 * scale)
 	var sum := 0.0
@@ -125,7 +126,7 @@ func _added(p_on: Image, p_off: Image, p_x0: float, p_x1: float, p_y0: float, p_
 	var n := 0
 	for y in range(int((7.0 - p_y1) * scale), int((7.0 - p_y0) * scale)):
 		for x in range(x0, x1):
-			var v := p_on.get_pixel(x, y).g - p_off.get_pixel(x, y).g
+			var v := minf(p_on.get_pixel(x, y).g, brightest) - minf(p_off.get_pixel(x, y).g, brightest)
 			sum += v
 			squares += v * v
 			n += 1
