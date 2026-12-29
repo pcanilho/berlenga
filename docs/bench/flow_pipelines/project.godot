@@ -1,0 +1,11 @@
+; The first PhysXFlow3D of a scene: no frame waits for its pipelines.
+config_version=5
+
+[application]
+
+config/name="Flow pipelines"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+renderer/rendering_method="mobile"

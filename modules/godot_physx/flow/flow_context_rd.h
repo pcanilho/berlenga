@@ -56,6 +56,9 @@ struct Context;
 bool device_supported(RenderingDevice *p_rd, const char **r_reason);
 
 Context *create(RenderingDevice *p_rd);
+// A context without a device, on any thread: Flow records into it as ever, and all that is kept is which pipelines it asked for.
+Context *create_listing();
+void list_asked(Context *p_context, void (*p_found)(void *p_user, const uint8_t *p_spirv, uint32_t p_size), void *p_user);
 void destroy(Context *p_context);
 
 NvFlowContextInterface *get_interface();
@@ -89,9 +92,5 @@ struct Stats {
 	uint64_t last_completed_frame = 0;
 };
 Stats get_stats(Context *p_context);
-// The pipelines every grid shares (built once a process): when the engine closes, once no grid is left.
-void free_shared_pipelines();
-// Pipelines built into that table, and taken from it, by every grid since the start.
-void get_shared_counts(int &r_built, int &r_reused);
 
 } // namespace FlowContextRD

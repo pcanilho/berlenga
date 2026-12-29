@@ -168,8 +168,7 @@ struct Grid {
 	float colormap_scale[Settings::COLORMAP_POINTS] = {};
 };
 
-void grid_destroy(Grid *p_grid) {
-	std::lock_guard<std::mutex> lock(device_mutex);
+static void destroy_held(Grid *p_grid) {
 	if (p_grid == nullptr) {
 		return;
 	}
@@ -177,6 +176,11 @@ void grid_destroy(Grid *p_grid) {
 	p_grid->loader->gridParamsInterface.destroyGridParamsNamed(p_grid->params_named);
 	FlowContextRD::destroy(p_grid->rd_context);
 	delete p_grid;
+}
+
+void grid_destroy(Grid *p_grid) {
+	std::lock_guard<std::mutex> lock(device_mutex);
+	destroy_held(p_grid);
 }
 
 bool acquire_library(char *r_error, int p_error_size) {
@@ -260,6 +264,23 @@ void release_library() {
 	library = nullptr;
 }
 
+static Grid *new_grid(FlowContextRD::Context *p_context, uint32_t p_max_blocks) {
+	Grid *g = new Grid();
+	g->loader = &library->loader;
+	g->rd_context = p_context;
+	g->context_interface = FlowContextRD::get_interface();
+	g->context = FlowContextRD::get_flow_context(g->rd_context);
+	NvFlowGridDesc desc = NvFlowGridDesc_default;
+	desc.maxLocations = p_max_blocks;
+	desc.maxLocationsIsosurface = p_max_blocks;
+	g->grid = library->loader.gridInterface.createGrid(g->context_interface, g->context, library->loader.opList_orig, library->loader.extOpList_orig, &desc);
+	char name[64];
+	snprintf(name, sizeof(name), "godot_physx_flow_%p", (void *)g);
+	g->params_named = library->loader.gridParamsInterface.createGridParamsNamed(name);
+	g->params = library->loader.gridParamsInterface.mapGridParamsNamed(g->params_named);
+	return g;
+}
+
 Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks) {
 	std::lock_guard<std::mutex> lock(device_mutex);
 	if (library == nullptr || p_rd == nullptr) {
@@ -275,20 +296,7 @@ Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks) {
 		}
 		return nullptr;
 	}
-	Grid *g = new Grid();
-	g->loader = &library->loader;
-	g->rd_context = FlowContextRD::create(p_rd);
-	g->context_interface = FlowContextRD::get_interface();
-	g->context = FlowContextRD::get_flow_context(g->rd_context);
-	NvFlowGridDesc desc = NvFlowGridDesc_default;
-	desc.maxLocations = p_max_blocks;
-	desc.maxLocationsIsosurface = p_max_blocks;
-	g->grid = library->loader.gridInterface.createGrid(g->context_interface, g->context, library->loader.opList_orig, library->loader.extOpList_orig, &desc);
-	char name[64];
-	snprintf(name, sizeof(name), "godot_physx_flow_%p", (void *)g);
-	g->params_named = library->loader.gridParamsInterface.createGridParamsNamed(name);
-	g->params = library->loader.gridParamsInterface.mapGridParamsNamed(g->params_named);
-	return g;
+	return new_grid(FlowContextRD::create(p_rd), p_max_blocks);
 }
 
 static void fill_source(Grid *p_grid, ScatterSource *r_scatter) {
@@ -316,9 +324,9 @@ static void fill_source(Grid *p_grid, ScatterSource *r_scatter) {
 	}
 }
 
-uint64_t grid_render_rd(Grid *p_grid, const float p_view[16], const float p_projection[16], uint32_t p_width, uint32_t p_height, uint64_t p_depth_rid, uint32_t p_depth_width, uint32_t p_depth_height, uint64_t p_color_rid, ScatterSource *r_scatter, bool p_offscreen) {
-	std::unique_lock<std::mutex> lock(device_mutex, std::try_to_lock);
-	if (!lock.owns_lock() || p_grid == nullptr || p_grid->rd_context == nullptr || p_width == 0 || p_height == 0) {
+// With device_mutex held.
+static uint64_t render_held(Grid *p_grid, const float p_view[16], const float p_projection[16], uint32_t p_width, uint32_t p_height, uint64_t p_depth_rid, uint32_t p_depth_width, uint32_t p_depth_height, uint64_t p_color_rid, ScatterSource *r_scatter, bool p_offscreen) {
+	if (p_grid == nullptr || p_grid->rd_context == nullptr || p_width == 0 || p_height == 0) {
 		return 0;
 	}
 	NvFlowFloat4x4 view;
@@ -346,6 +354,11 @@ uint64_t grid_render_rd(Grid *p_grid, const float p_view[16], const float p_proj
 		fill_source(p_grid, r_scatter);
 	}
 	return out != nullptr ? FlowContextRD::transient_texture_rid(out) : 0;
+}
+
+uint64_t grid_render_rd(Grid *p_grid, const float p_view[16], const float p_projection[16], uint32_t p_width, uint32_t p_height, uint64_t p_depth_rid, uint32_t p_depth_width, uint32_t p_depth_height, uint64_t p_color_rid, ScatterSource *r_scatter, bool p_offscreen) {
+	std::unique_lock<std::mutex> lock(device_mutex, std::try_to_lock);
+	return lock.owns_lock() ? render_held(p_grid, p_view, p_projection, p_width, p_height, p_depth_rid, p_depth_width, p_depth_height, p_color_rid, r_scatter, p_offscreen) : 0;
 }
 
 bool grid_prepare_rd(Grid *p_grid, ScatterSource *r_source) {
@@ -479,13 +492,8 @@ bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int
 	return true;
 }
 
-bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_settings, const Emitter *p_emitters, int p_emitter_count) {
-	// Busy (another grid still being created): skip this step rather than
-	// stall the frame.
-	std::unique_lock<std::mutex> lock(device_mutex, std::try_to_lock);
-	if (!lock.owns_lock()) {
-		return false;
-	}
+// With device_mutex held.
+static bool step_held(Grid *p_grid, double p_time, float p_delta, const Settings &p_settings, const Emitter *p_emitters, int p_emitter_count) {
 	if (p_grid == nullptr || p_grid->loader == nullptr) {
 		return false;
 	}
@@ -647,6 +655,52 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 		}
 	}
 	return true;
+}
+
+bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_settings, const Emitter *p_emitters, int p_emitter_count) {
+	// Busy (another grid still being created): skip this step rather than
+	// stall the frame.
+	std::unique_lock<std::mutex> lock(device_mutex, std::try_to_lock);
+	if (!lock.owns_lock()) {
+		return false;
+	}
+	return step_held(p_grid, p_time, p_delta, p_settings, p_emitters, p_emitter_count);
+}
+
+void list_pipelines(bool p_readback, void (*p_found)(void *p_user, const uint8_t *p_spirv, uint32_t p_size), void *p_user) {
+	std::lock_guard<std::mutex> lock(device_mutex);
+	if (library == nullptr) {
+		return;
+	}
+	Grid *g = new_grid(FlowContextRD::create_listing(), 64);
+	Settings settings;
+	settings.export_fields = p_readback;
+	settings.readback = p_readback;
+	for (int i = 0; i < Settings::COLORMAP_POINTS; i++) {
+		settings.colormap_rgb[i][0] = 1.0f; // gas that glows has Flow march toward the sun
+	}
+	// One of each kind PhysXFlow3D sends: a source and a solid, round and square.
+	Emitter emitters[4];
+	for (int i = 0; i < 4; i++) {
+		emitters[i].shape = i % 2 ? Emitter::SHAPE_BOX : Emitter::SHAPE_SPHERE;
+		emitters[i].collision = i >= 2;
+		emitters[i].fuel = i < 2 ? 1.0f : 0.0f;
+	}
+	const float identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+	constexpr int STEPS = 4;
+	for (int i = 0; i < STEPS; i++) {
+		if (i == STEPS - 1) {
+			// Gas that spreads: new blocks in a field that is there already are cleared by passes of their own.
+			for (Emitter &emitter : emitters) {
+				emitter.origin[0] += 4.0f;
+			}
+		}
+		step_held(g, (i + 1) / 60.0, 1.0f / 60.0f, settings, emitters, 4);
+		render_held(g, identity, identity, 16, 16, 0, 16, 16, 0, nullptr, true);
+		FlowContextRD::flush(g->rd_context);
+	}
+	FlowContextRD::list_asked(g->rd_context, p_found, p_user);
+	destroy_held(g);
 }
 
 bool grid_get_readback(Grid *p_grid, const uint8_t **r_temperature, uint64_t *r_temperature_size, const uint8_t **r_smoke, uint64_t *r_smoke_size) {
