@@ -9,7 +9,7 @@
 #   check.queue_free()
 #
 # Nothing quits, and no setting of the app stays changed. Each mode runs twice, the second time in reverse order, so that a
-# phone that warms up slows them alike. About 10 seconds for two modes at 60 fps, and the shaders' first compiling.
+# phone that warms up slows them alike. About 20 seconds for two modes in two scenes at 60 fps, and the shaders' first compiling.
 #
 # Then a still view of each mode, at a fixed size, against the same view at twice the size: how close it is soon after it
 # starts and once it has settled. A temporal upscaler that gets the right jitter ends well above bilinear scaling.
@@ -20,10 +20,12 @@ var modes := PackedStringArray(["off", "metalfx"])
 var scale := 0.6
 ## Of the picture; zero takes the screen's.
 var size := Vector2i()
+## Also times each mode with main.gd's --heavy: on a fast phone the plain scene is so cheap that no upscaler can pay for itself.
+var heavy := true
 ## Other arguments of main.gd, such as {"move": "walk"}.
 var arguments := {}
 
-## Mode to {gpu: ms a frame, fps, frames, upscaled: frames, parts: {pass: ms}}. A time the phone doesn't report is 0.
+## Mode, with ", heavy" after it in the heavy scene, to {gpu: ms a frame, fps, frames, upscaled: frames, parts: {pass: ms}}. A time the phone doesn't report is 0.
 var measured := {}
 ## Mode to {early, late}: PSNR in dB against the view at twice the size.
 var pictures := {}
@@ -46,8 +48,9 @@ func run() -> void:
 		size = DisplayServer.screen_get_size()
 	var order := modes.duplicate()
 	order.reverse()
-	for mode in modes + order:
-		await _run_mode(mode)
+	for more: Dictionary in [{}, {"heavy": "true"}] if heavy else [{}]:
+		for mode in modes + order:
+			await _run_mode(mode, more)
 	for mode: String in measured:
 		var m: Dictionary = measured[mode]
 		m.gpu /= maxi(m.timed, 1)
@@ -65,16 +68,14 @@ func to_text() -> String:
 		text += "%-18s%8s%8.1f%10s\n" % [mode, _ms(m.gpu), m.fps, "%d%%" % roundi(100.0 * m.upscaled / maxi(m.frames, 1))]
 		for part: String in m.parts:
 			text += "  %-16s%8s\n" % [part, _ms(m.parts[part])]
-	if "metalfx" in modes and not _has_part("MetalFX Temporal"):
-		text += "No time for MetalFX Temporal: this phone doesn't report times by pass, or another upscaler took its place.\n"
+		if mode.begins_with("metalfx") and m.parts.has("GSR 2 Upscale"):
+			text += "  GSR 2 took MetalFX's place; the engine's log says why.\n"
+		elif mode.begins_with("metalfx") and not m.parts.has("MetalFX Temporal"):
+			text += "  No MetalFX among the %d passes read.\n" % m.passes
 	text += "\nStill view, dB against twice the size\n%-18s%8s%8s\n" % ["", "early", "settled"]
 	for mode: String in pictures:
 		text += "%-18s%8.1f%8.1f\n" % [mode, pictures[mode].early, pictures[mode].late]
 	return text
-
-
-func _has_part(part: String) -> bool:
-	return measured.values().any(func(m: Dictionary) -> bool: return m.parts.has(part))
 
 
 func _ms(ms: float) -> String:
@@ -132,14 +133,16 @@ func _psnr(picture: Image, reference: Image) -> float:
 	return picture.compute_image_metrics(reference, false).peak_snr
 
 
-func _run_mode(mode: String) -> void:
-	var viewport := _add_view(mode, size, arguments)
+func _run_mode(mode: String, more: Dictionary) -> void:
+	var viewport := _add_view(mode, size, arguments.merged(more, true))
+	if more.has("heavy"):
+		mode += ", heavy"
 	var rid := viewport.get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(rid, true)
 	await _settle()
 
 	if not measured.has(mode):
-		measured[mode] = {gpu = 0.0, timed = 0, fps = 0.0, usec = 0.0, frames = 0, upscaled = 0, parts = {}, part_frames = 0}
+		measured[mode] = {gpu = 0.0, timed = 0, fps = 0.0, usec = 0.0, frames = 0, upscaled = 0, parts = {}, part_frames = 0, passes = 0}
 	var m: Dictionary = measured[mode]
 	var upscaled := _upscaled()
 	var start := Time.get_ticks_usec()
@@ -171,6 +174,7 @@ func _upscaled() -> int:
 func _read_parts(m: Dictionary) -> void:
 	var device := RenderingServer.get_rendering_device()
 	m.part_frames += 1
+	m.passes = maxi(m.passes, device.get_captured_timestamps_count())
 	for i in device.get_captured_timestamps_count() - 1:
 		var part := device.get_captured_timestamp_name(i)
 		if part in PARTS:
