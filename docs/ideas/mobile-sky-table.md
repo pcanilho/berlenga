@@ -50,3 +50,17 @@ Pictures (`docs/bench/sky_table`, lavapipe, weather held still), for day, into t
 - the engine before this against this one without the table: 64.6, 44.3 and 50.6 dB
 - clouds at half resolution against full, both with the table: 40.8, 40.3 and 39.9 dB. Thin wisps and the clouds' edges are
   visibly softer.
+
+## Measured, 29 December
+
+`phone_sky_view`, a sky full of clouds, 1080x2340, GPU ms a frame:
+
+| | Galaxy S25 | Galaxy A35 |
+| --- | --- | --- |
+| no clouds | 11.6 | 55.9 |
+| clouds at half size (the phones' default) | 49.2 | 142 |
+| clouds at full size | 137 | 533 |
+| the march alone, half / full | 41.6 / 125 | 99.6 / 413 |
+
+The S25 draws the clouds too smooth, with small holes 64 pixels apart; the A35 agrees with the desktop. `clouds.md` ("The kinds of
+cloud a phone's sky lacks") has what makes the march shorter.

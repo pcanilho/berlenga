@@ -2651,4 +2651,28 @@ kinds of cloud are late. `get_rendering_not_ready_reasons()` reports the compile
 | the four passes' pipelines | 27.1 s | 9.6 s |
 | picture after 140 frames, 480 x 222 | | every pixel the same |
 
-`BERLENGA_SKY_LAYER_VARIANTS=0` goes back. Not timed on the phone yet.
+`BERLENGA_SKY_LAYER_VARIANTS=0` goes back.
+
+### The kinds of cloud a phone's sky lacks (29 Dec)
+
+A sky full of clouds takes 49 ms of a Galaxy S25's GPU at half size, 42 of them in the march (142 and 100 on a Galaxy A35). Its
+shader was still far past the instruction cache, and what filled it was mostly not in the sky. Leaving out one kind at a time,
+the half resolution pass counted by Mesa's compiler for the Adreno 830 (spills are values that found no register and go through
+memory) and by Arm's for the Mali-G68 (cycles):
+
+| left out | instructions | spills, writes / reads | Mali arithmetic / load and store |
+| --- | --- | --- | --- |
+| nothing | 117,971 | 321 / 339 | 977 / 1060 |
+| mountain wave clouds | 89,615 | 265 / 177 | 758 / 873 |
+| storms and showers | 91,552 | 91 / 38 | |
+| the mid and high sheets, contrails | 84,190 | 183 / 139 | |
+| towns' and cloud lights | 112,246 | 293 / 312 | |
+| waves, storms and lights: the usual fair sky, with thin sheets | 61,999 | 27 / 27 | 700 / 663 |
+| all of them | 50,151 | 0 / 0 | 491 / 530 |
+
+So on Mobile the wave slabs, the storms' count, the two sheets' covers and the counts of cloud lights and towns carry the hint as
+well (`HINT_SPECIALIZE_MOBILE`). Each set has its own version there, so a sky that has one of them loses only that one. The slabs
+are now sent as zero where no wave cloud can form, which over most terrain is most of the time. Forward+ keeps its hints: it has
+one small version, and a sky over terrain would lose it whenever a wave cloud can form.
+
+Contrails stay in the code: their traffic is not zero by default.

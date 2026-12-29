@@ -348,7 +348,7 @@ uniform float atmo_light_units = 3.14159265; // pi without physical light units,
 // reflection (lux, linear rgb); the direct up-light's intensity coefficient (cd per rad^4 of zenith angle). Garstang
 // ("Model for artificial night-sky illumination", PASP 1986) for both. In lux, so read through star_energy_per_lux:
 // without SkyClock (0) they are off, as the stars are.
-uniform int town_count = 0;
+uniform int town_count HINT_SPECIALIZE_MOBILE = 0;
 uniform vec4 town_pos[8];
 uniform vec3 town_exitance[8];
 uniform vec3 town_direct[8];
@@ -3334,7 +3334,17 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	}
 	rs->material_set_param(m, "cloud_sc", Vector4(p_state.sc_dir.x, p_state.sc_dir.y, p_state.sc_roll, p_state.sc_cell));
 	rs->material_set_param(m, "cloud_wave_levels", Vector4(p_state.wave_levels[0], p_state.wave_levels[1], p_state.wave_levels[2], p_state.wave_levels[3]));
-	rs->material_set_param(m, "cloud_wave_slab", p_state.wave_n > 0 ? Vector4(p_state.wave_y0, p_state.wave_y1, p_state.wave_y2, p_state.wave_y3) : Vector4());
+	// Each slab zero where no wave cloud can form, which is the uniform's default: the sky's small version has no wave march.
+	Vector4 wave_slab;
+	if (p_state.wave_n > 0 && p_state.wave_y1 > p_state.wave_y0) {
+		wave_slab.x = p_state.wave_y0;
+		wave_slab.y = p_state.wave_y1;
+	}
+	if (p_state.wave_n > 0 && p_state.wave_y3 > p_state.wave_y2) {
+		wave_slab.z = p_state.wave_y2;
+		wave_slab.w = p_state.wave_y3;
+	}
+	rs->material_set_param(m, "cloud_wave_slab", wave_slab);
 	rs->material_set_param(m, "cloud_air", Vector3(p_state.air_t0, p_state.air_rh0, p_state.air_y0));
 	rs->material_set_param(m, "cloud_scud", p_state.scud);
 	rs->material_set_param(m, "cloud_lake", p_state.lake_n > 0 ? p_state.lake_params : Vector4());

@@ -1725,6 +1725,15 @@ const char *GLSL = R"(
 // Loops that read the clouds' density are [[dont_unroll]]: unrolled, each trip is a copy of the density (a few thousand
 // instructions); the sky's shader had grown to ~360k instructions and ~1.9 MB of code (a minute and more to compile per
 // variant, and past the GPU's instruction cache); docs/ideas/clouds.md, compile time (8 Dec).
+// What a fair sky lacks (wave clouds, storms, the mid and high sheets, lights) is a constant on the Mobile renderer while it is
+// at its default: it makes a version of the sky's passes for each set (docs/ideas/clouds.md, "The kinds of cloud a phone's sky
+// lacks"). Forward+ has one such version, for the skies that have all of the hinted uniforms at their defaults, so there each
+// more would cost some sky that version.
+#if CURRENT_RENDERER == RENDERER_MOBILE
+#define HINT_SPECIALIZE_MOBILE : hint_specialize
+#else
+#define HINT_SPECIALIZE_MOBILE
+#endif
 uniform sampler3D cloud_shape : filter_linear_mipmap, repeat_enable;
 uniform sampler3D cloud_detail : filter_linear_mipmap, repeat_enable;
 uniform float cloud_base_height = 1500.0;
@@ -1743,7 +1752,7 @@ uniform float cloud_size_mix = 0.0; // 0..1, how much of the large clouds' read 
 // (xy) and the detail noise risen (z), in texture units, wrapped.
 uniform float cloud_evolve = -1.0;
 uniform vec3 cloud_churn = vec3(0.0);
-uniform int cloud_storm_count = 0;
+uniform int cloud_storm_count HINT_SPECIALIZE_MOBILE = 0;
 // cloud_storm_count while any storm is deep or has an outflow, else 0 (showers alone): bounds the loops of what only those
 // have, the body with its flanking line and anvil, and the shelf cloud (a shower's are zero).
 uniform int cloud_storm_deep_count : hint_specialize = 0;
@@ -1766,7 +1775,7 @@ uniform int cloud_effector_count : hint_specialize = 0;
 uniform vec4 cloud_effectors[8];
 uniform float cloud_effector_strength[8];
 // Point lights in the clouds (WeatherMap3D.add_cloud_light): world position and reach (m), linear colour times energy.
-uniform int cloud_light_count = 0;
+uniform int cloud_light_count HINT_SPECIALIZE_MOBILE = 0;
 uniform vec4 cloud_lights[8];
 uniform vec3 cloud_light_colors[8];
 // Nubis Cubed's sharpening exponent at a cloud's thin edge (1: none).
@@ -1799,7 +1808,7 @@ uniform bool cloud_cell_table_on = true; // 0: the draws computed per sample (an
 // Stratocumulus cells (State::sc_*): the wind's direction, the roll stretch along it, the cell size (m).
 uniform vec4 cloud_sc = vec4(1.0, 0.0, 1.0, 1800.0);
 // The high layer (State::high_*).
-uniform float cloud_high_cover = 0.0;
+uniform float cloud_high_cover HINT_SPECIALIZE_MOBILE = 0.0;
 uniform float cloud_high_height = 8000.0;
 uniform float cloud_high_tau = 1.0;
 uniform float cloud_high_scale = 24000.0;
@@ -1807,7 +1816,7 @@ uniform vec2 cloud_high_drift = vec2(0.0);
 uniform vec2 cloud_high_dir = vec2(1.0, 0.0);
 uniform float cloud_high_cc = 0.0;
 // The mid layer (State::mid_*).
-uniform float cloud_mid_cover = 0.0;
+uniform float cloud_mid_cover HINT_SPECIALIZE_MOBILE = 0.0;
 uniform float cloud_mid_height = 4500.0;
 uniform float cloud_mid_thickness = 400.0;
 uniform float cloud_mid_tau = 4.0;
@@ -2325,7 +2334,7 @@ float wc_effector(vec3 p) {
 uniform sampler2D cloud_wave_field : filter_linear, repeat_disable;
 uniform vec4 cloud_wave_rect = vec4(0.0); // corner x, z, size (m), texels across
 uniform vec4 cloud_wave_levels = vec4(2000.0, 3500.0, 5000.0, 7000.0);
-uniform vec4 cloud_wave_slab = vec4(0.0); // m, where wave cloud can form: round the mid layer (x..y), above (z..w)
+uniform vec4 cloud_wave_slab HINT_SPECIALIZE_MOBILE = vec4(0.0); // m, where wave cloud can form: round the mid layer (x..y), above (z..w)
 
 float wc_wave_eta(vec3 p) {
 	vec2 uv = (p.xz - cloud_wave_rect.xy) / cloud_wave_rect.z;
