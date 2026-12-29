@@ -394,6 +394,8 @@ public:
 	// True once the map is measured, including the second measure after the start (benches wait for it), or the water
 	// lies too far from the camera to need one.
 	bool is_contact_foam_ready() const { return contact_settle_ticks == 0 && !contact_map.is_busy() && (contact_away || (contact_shown && !contact_dirty)); }
+	// The surface is drawn, with the shader it keeps unless a setting changes.
+	bool is_shader_ready() const;
 	void set_open_sea_beyond(bool p_open);
 	// Wind / direction / height / fetch at once — ONE in-place spectrum update (no rebuild once built).
 	void set_sea_state(float p_wind_speed, Vector2 p_wind_direction, float p_wave_amplitude, float p_fetch);
@@ -1138,6 +1140,7 @@ private:
 	double settled_wait = 0.0; // seconds still to watch before the next one is made
 	int settled_wait_frames = 0;
 	int settled_returns = 0; // how often a constant changed after all
+	static constexpr int MAX_SETTLED_RETURNS = 8; // then the scene keeps changing its water: the general shader stays
 	void _update_settled(double p_delta);
 	bool _settled_wanted() const;
 	void _settled_weather();

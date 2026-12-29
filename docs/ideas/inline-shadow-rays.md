@@ -576,3 +576,18 @@ own time a frame, median of 50, spread 0.1 to 0.2 ms, each pair in one launch):
 - An inline query alone wins 0.45 ms. We had set 1 ms as the mark for building this, and that mark was missed. What it does to the
   1.0 ms of the walk is not known, since no row had the walk as a query. So the 4090 decides between three: walk inline, walk
   traced, no walk (`thin_shadow_light_by_material` off). The fastest becomes the default.
+
+Measured with it (28 Dec 2026, RTX 4090 at 2,775 MHz, same meadow and size, the trace's own time a frame, median, in turn in one
+launch; the leaves' own shaders in a launch of their own right after):
+
+| | ms |
+|---|---|
+| The walk as a query (this change) | 9.31, 9.39 |
+| The leaves' own shaders, traced | 10.36, 10.34 |
+| The walk, traced | 10.86, 11.18 |
+
+- The query wins 1.6 ms over the traced walk and 1.0 ms over the shaders, so it stays on. The 1.0 ms the walk cost was the
+  trace inside the loop, not the loop.
+- The slope of the valley still traces: some twenty of its materials ask their shader for the light.
+- Without the haze's scattered light the same trace takes 7.63 and 7.67 ms against 9.47 and 9.38: 1.75 ms. See "Above everything"
+  in docs/ideas/pt-light-ray-cost.md.

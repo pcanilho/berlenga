@@ -27,7 +27,6 @@
 // Cem Yuksel's HAIR file format (load_hair_file()), which a few lines of Blender Python can write.
 class HairGroom : public Resource {
 	GDCLASS(HairGroom, Resource);
-	RES_BASE_EXTENSION("tres");
 
 	PackedVector3Array points; // Every strand's points, root first, strand after strand.
 	PackedInt32Array strand_point_counts; // Points per strand.

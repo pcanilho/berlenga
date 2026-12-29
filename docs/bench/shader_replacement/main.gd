@@ -152,6 +152,42 @@ func _run() -> void:
 	if stall != INF:
 		_check(maxf(w["longest"], 0.0 if on_cpu else w["first"]) < stall * 0.5, "no frame waits for the compile (under half of the change at once)")
 
+	print("set_shader_when_ready() again while the first one compiles")
+	mat.shader = _shader(OLD, 1)
+	await _settle()
+	# Several long ones, so that some are still compiling when they are dropped, whatever the machine. Each its own
+	# code: the shader cache would hand over one that is already compiled.
+	for i in 4:
+		mat.set_shader_when_ready(_shader(NEW, long * 8 + i))
+		await get_tree().create_timer(0.05).timeout
+	var wanted := _shader(OTHER, 1)
+	mat.set_shader_when_ready(wanted)
+	w = await _watch(0, 1)
+	print("  longest frame %.0f ms, the first with the new shader %.0f ms, %d frames" % [w["longest"], w["first"], w["frames"]])
+	_check(w["seen"].back() == 1 and mat.shader == wanted and not 2 in w["seen"], "only the last one is drawn")
+	if stall != INF:
+		_check(w["longest"] < stall * 0.2, "no frame waits for the dropped ones' compiles")
+
+	print("set_shader() while another compiles")
+	mat.shader = _shader(OLD, 1) # Freed by the set_shader() below: the pending one has nothing left to replace.
+	await _settle()
+	mat.set_shader_when_ready(_shader(NEW, long * 8 + 5))
+	await get_tree().create_timer(0.05).timeout
+	mat.shader = wanted
+	w = await _watch(0, 1)
+	# On past the first picture: the dropped one is let go of a few frames later.
+	var until := Time.get_ticks_msec() + 4000
+	var worst := 0.0
+	var frame_from := Time.get_ticks_usec()
+	while Time.get_ticks_msec() < until:
+		await get_tree().process_frame
+		worst = maxf(worst, (Time.get_ticks_usec() - frame_from) / 1000.0)
+		frame_from = Time.get_ticks_usec()
+	print("  longest frame %.0f ms" % worst)
+	_check(mat.shader == wanted and _seen(0) == 1, "the one that was set stays")
+	if stall != INF:
+		_check(worst < stall * 0.2, "no frame waits for the dropped one's compiles")
+
 	print("Shader.set_code_when_ready(), two materials")
 	var shared := _shader(OLD, 1)
 	var white := GradientTexture2D.new()

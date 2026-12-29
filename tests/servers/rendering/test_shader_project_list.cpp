@@ -70,4 +70,20 @@ TEST_CASE("[ShaderProjectList] Launches add to the list; a damaged list is ignor
 	ProjectSettings::get_singleton()->set_setting(SETTING, before);
 }
 
+TEST_CASE("[ShaderProjectList] What was compiled is listed by version, with its variants counted") {
+	const int before = ShaderProjectList::get_compiled().size(); // Tests that draw compile shaders too.
+	ShaderProjectList::add_compiled("TestShaderRD", 2, "a", 100);
+	ShaderProjectList::add_compiled("TestShaderRD", 2, "b", 200);
+	ShaderProjectList::add_compiled("TestShaderRD", 2, "a", 100);
+	const TypedArray<Dictionary> list = ShaderProjectList::get_compiled();
+	REQUIRE(list.size() == before + 2);
+	const Dictionary first = list[before];
+	CHECK(first["shader"] == Variant("TestShaderRD"));
+	CHECK(first["group"] == Variant(2));
+	CHECK(first["id"] == Variant("a"));
+	CHECK(first["code_size"] == Variant(100));
+	CHECK(first["variants"] == Variant(2));
+	CHECK(Dictionary(list[before + 1])["variants"] == Variant(1));
+}
+
 } // namespace TestShaderProjectList
