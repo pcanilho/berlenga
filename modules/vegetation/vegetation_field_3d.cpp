@@ -4538,6 +4538,9 @@ void VegetationField3D::_write_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> 
 		_declare_near_poses(p_mesh, p_customs[0]);
 	}
 	p_mm->set_instance_count(p_xforms.size());
+	if (p_xforms.is_empty()) {
+		return; // A draw block starts empty; there is no buffer to set.
+	}
 	// All records in one call: set one by one, each went through the server's queue and marked its region changed, and the
 	// records' copy grew twice.
 	Vector<float> records;
@@ -4558,7 +4561,7 @@ void VegetationField3D::_write_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> 
 		w[15] = c.a;
 	}
 	RS::get_singleton()->multimesh_set_buffer(p_mm->get_rid(), records);
-	if (!p_xforms.is_empty() && p_mesh->has_meta(SNAME("vertex_displacement"))) {
+	if (p_mesh->has_meta(SNAME("vertex_displacement"))) {
 		p_mm->set_custom_aabb(_records_aabb(p_mesh, p_xforms));
 	}
 }
@@ -5124,7 +5127,9 @@ bool VegetationField3D::_draw_block_place(DrawBlock &r_blk, DrawBlock::Member &r
 		if (r_member.bias > r_blk.lod_bias && !r_blk.nodes.is_empty()) {
 			r_blk.lod_bias = r_member.bias;
 			r_blk.nodes[0]->set_lod_record_scale(r_member.bias);
-			motion_bound_cells.push_back(r_blk.nodes[0]->get_instance_id());
+			if (!Engine::get_singleton()->is_editor_hint()) { // No wind bounds there, and no step to empty the list.
+				motion_bound_cells.push_back(r_blk.nodes[0]->get_instance_id());
+			}
 		}
 	}
 	return true;
