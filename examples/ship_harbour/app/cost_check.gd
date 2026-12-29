@@ -9,11 +9,15 @@ const SETTLE_SECONDS := 2.0
 const SKIP_FRAMES := 12
 const FRAMES := 40
 const FRAME_LIMIT := 600
+## A fire that was left out goes out, and needs this long to burn as before.
+const BURN_SECONDS := 3.0
+const PUTS_FIRE_OUT: PackedStringArray = ["Smoke and fire", "The whole stop"]
 
-## Stop to {whole: ms summed, times, without: {part: ms saved}}.
+## Stop to {whole: ms summed, times, without: {part: ms saved}, fps: {part: frames a second without it}}.
 var measured := {}
 
 var _world: Node3D
+var _fps := 0.0 # In the last _time().
 
 
 func run(world: Node3D, benchmark: Benchmark) -> void:
@@ -30,7 +34,7 @@ func run(world: Node3D, benchmark: Benchmark) -> void:
 func _check(stop: Stop, benchmark: Benchmark) -> void:
 	benchmark.place_at(_world, stop)
 	await get_tree().create_timer(SETTLE_SECONDS).timeout
-	var sums := {whole = 0.0, times = 0, without = {}}
+	var sums := {whole = 0.0, times = 0, without = {}, fps = {}}
 	var parts := _parts(stop)
 	var before := await _time()
 	for part: String in parts:
@@ -39,7 +43,10 @@ func _check(stop: Stop, benchmark: Benchmark) -> void:
 		var switch: Callable = parts[part]
 		switch.call(false)
 		var without := await _time()
+		sums.fps[part] = _fps
 		switch.call(true)
+		if part in PUTS_FIRE_OUT:
+			await get_tree().create_timer(BURN_SECONDS).timeout
 		var after := await _time()
 		sums.without[part] = (before + after) * 0.5 - without
 		sums.whole += before
@@ -59,9 +66,11 @@ func _time() -> float:
 			break
 	var screen := get_viewport().get_viewport_rid()
 	var sum := 0.0
+	var start := Time.get_ticks_usec()
 	for i in FRAMES:
 		await get_tree().process_frame
 		sum += RenderingServer.viewport_get_measured_render_time_gpu(screen)
+	_fps = FRAMES * 1e6 / (Time.get_ticks_usec() - start)
 	return sum / FRAMES
 
 
@@ -72,7 +81,7 @@ func _parts(stop: Stop) -> Dictionary:
 		"Hair": _show(stop, ["PhysXHair3D"]),
 		"Smoke and fire": _show(_world, ["PhysXFlow3D"]),
 		"Spray and wake": _show(_world.ship, ["GPUParticles3D", "PhysXWaterSpray3D"]),
-		"The stop itself": func(on: bool) -> void: (stop.content as Node3D).visible = on,
+		"The whole stop": func(on: bool) -> void: (stop.content as Node3D).visible = on,
 		"Ship": func(on: bool) -> void: _world.ship.visible = on,
 	}
 	parts["Quays and walls"] = _show(_world.get_node("Harbour/Walls"), ["MeshInstance3D"]) # The sea is beside it.
@@ -117,7 +126,7 @@ func _show(root: Node, types: PackedStringArray) -> Callable:
 
 
 func to_text() -> String:
-	var text := "\nGPU ms each part costs, by leaving it out (ship at the stop, %d lines)\n%-28s" % [Benchmark.RENDER_LINES, ""]
+	var text := "\nGPU ms each part costs, by leaving it out (ship at the stop, %d lines), and the fps without it.\nDrawing only: what is left out is still simulated. The whole stop holds its hair, smoke and fire too.\n%-28s" % [Benchmark.RENDER_LINES, ""]
 	var rows: PackedStringArray = []
 	for stop: String in measured:
 		text += "%13s" % stop.left(12)
@@ -131,5 +140,5 @@ func to_text() -> String:
 		text += "\n%-28s" % part
 		for stop: String in measured:
 			var without: Dictionary = measured[stop].without
-			text += "%13.2f" % without[part] if without.has(part) else "%13s" % "-"
+			text += "%8.2f%5d" % [without[part], roundi(measured[stop].fps[part])] if without.has(part) else "%13s" % "-"
 	return text + "\n"
