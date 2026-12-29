@@ -480,7 +480,7 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 
 	for (int64_t i = 0; i < variant_count; i++) {
 		int group = p_shader->get_variant_to_group(i);
-		if (!p_shader->is_variant_enabled(i) || !groups_to_compile.has(group)) {
+		if (!p_shader->is_variant_baked(i) || !groups_to_compile.has(group)) {
 			continue;
 		}
 

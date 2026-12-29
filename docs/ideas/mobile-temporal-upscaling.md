@@ -154,4 +154,29 @@ the motion vectors and the upscaler apart.
 - With `GODOT_MTL_FORCE_BARRIERS=1` (off by default) the scaler itself waits for nothing before it reads: it takes a fence,
   which the driver doesn't give it.
 
-Open: the picture and the times of MetalFX on an iPhone, the heavy scene, and GPU times on Android phones.
+### MetalFX on the same phone (29 December 2026, engine 841fbf9286, warm)
+
+The harbour demo from its berth, 540 lines to 2868x1320, each upscaler twice, there and back:
+
+| GPU ms | whole frame | its own passes | fps |
+| --- | --- | --- | --- |
+| GSR 1 | 10.72 | 0.57 | 68.8 |
+| MetalFX spatial | 10.77 | 1.21 | 64.5 |
+| GSR 2 | 12.12 | 1.96 (motion 0.04, convert 0.12, upscale 1.80) | 56.1 |
+| MetalFX temporal | 16.99 | 3.32 (motion 0.03, camera motion 0.03, MetalFX 3.26) | 53.3 |
+
+The bench scene, 2868x1320 from 60%: 1.99 ms at full size, 5.48 with MetalFX temporal (motion 0.20, camera motion 0.08,
+MetalFX 4.84). Its still view starts at 28.9 dB and settles at 31.8, where full size has 28.9, bilinear 26.6, and GSR 2 had
+29.2 the day before.
+
+- MetalFX temporal has the best still picture measured and costs the most: 3.3 of the 8.3 ms of a frame at 120 Hz. GSR 1 stays
+  the one to take for 120 Hz; MetalFX temporal is for a game that aims at 60.
+- MetalFX spatial takes twice GSR 1's time for its pass and gives the same whole frame.
+- Unexplained: with MetalFX temporal, about 3.5 ms of the harbour's frame lie outside the upscaler's passes and the tonemapping, more than
+  with any of the other three. It is not the callback and its barrier, which MetalFX spatial has too, nor the stored depth and
+  the motion pass, which GSR 2 has too. A guess: a frame's GPU time runs from its first pass to its last, and the first passes
+  run beside the last frame's MetalFX, so that time counts in both frames. The harbour's `upscaler_check.gd` now gives that
+  overlap, and every step outside the upscaler that differs.
+
+Open: those 3.5 ms, the heavy scene at full size against 60%, the moving picture (`times.gd` now compares a pan too), and GPU
+times on Android phones.

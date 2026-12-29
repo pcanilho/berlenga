@@ -82,7 +82,7 @@ func run_benchmark() -> void:
 		_on_progress(0.0)
 		await _benchmark.run(_world)
 	if checks_upscalers() and not _benchmark.cancelled:
-		await _time_upscaling()
+		await _compare()
 	_run.hide()
 	_busy = false
 	if _benchmark.cancelled:
@@ -98,33 +98,42 @@ static func checks_upscalers() -> bool:
 	return OS.has_feature("picture_checks") or "--picture-checks" in OS.get_cmdline_user_args()
 
 
-## The upscalers in the harbour, then in a copy of docs/bench/mobile_upscaling, which also compares still views.
-func _time_upscaling() -> void:
-	_run_progress.text = "Benchmark: the lap is done, comparing the upscalers for a minute"
+## The upscalers in the harbour, what each part of its picture costs, then the upscalers in a copy of
+## docs/bench/mobile_upscaling, which also compares still views. A stop leaves out what isn't done yet; the lap is
+## complete by then, so its results are shown.
+func _compare() -> void:
+	var result := _benchmark.result
+	_run_progress.text = "Benchmark: the lap is done, comparing the upscalers for three minutes"
 	await _world.start_over()
 	await _benchmark.settle(_world)
 	_world.autopilot.process_mode = Node.PROCESS_MODE_DISABLED
 	var harbour_check := UpscalerCheck.new()
 	add_child(harbour_check)
 	await harbour_check.run(_benchmark)
-	var stopped := _benchmark.cancelled
-	_benchmark.result.notes = "\nThe comparison of the upscalers was stopped.\n" if stopped else harbour_check.to_text()
-	_benchmark.result.save()
+	result.notes = "\nThe comparison of the upscalers was stopped.\n" if _benchmark.cancelled else harbour_check.to_text()
+	result.save()
 	harbour_check.queue_free()
+	if not _benchmark.cancelled:
+		_run_progress.text = "Benchmark: timing each part of the picture for two minutes"
+		var costs := CostCheck.new()
+		add_child(costs)
+		await costs.run(_world, _benchmark)
+		result.notes += costs.to_text()
+		result.save()
+		costs.queue_free()
 	_world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
-	if stopped:
-		_benchmark.cancelled = false # The lap is complete, so its results are shown.
-		return
-	var upscaling: Node = load("res://app/upscaling/times.gd").new()
-	upscaling.heavy = false # The harbour is heavier.
-	add_child(upscaling)
-	_world.hide()
-	await upscaling.run()
-	_benchmark.cancelled = false # As above.
-	_benchmark.result.notes += upscaling.to_text()
-	_benchmark.result.save()
-	upscaling.queue_free()
-	_world.show()
+	if not _benchmark.cancelled:
+		_run_progress.text = "Benchmark: comparing the upscalers on still and moving views"
+		var upscaling: Node = load("res://app/upscaling/times.gd").new()
+		upscaling.modes = PackedStringArray(["off", "gsr1", "gsr2", "metalfx"])
+		add_child(upscaling)
+		_world.hide()
+		await upscaling.run()
+		result.notes += upscaling.to_text()
+		result.save()
+		upscaling.queue_free()
+		_world.show()
+	_benchmark.cancelled = false
 
 
 ## Test builds have a button that goes through the upscalers, to judge the picture by eye. The benchmark's lap is always

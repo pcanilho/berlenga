@@ -1,0 +1,12 @@
+config_version=5
+
+[application]
+
+config/name="Hidden fluid bench"
+run/main_scene="res://main.tscn"
+
+[display]
+
+window/size/viewport_width=192
+window/size/viewport_height=192
+window/vsync/vsync_mode=0
