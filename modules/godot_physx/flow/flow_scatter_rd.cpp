@@ -1783,7 +1783,11 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 	RENDER_TIMESTAMP("Gas light maps");
 	if (p_draw || (sun_map && !sun_slot.kept) || (sky_map && !sky_slot.kept)) {
 		_run_occupancy(p_rd, p_source, p_params);
-		ERR_FAIL_COND(!occupancy[1].is_valid());
+		if (!occupancy[1].is_valid()) {
+			sun_slot.gas = 0; // not made for this step: don't keep them
+			sky_slot.gas = 0;
+			ERR_FAIL_MSG("PhysXFlow3D: the map of where the gas is could not be made.");
+		}
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 15, Vector<RID>({ linear_sampler, occupancy[1] })));
 	}
 	if (r_shadow != nullptr && r_shadow->enabled) {
