@@ -826,6 +826,11 @@
 	"rendering/pathtracing/subsurface_scattering": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/sun_clearance_map": {
+		"meadow_pt": {
+			"rt_sun_clearance_percent": 50
+		}
+	},
 	"rendering/pathtracing/sway_resting_parts": {
 		"meadow_pt": {
 			"rt_parts_swayed": 1

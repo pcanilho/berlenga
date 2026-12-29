@@ -205,7 +205,7 @@ public:
 	constexpr static uint32_t RT_MAX_RECURSION_DEPTH = 2;
 
 	// Size of the float params buffer, injected into the RT shaders as RT_PARAM_COUNT.
-	static constexpr int RT_PARAM_COUNT = 132;
+	static constexpr int RT_PARAM_COUNT = 136;
 	static_assert(RT_PARAM_COUNT % 4 == 0, "rt_params is a std140 vec4 array.");
 
 	// Pathtracing parameter indices for the params buffer.
@@ -463,6 +463,15 @@ public:
 	// rendering/pathtracing/bounce_ray_rate: the share of the samples that light what their first bounce hits, in
 	// steps of 1/64 (1 = all of them, 0 is never written).
 	static constexpr int RT_PARAM_BOUNCE_RATE = 128;
+	// rendering/pathtracing/sun_clearance_map (RTSunClearance): the map's bindless index (0 = none), the sun's slope
+	// (x, z), the map's corner (x, z) under it, 1 / the cell size and the height above which the whole scene is clear.
+	static constexpr int RT_PARAM_SUN_CLEARANCE_MAP = 129;
+	static constexpr int RT_PARAM_SUN_CLEARANCE_SLOPE_X = 130;
+	static constexpr int RT_PARAM_SUN_CLEARANCE_SLOPE_Z = 131;
+	static constexpr int RT_PARAM_SUN_CLEARANCE_CORNER_X = 132;
+	static constexpr int RT_PARAM_SUN_CLEARANCE_CORNER_Z = 133;
+	static constexpr int RT_PARAM_SUN_CLEARANCE_INV_CELL = 134;
+	static constexpr int RT_PARAM_SUN_CLEARANCE_TOP = 135;
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
 	static constexpr int RT_PARAM_RAIN_FALLBACK = 87;
 	// Footsteps and splashes in the ground's standing water (water_impacts, water_impact_info): the impacts' texture

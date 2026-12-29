@@ -374,8 +374,8 @@ void PhysXFlow3D::_fill_scatter_shadows(LocalVector<FlowScatterRD::Light> &r_lig
 
 bool PhysXFlow3D::prepare_traced() {
 	traced_this_frame = false;
-	if (grid == nullptr || idle.is_set()) {
-		return false; // idle: no gas to trace
+	if (grid == nullptr || idle.is_set() || hidden.is_set()) {
+		return false; // no gas to trace
 	}
 	FlowBackend::ScatterSource source;
 	if (!FlowBackend::grid_prepare_rd(grid, &source)) {
@@ -584,7 +584,7 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 		}
 		return;
 	}
-	if (idle.is_set()) {
+	if (idle.is_set() || hidden.is_set()) {
 		return; // no gas to draw
 	}
 	if (!p_behind.is_valid() && p_first_view && p_last_view && !_in_view(p_inv_view_projection)) {
@@ -2108,7 +2108,11 @@ void PhysXFlow3D::_notification(int p_what) {
 				}
 			}
 		} break;
+		case NOTIFICATION_VISIBILITY_CHANGED: {
+			hidden.set_to(!is_visible_in_tree());
+		} break;
 		case NOTIFICATION_ENTER_WORLD: {
+			hidden.set_to(!is_visible_in_tree());
 			// In a game the grid waits for its first emitter (idle_release); the editor makes it at once, so its
 			// warnings show.
 			if (idle_release > 0.0f && !Engine::get_singleton()->is_editor_hint()) {

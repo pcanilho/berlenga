@@ -832,6 +832,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "SHADER_FRAGCOORD";
+		actions.renames["DITHER_COORD"] = "dither_coord(gl_FragCoord.xy, scene_data_block.data.dither_origin)";
 		actions.renames["FRONT_FACING"] = "SHADER_FRONT_FACING";
 		actions.renames["NORMAL_MAP"] = "normal_map_highp";
 		actions.renames["NORMAL_MAP_DEPTH"] = "normal_map_depth_highp";

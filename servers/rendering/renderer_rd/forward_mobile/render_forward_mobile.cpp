@@ -2800,6 +2800,7 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	// the cascade's own texel in every draw. 0 with the thinning off, so the blades are not widened for it.
 	const bool shadow_thinning = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning");
 	scene_data.shadow_texel = (shadow_thinning && p_projection.is_orthogonal() && viewport_size.x > 0 && p_projection.columns[0][0] != 0.0f) ? float(2.0 / (double(p_projection.columns[0][0]) * viewport_size.x)) : 0.0f;
+	scene_data.set_dither_origin(p_projection, p_transform, Rect2i(p_rect.position, viewport_size));
 	_setup_environment(&render_data, true, screen_size, viewport_size, Color(), false, p_use_pancake);
 	const uint32_t uniform_index = scene_state.shadow_uniform_count++;
 
@@ -4143,8 +4144,12 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			mesh_surface = surf->surface_shadow;
 
 		} else {
-			pipeline_specialization.use_light_projector = inst->use_projector;
-			pipeline_specialization.use_light_soft_shadows = inst->use_soft_shadow;
+			// These two come from every light whose range meets the instance, the counts below only from those in view. With
+			// none in view the features draw nothing, and asking for them anyway is one more pipeline per material,
+			// compiled in the middle of play when a light goes out of view.
+			const bool lit = inst->omni_light_count > 0 || inst->spot_light_count > 0 || inst->area_light_count > 0;
+			pipeline_specialization.use_light_projector = lit && inst->use_projector;
+			pipeline_specialization.use_light_soft_shadows = lit && inst->use_soft_shadow;
 			pipeline_specialization.omni_lights = SceneShaderForwardMobile::shader_count_for(inst->omni_light_count);
 			pipeline_specialization.spot_lights = SceneShaderForwardMobile::shader_count_for(inst->spot_light_count);
 			pipeline_specialization.area_lights = SceneShaderForwardMobile::shader_count_for(inst->area_light_count);
@@ -5498,18 +5503,25 @@ bool RenderForwardMobile::_shader_replacement_ready(RID p_shader, RID p_replaced
 	RendererRD::MaterialStorage::ShaderData *from_data = material_storage->shader_get_data(p_replaced_shader, &from_type);
 	RendererRD::MaterialStorage::ShaderType to_type = RendererRD::MaterialStorage::SHADER_TYPE_MAX;
 	RendererRD::MaterialStorage::ShaderData *to_data = material_storage->shader_get_data(p_shader, &to_type);
-	if (!from_data || !to_data) {
+	if (!to_data) {
 		return true;
 	}
+	// The new one first, whatever became of the old one: "ready" also says that freeing it waits for nothing.
 	const Pair<ShaderRD *, RID> compiled = to_data->get_native_shader_and_version();
 	if (compiled.first && compiled.second.is_valid() && !compiled.first->version_is_compile_finished(compiled.second)) {
 		return false;
 	}
-	if (from_type != RendererRD::MaterialStorage::SHADER_TYPE_3D || to_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
+	if (to_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
 		return true; // Skies, fog and particles hold no pipelines per surface.
 	}
-	ShaderData *from = static_cast<ShaderData *>(from_data);
 	ShaderData *to = static_cast<ShaderData *>(to_data);
+	if (to->pipeline_hash_map.is_compiling()) {
+		return false;
+	}
+	if (!from_data || from_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
+		return true; // Nothing to stand in for: freed meanwhile, or the new one isn't wanted any more.
+	}
+	ShaderData *from = static_cast<ShaderData *>(from_data);
 	if (from == to || from->version.is_null() || to->version.is_null()) {
 		return true;
 	}
@@ -5520,7 +5532,7 @@ bool RenderForwardMobile::_shader_replacement_ready(RID p_shader, RID p_replaced
 		return true; // It failed to compile and said so: nothing will get better by waiting.
 	}
 	// The old one's too: freeing it waits for them.
-	if (from->pipeline_hash_map.is_compiling() || to->pipeline_hash_map.is_compiling()) {
+	if (from->pipeline_hash_map.is_compiling()) {
 		return false;
 	}
 
@@ -5556,11 +5568,11 @@ bool RenderForwardMobile::_shader_ready_for_mesh(RID p_shader, RID p_mesh, bool 
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	SceneShaderForwardMobile::ShaderData *shader = type == RendererRD::MaterialStorage::SHADER_TYPE_3D ? static_cast<SceneShaderForwardMobile::ShaderData *>(data) : nullptr;
+	if (shader && shader->pipeline_hash_map.is_compiling()) {
+		return false; // Even if the mesh is gone: freeing the shader waits for them.
+	}
 	if (!shader || shader->version.is_null() || !shader->is_valid() || !mesh_storage->owns_mesh(p_mesh)) {
 		return true;
-	}
-	if (shader->pipeline_hash_map.is_compiling()) {
-		return false;
 	}
 	const uint32_t surface_count = mesh_storage->mesh_get_surface_count(p_mesh);
 	for (uint32_t i = 0; i < surface_count; i++) {
@@ -5683,6 +5695,7 @@ void RenderForwardMobile::_geometry_instance_dependency_changed(Dependency::Depe
 		case Dependency::DEPENDENCY_CHANGED_MATERIAL:
 		case Dependency::DEPENDENCY_CHANGED_MESH:
 		case Dependency::DEPENDENCY_CHANGED_PARTICLES:
+		case Dependency::DEPENDENCY_CHANGED_PARTICLES_INSTANCES:
 		case Dependency::DEPENDENCY_CHANGED_MULTIMESH:
 		case Dependency::DEPENDENCY_CHANGED_SKELETON_DATA: {
 			static_cast<RenderGeometryInstance *>(p_tracker->userdata)->_mark_dirty();

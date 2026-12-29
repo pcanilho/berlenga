@@ -51,8 +51,9 @@ private:
 	State state = STATE_LOADING;
 	String scene_path;
 
+	Ref<Image> default_source; // The default splash at its full size, resized to the pixels it covers in the window.
 	Ref<ImageTexture> image_texture;
-	Size2 image_size;
+	Size2 image_size; // The default splash: DEFAULT_IMAGE_SIZE, whatever its file holds.
 	Color bg_color;
 	RSE::SplashStretchMode stretch_mode = RSE::SPLASH_STRETCH_MODE_DISABLED;
 	bool use_filter = true;
@@ -61,6 +62,7 @@ private:
 	RID splash_viewport;
 	RID splash_canvas;
 	Size2i splash_size;
+	float ui_scale = 1.0f; // get_ui_scale() of splash_size.
 	RID canvas_item;
 
 	// Each segment's fraction drawn (only moves forward) and the fraction it eases toward.
@@ -121,6 +123,7 @@ private:
 	void _set_phase(const String &p_phase);
 	void _draw_segment(const Rect2 &p_rect, double p_fraction, float p_gap, float p_alpha, double p_time);
 	void _update_viewport();
+	void _update_intro_size();
 	void _free_rids();
 
 protected:
@@ -137,6 +140,14 @@ public:
 	// The live mark: the sweep, then the crossfade into the still lockup (seconds from its first drawn frame).
 	static constexpr double INTRO_SETTLE = 1.7;
 	static constexpr double INTRO_LENGTH = 2.3;
+
+	// The default splash is laid out on a canvas of this size (main/splash.png holds it at a multiple, to stay sharp).
+	static constexpr float DEFAULT_IMAGE_WIDTH = 800.0f;
+	static constexpr float DEFAULT_IMAGE_HEIGHT = 600.0f;
+	// Window pixels per canvas pixel, for the default splash, its ring, the progress line and the captions.
+	static float get_ui_scale(const Size2 &p_window_size);
+	// The default splash in the size it is drawn at in a window, unscaled when p_window_size is empty.
+	static Ref<Image> make_default_image(const Ref<Image> &p_source, const Size2 &p_window_size);
 
 	void setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::SplashStretchMode p_stretch_mode, bool p_use_filter, bool p_default_image, uint64_t p_minimum_display_msec);
 	void set_fixed_rate(bool p_fixed) { fixed_rate = p_fixed; } // Before start_scene_load().

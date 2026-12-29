@@ -195,9 +195,10 @@ func _ready() -> void:
 	_skin.position = Vector3(3.0, 1.2, 2.2)
 	add_child(_skin)
 
-	# A vertex() that reads PREV_TIME, as the grass and plant shaders do (failed to compile on Mobile before #614).
+	# A vertex() that reads PREV_TIME, as the grass and plant shaders do (failed to compile on Mobile before #614), and a function of
+	# the material's own that reads TIME, called from fragment().
 	var sh := Shader.new()
-	sh.code = "shader_type spatial;\nvoid vertex() { VERTEX.x += 0.05 * sin(TIME) - 0.05 * sin(PREV_TIME); }\nvoid fragment() { ALBEDO = vec3(0.3, 0.6, 0.25); }\n"
+	sh.code = "shader_type spatial;\nvoid vertex() { VERTEX.x += 0.05 * sin(TIME) - 0.05 * sin(PREV_TIME); }\nfloat beat() { return 0.5 + 0.5 * sin(TIME); }\nvoid fragment() { ALBEDO = vec3(0.3, 0.6, 0.25 + 0.1 * beat()); }\n"
 	var sm := ShaderMaterial.new()
 	sm.shader = sh
 	var swaying := MeshInstance3D.new()

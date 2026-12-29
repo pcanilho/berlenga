@@ -318,8 +318,6 @@ private:
 	NS::SharedPtr<MTL::CommandBuffer> commandBuffer;
 	bool state_begin = false;
 
-	MTL::CommandBuffer *command_buffer();
-
 	void _end_compute_dispatch();
 	void _end_blit();
 	MTL::BlitCommandEncoder *_ensure_blit_encoder();
@@ -515,6 +513,9 @@ public:
 		}
 	} blit;
 
+	/// Makes the command buffer if nothing was encoded yet: for whoever encodes into it.
+	MTL::CommandBuffer *command_buffer();
+	/// Null if nothing was encoded yet.
 	_FORCE_INLINE_ MTL::CommandBuffer *get_command_buffer() const {
 		return commandBuffer.get();
 	}
@@ -525,6 +526,9 @@ public:
 
 	void begin_timestamps(MDTimestampPool *p_pool) override;
 	void write_timestamp(MDTimestampPool *p_pool, uint32_t p_index) override;
+	/// After an encoder this class didn't make, such as a MetalFX scaler's, that wrote `p_written`: gives it a time of its
+	/// own while timestamps are taken.
+	void time_external_pass(MTL::Texture *p_written);
 
 	void bind_pipeline(RDD::PipelineID p_pipeline) override;
 
@@ -572,6 +576,7 @@ private:
 	MTL::RenderCommandEncoder *_make_render_encoder(MTL::RenderPassDescriptor *p_desc);
 	MTL::ComputeCommandEncoder *_make_compute_encoder();
 	MTL::BlitCommandEncoder *_make_blit_encoder();
+	NS::SharedPtr<MTL::Buffer> external_pass_pixel; // What time_external_pass() copies.
 	MTL::RenderCommandEncoder *get_new_render_encoder_with_descriptor(MTL::RenderPassDescriptor *p_desc);
 
 public:

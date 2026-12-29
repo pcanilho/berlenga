@@ -1058,7 +1058,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	}
 
 	if (rb.is_valid() && using_scaling_pass) {
-		RD::get_singleton()->draw_command_begin_label(spatial_upscaler ? spatial_upscaler->get_label() : "3D Viewport Scaling");
+		const Span<char> scaling_label = spatial_upscaler ? spatial_upscaler->get_label() : Span<char>("3D Viewport Scaling");
+		RENDER_TIMESTAMP(scaling_label.ptr());
+		RD::get_singleton()->draw_command_begin_label(scaling_label);
 
 		if (spatial_upscaler) {
 			spatial_upscaler->ensure_context(rb);

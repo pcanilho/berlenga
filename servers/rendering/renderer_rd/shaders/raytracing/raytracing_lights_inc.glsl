@@ -1066,17 +1066,25 @@ vec3 rt_shadow_origin(vec3 p_origin, vec3 p_direction) {
 	return p_origin;
 }
 
-vec3 lights_shadow_transmittance(RTLightData light, vec3 origin, vec3 direction, float max_dist, uint p_receiver_shadow_mask, inout uint rng_state) {
+// p_clear: known to meet no surface, so only gas is left to dim it.
+vec3 lights_shadow_transmittance(RTLightData light, vec3 origin, vec3 direction, float max_dist, uint p_receiver_shadow_mask, bool p_clear, inout uint rng_state) {
 	if (light.shadow_opacity <= 0.001) {
 		return vec3(1.0);
 	}
 	origin = rt_shadow_origin(origin, direction);
-	vec3 traced = lights_trace_shadow_ray(origin, direction, max_dist, (light.light_masks >> 24u) & p_receiver_shadow_mask, rng_state);
+	vec3 traced = vec3(1.0);
+	if (!p_clear) {
+		traced = lights_trace_shadow_ray(origin, direction, max_dist, (light.light_masks >> 24u) & p_receiver_shadow_mask, rng_state);
+	}
 	if (max(traced.r, max(traced.g, traced.b)) > 0.0) {
 		// Simulated gas between the point and the light (ratio tracking).
 		traced *= rt_volume_transmittance(origin, direction, max_dist, rng_state);
 	}
 	return mix(vec3(1.0), traced, light.shadow_opacity);
+}
+
+vec3 lights_shadow_transmittance(RTLightData light, vec3 origin, vec3 direction, float max_dist, uint p_receiver_shadow_mask, inout uint rng_state) {
+	return lights_shadow_transmittance(light, origin, direction, max_dist, p_receiver_shadow_mask, false, rng_state);
 }
 
 #ifdef RT_SHADOW_DEFER_NEE

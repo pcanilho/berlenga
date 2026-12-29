@@ -912,6 +912,8 @@ func _ready() -> void:
 		# --dump-ground-shader=PATH: the ground material's generated shader code as set up (compile-time work).
 		var df := FileAccess.open(String(args["dump-ground-shader"]), FileAccess.WRITE)
 		if df != null:
+			if terrain_mat.has_method("update_shader"):
+				terrain_mat.update_shader() # else written at the end of the frame
 			df.store_string(terrain_mat.shader.code)
 			_log("ground shader: %d bytes to %s" % [terrain_mat.shader.code.length(), args["dump-ground-shader"]])
 	_mem_log("after setup")

@@ -1076,6 +1076,7 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 #include "scene_forward_mobile_inc.glsl"
 
 #define global_shadow_texel scene_data_block.data.shadow_texel // SHADOW_TEXEL
+#define global_time scene_data_block.data.time // TIME. Before the material's own functions, which name it too.
 #include "../six_way_inc.glsl"
 #include "../float_color_dither_inc.glsl"
 
@@ -1376,7 +1377,6 @@ vec3 relief_sun_direction() {
 float positional_shadow_offset = 0.0;
 
 #define scene_data scene_data_block.data
-#define global_time scene_data_block.data.time
 
 /* clang-format on */
 
@@ -1581,7 +1581,7 @@ void main() {
 		uint record_fade = sc_multimesh() ? record_fade_interp : 0u;
 		if (record_fade != 0u) {
 			float share = float(record_fade & 0x7Fu) / 127.0;
-			float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+			float threshold = fract(52.9829189 * fract(dot(dither_pixel(gl_FragCoord.xy, scene_data_block.data.dither_origin), vec2(0.06711056, 0.00583715))));
 			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
 				discard;
 			}

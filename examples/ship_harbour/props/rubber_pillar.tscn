@@ -1,0 +1,20 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://props/rubber_pillar.gd" id="1"]
+[ext_resource type="Material" path="res://materials/rubber_stripes.tres" id="2"]
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_1"]
+resource_local_to_scene = true
+material = ExtResource("2")
+radius = 0.42
+height = 5.6
+radial_segments = 12
+rings = 8
+
+[node name="RubberPillar" type="SoftBody3D"]
+mesh = SubResource("CapsuleMesh_1")
+simulation_precision = 8
+total_mass = 5.0
+linear_stiffness = 1.0
+pressure_coefficient = 60.0
+script = ExtResource("1")
