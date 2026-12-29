@@ -18,6 +18,8 @@
 #   --out=DIR       default user://
 #   --no-movers     only what stands
 #   --crowd         the MultiMesh written every frame has 3000 instances, enough to be culled on the GPU
+#   --heavy         the pixels of a real game's scene: eight lamps, ambient occlusion and a ground worked out per pixel, so
+#                   that the picture's size decides the frame's time
 #   --dof --glow --glass --transparent   features that share the upscaled picture
 #   --times         GPU time of each pass, mean over the last half of the frames
 # Inside another app: times.gd, which runs the modes one after another and gives the times as text.
@@ -34,6 +36,8 @@ const MODES := {
 	"gsr1": Viewport.SCALING_3D_MODE_GSR,
 }
 const FLOOR := "shader_type spatial;\nvarying vec3 p;\nvoid vertex() { p = VERTEX; }\nvoid fragment() {\n	vec2 c = p.xz * 4.0;\n	vec2 w = fwidth(c) + 0.0001;\n	vec2 i = 2.0 * (abs(fract((c - 0.5 * w) * 0.5) - 0.5) - abs(fract((c + 0.5 * w) * 0.5) - 0.5)) / w;\n	ALBEDO = mix(vec3(0.12, 0.16, 0.1), vec3(0.5, 0.46, 0.38), 0.5 - 0.5 * i.x * i.y);\n	ROUGHNESS = 0.8;\n}\n"
+# The same ground, its two colours broken up by noise at eight sizes, twice.
+const HEAVY_FLOOR := "shader_type spatial;\nvarying vec3 p;\nvoid vertex() { p = VERTEX; }\nfloat hash(vec3 c) { c = fract(c * 0.3183099 + 0.1); c *= 17.0; return fract(c.x * c.y * c.z * (c.x + c.y + c.z)); }\nfloat noise(vec3 x) {\n	vec3 i = floor(x);\n	vec3 f = fract(x);\n	f = f * f * (3.0 - 2.0 * f);\n	return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y), mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);\n}\nfloat rough(vec3 x) {\n	float sum = 0.0;\n	float share = 0.5;\n	for (int i = 0; i < 8; i++) { sum += noise(x) * share; x = x * 2.03 + 7.1; share *= 0.5; }\n	return sum;\n}\nvoid fragment() {\n	vec2 c = p.xz * 4.0;\n	vec2 w = fwidth(c) + 0.0001;\n	vec2 i = 2.0 * (abs(fract((c - 0.5 * w) * 0.5) - 0.5) - abs(fract((c + 0.5 * w) * 0.5) - 0.5)) / w;\n	float n = rough(p * 0.7 + rough(p * 0.4));\n	ALBEDO = mix(vec3(0.12, 0.16, 0.1), vec3(0.5, 0.46, 0.38), 0.5 - 0.5 * i.x * i.y) * (0.6 + 0.8 * n);\n	ROUGHNESS = 0.5 + 0.5 * n;\n}\n"
 const LEAF := "shader_type spatial;\nrender_mode cull_disabled;\nvoid vertex() { VERTEX.x += sin(TIME * 5.0 + float(INSTANCE_ID)) * 0.12 * (VERTEX.y + 0.4); }\nvoid fragment() { ALBEDO = vec3(0.25, 0.5, 0.12); ROUGHNESS = 0.7; }\n"
 
 ## Set before the scene enters the tree: takes `arguments` in place of the command line's, moves until it is freed, and
@@ -108,7 +112,16 @@ func _build() -> void:
 
 	var floor_mesh := PlaneMesh.new()
 	floor_mesh.size = Vector2(60, 60)
-	_add(floor_mesh, Transform3D(), _shader(FLOOR))
+	_add(floor_mesh, Transform3D(), _shader(HEAVY_FLOOR if _args.has("heavy") else FLOOR))
+	if _args.has("heavy"):
+		env.ssao_enabled = true
+		for i in 8: # As many as the Mobile renderer lights one object with.
+			var lamp := OmniLight3D.new()
+			lamp.position = Vector3((i % 4 - 1.5) * 3.0, 2.5, -3.0 - 5.0 * (i / 4))
+			lamp.omni_range = 14.0
+			lamp.light_color = Color.from_hsv(i / 8.0, 0.4, 1.0)
+			lamp.light_energy = 0.6
+			add_child(lamp)
 	# Fences: posts and rails a pixel wide and less, near and far.
 	for row in 3:
 		var z := -4.0 - 5.0 * row

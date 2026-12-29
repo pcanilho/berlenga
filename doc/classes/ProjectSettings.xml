@@ -4190,6 +4190,9 @@
 		<member name="rendering/pathtracing/subsurface_scattering_scale" type="float" setter="" getter="" default="0.01">
 			Radius in metres that light travels under a surface with [member rendering/pathtracing/subsurface_scattering] at a subsurface strength of [code]1.0[/code]; the strength scales it. The rasterizer's own blur width is a fraction of the screen (see [member rendering/environment/subsurface_scattering/subsurface_scattering_scale]), so this setting gives the path tracer its world size. Measured human skin spreads red light about 4 mm.
 		</member>
+		<member name="rendering/pathtracing/sun_clearance_map" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], light that traced haze scatters toward the eye (see [code]WeatherMap3D.traced_haze[/code]) sends no shadow ray to the first directional light from a point that nothing stands above. A 128 by 128 height map laid out along the light's direction, made each frame from the bounds of everything that casts shadows, says which points those are. Most of the haze in front of an open sky is such a point. The map only ever says so when it is certain, so the picture is the same with or without it, as long as every object stays within 2 meters of its bounds (see [member GeometryInstance3D.custom_aabb] and [member GeometryInstance3D.extra_cull_margin]). Followed at run time.
+		</member>
 		<member name="rendering/pathtracing/medium_free_flight_first" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a path inside a scattering medium (water whose material sets [code]SCATTERING[/code]) draws where it next scatters before tracing the segment, and the trace stops there, so a surface beyond the scattering point is never shaded only to be dropped. The image is the same in expectation. If [code]false[/code], the segment is traced to the surface first and the scattering point drawn after, as before. Takes effect after a restart.
 		</member>

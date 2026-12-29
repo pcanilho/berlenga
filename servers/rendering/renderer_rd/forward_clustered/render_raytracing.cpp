@@ -1203,6 +1203,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	if (p_state->motion_transform_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->motion_transform_buffer);
 	}
+	if (p_state->sun_clearance_texture.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->sun_clearance_texture);
+	}
 	p_state->plant_poses.free_buffers();
 	for (const KeyValue<RTMMSurfaceKey, RID> &kv : p_state->billboard_mm_entries) {
 		_free_merged_mm_entry(kv.value);
@@ -4453,6 +4456,7 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_CAUSTICS_LOOKUPS,
 	RT_LEAF_COUNT_CAUSTICS_BY_TILE,
 	RT_LEAF_COUNT_GAS_SEGMENTS,
+	RT_LEAF_COUNT_SUN_CLEAR,
 	RT_LEAF_COUNT_CAMERA_MEDIUM,
 	RT_LEAF_COUNT_CACHE_BARRED,
 	RT_LEAF_COUNT_CACHE_ENDS,
@@ -4482,10 +4486,10 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 		print_line(vformat("RT_LAYER_COUNT path segments that look for blended surfaces %d; walks left out as a query found none %d (%.1f%%, blended_layer_probe), walks that found none %d",
 				c[RT_LEAF_COUNT_LAYER_SEGMENTS], c[RT_LEAF_COUNT_LAYER_LEFT_OUT], 100.0 * c[RT_LEAF_COUNT_LAYER_LEFT_OUT] / double(c[RT_LEAF_COUNT_LAYER_SEGMENTS]), c[RT_LEAF_COUNT_LAYER_EMPTY]));
 	}
-	const uint32_t haze_rays = c[RT_LEAF_COUNT_HAZE_RAYS] + c[RT_LEAF_COUNT_HAZE_LEFT_OUT];
+	const uint32_t haze_rays = c[RT_LEAF_COUNT_HAZE_RAYS] + c[RT_LEAF_COUNT_HAZE_LEFT_OUT] + c[RT_LEAF_COUNT_SUN_CLEAR];
 	if (haze_rays > 0) {
-		print_line(vformat("RT_HAZE_RAY_COUNT light rays of the haze sent %d, left out %d (%.1f%%)", c[RT_LEAF_COUNT_HAZE_RAYS], c[RT_LEAF_COUNT_HAZE_LEFT_OUT],
-				100.0 * c[RT_LEAF_COUNT_HAZE_LEFT_OUT] / double(haze_rays)));
+		print_line(vformat("RT_HAZE_RAY_COUNT light rays of the haze sent %d, left out by share %d (%.1f%%), above everything that casts a shadow %d (%.1f%%)", c[RT_LEAF_COUNT_HAZE_RAYS], c[RT_LEAF_COUNT_HAZE_LEFT_OUT],
+				100.0 * c[RT_LEAF_COUNT_HAZE_LEFT_OUT] / double(haze_rays), c[RT_LEAF_COUNT_SUN_CLEAR], 100.0 * c[RT_LEAF_COUNT_SUN_CLEAR] / double(haze_rays)));
 	}
 	const uint32_t photons = c[RT_LEAF_COUNT_SUN_PHOTONS] + c[RT_LEAF_COUNT_SUN_PROBES];
 	if (photons + c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] > 0) {
@@ -6165,6 +6169,9 @@ bool RenderRaytracing::_step_cage_build(CageBuild *p_build, LocalVector<RID> &r_
 			RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 			mesh = mesh_storage->mesh_allocate();
 			mesh_storage->mesh_initialize(mesh);
+			// Only rays read it: with clusters it would be streamed, and its buffers and the BLASes built from them freed
+			// as undrawn (rendering/streaming/release_mesh_buffers).
+			mesh_storage->mesh_set_no_clusters(mesh);
 			mesh_storage->mesh_add_surface(mesh, level.pieces);
 		}
 		p_build->uploaded_bytes += _cage_level_bytes(level);
@@ -6807,6 +6814,7 @@ void RenderRaytracing::_finish_cage_surface(CageBuild &p_build, RTCageSurface &r
 	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&corner_points, RSE::PRIMITIVE_TRIANGLES, _rt_cage_corner_arrays(arrays, corners, source_vertex_count), Array(), Dictionary(), flags) != OK);
 	r_cage.point_mesh = mesh_storage->mesh_allocate();
 	mesh_storage->mesh_initialize(r_cage.point_mesh);
+	mesh_storage->mesh_set_no_clusters(r_cage.point_mesh); // As the pieces.
 	mesh_storage->mesh_add_surface(r_cage.point_mesh, corner_points);
 	r_cage.built = true;
 	String levels;
@@ -9123,6 +9131,19 @@ static uint64_t rt_merge_stats[5] = {};
 static constexpr uint32_t RT_MERGE_KINDS = 7;
 static uint64_t rt_merge_kinds[RT_MERGE_KINDS] = {};
 
+// WeatherMap3D's aerosol haze as a traced medium: extinction, albedo, scale height, base; no extinction without one.
+static Vector4 _rt_haze_medium() {
+	static const StringName name = "weather_haze_medium";
+	const Variant medium = RendererRD::MaterialStorage::get_singleton()->global_shader_parameter_get_internal(name);
+	const Vector4 v = medium.get_type() == Variant::VECTOR4 ? Vector4(medium) : Vector4();
+	return v.x > 0.0 && v.z > 0.0 ? v : Vector4(0.0, v.y, 1.0, v.w);
+}
+
+// Only the haze scatters light high enough above the scene for the map to spare rays.
+static bool _wants_sun_clearance() {
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sun_clearance_map") && _rt_haze_medium().x > 0.0;
+}
+
 // Instances per task of the clean check in _open_plan_arena.
 static constexpr uint32_t RT_CLEAN_CHUNK_SIZE = 2048;
 
@@ -9163,10 +9184,13 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 			uint8_t *clean;
 			uint32_t *capacities;
 			uint32_t *rt_indices;
+			AABB *boxes;
 			uint32_t count;
 			bool validate;
 		};
-		Job job = { &instances, persistent, this, persistent ? persistent->clean.ptr() : nullptr, plan_capacities.ptr(), plan_rt_indices.ptr(), count, rt_persistent_validate() };
+		p_state->sun_clearance_wanted = _wants_sun_clearance();
+		p_state->shadow_caster_boxes.resize(p_state->sun_clearance_wanted ? count : 0);
+		Job job = { &instances, persistent, this, persistent ? persistent->clean.ptr() : nullptr, plan_capacities.ptr(), plan_rt_indices.ptr(), p_state->sun_clearance_wanted ? p_state->shadow_caster_boxes.ptr() : nullptr, count, rt_persistent_validate() };
 		// Reads each instance and its slot: whether it can keep its entries, and its plan capacity if it can't. The
 		// instances are scattered in memory, so this is bound by cache misses: chunks run on the worker pool, and each
 		// fetches the instances RT_PREFETCH_AHEAD ahead and their slot state half as far ahead (as Valence does).
@@ -9188,6 +9212,9 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 					if (const GeometryInstance *inst = static_cast<const GeometryInstance *>(list[i + RT_PREFETCH_AHEAD])) {
 						_rt_prefetch(&inst->rt_index);
 						_rt_prefetch(&inst->rt_generation);
+						if (j.boxes) {
+							_rt_prefetch(&inst->transformed_aabb);
+						}
 					}
 				}
 				if (p && i + RT_PREFETCH_AHEAD / 2 < end) {
@@ -9218,6 +9245,9 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 							: move																? RTPersistentInstances::CLEAN_MOVED
 							: (p->flags[inst->rt_index] & RTPersistentInstances::SLOT_CAPTURED) ? RTPersistentInstances::CLEAN_KEPT_PLANNED
 																								: RTPersistentInstances::CLEAN_KEPT;
+				}
+				if (j.boxes) {
+					j.boxes[i] = inst && inst->rt_shadow_caster ? inst->transformed_aabb.grow(MAX(inst->motion_bound, 0.0f)) : AABB();
 				}
 				j.rt_indices[i] = inst ? inst->rt_index : UINT32_MAX;
 				j.capacities[i] = inst ? inst->rt_surface_count : 0;
@@ -19996,6 +20026,46 @@ void RenderRaytracing::_update_cull_band(RTViewportState *p_state, const RenderD
 // tiny_far_cull_pixels on screen (counting how far the lowest shadowing sun stretches their shadow) move to a
 // camera-only lane of the TLAS mask. Camera rays, refraction and peels still meet them, so every pixel keeps them;
 // shadow and bounce rays skip them, as Unreal's ray tracing culling angle does for whole instances.
+// Fills p_params' RT_PARAM_SUN_CLEARANCE_* from this frame's shadow casters and the first directional light.
+void RenderRaytracing::_update_sun_clearance(RTViewportState *p_state, const Vector3 &p_eye, float p_reach, float *r_params) {
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_MAP] = 0.0f;
+	RTSunClearance &map = p_state->sun_clearance;
+	bool changed = false;
+	if (!p_state->sun_clearance_wanted || !map.build(p_state->shadow_caster_boxes, p_state->rt_origin, p_eye, p_state->first_sun_direction, p_state->first_sun_radius, p_reach, changed)) {
+		perf_feature_set(PERF_RT_SUN_CLEARANCE_PERCENT, 0);
+		return;
+	}
+	if (changed) {
+		p_state->sun_clearance_share = map.open_share(float(p_eye.y - p_state->rt_origin.y), p_reach);
+	}
+	perf_feature_set(PERF_RT_SUN_CLEARANCE_PERCENT, int64_t(p_state->sun_clearance_share * 100.0f));
+	RD *rd = RD::get_singleton();
+	if (p_state->sun_clearance_texture.is_null()) {
+		RD::TextureFormat format;
+		format.format = RD::DATA_FORMAT_R32_SFLOAT;
+		format.width = RTSunClearance::SIZE;
+		format.height = RTSunClearance::SIZE;
+		format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
+		p_state->sun_clearance_texture = rd->texture_create(format, RD::TextureView());
+		ERR_FAIL_COND(p_state->sun_clearance_texture.is_null());
+		rd->set_resource_name(p_state->sun_clearance_texture, "RT sun clearance map");
+		changed = true;
+	}
+	if (changed) {
+		Vector<uint8_t> data;
+		data.resize(map.heights.size() * sizeof(float));
+		memcpy(data.ptrw(), map.heights.ptr(), data.size());
+		rd->texture_update(p_state->sun_clearance_texture, 0, data);
+	}
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_MAP] = float(bindless_block->add_texture(p_state->sun_clearance_texture));
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_SLOPE_X] = map.slope.x;
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_SLOPE_Z] = map.slope.y;
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_CORNER_X] = map.corner.x;
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_CORNER_Z] = map.corner.y;
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_INV_CELL] = 1.0f / map.cell;
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_TOP] = map.top;
+}
+
 void RenderRaytracing::_update_tiny_cull(RTViewportState *p_state, const RenderDataRD *p_render_data) {
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	const bool enabled = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tiny_far_cull") && scene_data && !scene_data->cam_orthogonal &&
@@ -21986,17 +22056,15 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// weather_haze_reach), published while the scene is path traced.
 		{
 			RendererRD::MaterialStorage *ms = RendererRD::MaterialStorage::get_singleton();
-			static const StringName haze_medium_name = "weather_haze_medium";
 			static const StringName haze_reach_name = "weather_haze_reach";
-			const Variant medium_var = ms->global_shader_parameter_get_internal(haze_medium_name);
-			const Vector4 medium = medium_var.get_type() == Variant::VECTOR4 ? Vector4(medium_var) : Vector4();
+			const Vector4 medium = _rt_haze_medium();
 			const Variant reach_var = ms->global_shader_parameter_get_internal(haze_reach_name);
-			const bool has_haze = medium.x > 0.0f && medium.z > 0.0f;
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_SIGMA] = has_haze ? medium.x : 0.0f;
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_SIGMA] = medium.x;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_ALBEDO] = medium.y;
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_HEIGHT] = has_haze ? medium.z : 1.0f;
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_HEIGHT] = medium.z;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_BASE] = float(double(medium.w) - p_state->rt_origin.y);
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_REACH] = reach_var.get_type() == Variant::FLOAT ? float(reach_var) : 0.0f;
+			_update_sun_clearance(p_state, p_render_data->scene_data->cam_transform.origin, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_REACH], rt_ubo.params);
 		}
 		// And its wind ripple map, for the far ripples past the window (rect width 0 = ripples off).
 		{

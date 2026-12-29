@@ -449,6 +449,12 @@ Built: `ShaderReplacement` (scene/resources), used by `ShaderMaterial.set_shader
 Until then the old shader draws, and `get_rendering_not_ready_reasons()` says so, so stills and loading screens wait.
 Movie writing switches at once: each of its frames has to show what was asked for in it.
 
+**Dropped while it compiles** (28 Dec). Freeing a shader waits for its compiles. When a change was asked for again before
+the last one was ready, the main thread freed the half-made shader and waited: 2 to 3 s in the ship demo on an iPhone,
+where the sea's constants changed on the way. Now `ShaderReplacement` keeps itself from `start()` until its shaders are
+compiled, wanted or not, and only then lets go of them. A dropped shader's compile runs to its end in the background, as
+it did before. It asks for no pipelines, unless it was dropped after they were asked for.
+
 Nothing stands in for the new shader's materials while it compiles: a hidden material on it was tried first, and the
 pass that updates materials waited for the compile, the very freeze this is for (5.1 of 5.8 s in the test).
 

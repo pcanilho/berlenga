@@ -309,11 +309,12 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/**",
 				);
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = "-weak_framework MetalFX";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.berlenga.shipharbour;
 				INFOPLIST_KEY_CFBundleDisplayName = "Harbour";
 				PRODUCT_NAME = "ship_harbour";
 				EXECUTABLE_NAME = "ship_harbour";
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.2;
 				CURRENT_PROJECT_VERSION = 1;
 				PROVISIONING_PROFILE = "";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -345,11 +346,12 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/**",
 				);
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = "-weak_framework MetalFX";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.berlenga.shipharbour;
 				INFOPLIST_KEY_CFBundleDisplayName = "Harbour";
 				PRODUCT_NAME = "ship_harbour";
 				EXECUTABLE_NAME = "ship_harbour";
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.2;
 				CURRENT_PROJECT_VERSION = 1;
 				PROVISIONING_PROFILE = "";
 				PROVISIONING_PROFILE_SPECIFIER = "";

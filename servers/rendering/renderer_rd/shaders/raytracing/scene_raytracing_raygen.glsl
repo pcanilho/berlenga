@@ -989,6 +989,26 @@ bool rt_volume_bent(RTLightData p_light, vec3 x, vec3 p_dir, float g, out vec3 r
 	return true;
 }
 
+// rendering/pathtracing/sun_clearance_map (RTSunClearance, render_raytracing_sun_clearance.h): whether nothing that casts
+// a shadow stands between p_x and directional light p_light, towards p_l. Most of the light a thin haze scatters comes
+// from points high in the open air. False only means that a ray has to tell.
+bool rt_sun_is_clear(vec3 p_x, uint p_light, vec3 p_l) {
+	const uint map = uint(get_rt_param(RT_PARAM_SUN_CLEARANCE_MAP));
+	if (map == 0u || p_l.y <= 0.0) {
+		return false;
+	}
+	float height = get_rt_param(RT_PARAM_SUN_CLEARANCE_TOP);
+	if (p_light == 0u && p_x.y <= height) {
+		const vec2 slope = vec2(get_rt_param(RT_PARAM_SUN_CLEARANCE_SLOPE_X), get_rt_param(RT_PARAM_SUN_CLEARANCE_SLOPE_Z));
+		const vec2 corner = vec2(get_rt_param(RT_PARAM_SUN_CLEARANCE_CORNER_X), get_rt_param(RT_PARAM_SUN_CLEARANCE_CORNER_Z));
+		const ivec2 cell = ivec2(floor((p_x.xz - p_x.y * slope - corner) * get_rt_param(RT_PARAM_SUN_CLEARANCE_INV_CELL)));
+		if (all(greaterThanEqual(cell, ivec2(0))) && all(lessThan(cell, ivec2(RT_SUN_CLEARANCE_SIZE)))) {
+			height = texelFetch(sampler2D(bindless_textures[nonuniformEXT(map)], SAMPLER_NEAREST_CLAMP), cell, 0).r;
+		}
+	}
+	return p_x.y > height;
+}
+
 // Light reaching a scattering point in simulated gas and scattered along -p_dir (the ray arrived
 // travelling along p_dir): every directional light, and one positional light chosen among the light
 // grid's candidates in proportion to its unshadowed contribution (as plight_update), each through a
@@ -1017,6 +1037,7 @@ vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_wat
 	uint light_index = 0u;
 	[[dont_unroll]] for (uint i = 0u; i < dir_count + 2u; i++) {
 		RTVolumeShadowRay ray = air_leg;
+		bool clear = false;
 		if (i < dir_count) {
 			RTLightData light = lights_get(i);
 			vec3 axis = -normalize(light.position);
@@ -1039,6 +1060,7 @@ vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_wat
 			light_index = i;
 			e = light.emission * beam * rt_volume_hg(dot(L, p_dir), g);
 			ray = RTVolumeShadowRay(x, 10000.0, L);
+			clear = rt_sun_is_clear(x, i, L);
 		} else if (i == dir_count) {
 			uint g_start, g_count, c_start, c_count;
 			lights_grid_lists(x, g_start, g_count, c_start, c_count);
@@ -1086,14 +1108,16 @@ vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_wat
 				ray = RTVolumeShadowRay(x, max(d_sel - 0.01, 0.002), l_sel);
 			}
 		}
-		const float chance = p_by_share ? rt_shadow_ray_chance(e * weight * p_scale, p_path_light + sum * p_scale) : 1.0;
+		const float chance = p_by_share && !clear ? rt_shadow_ray_chance(e * weight * p_scale, p_path_light + sum * p_scale) : 1.0;
 		if (chance < 1.0 && rand(rng) >= chance) {
 			rt_leaf_count(RT_LEAF_COUNT_HAZE_LEFT_OUT);
 		} else {
-			if (p_cloud_beam) {
+			if (clear) {
+				rt_leaf_count(RT_LEAF_COUNT_SUN_CLEAR);
+			} else if (p_cloud_beam) {
 				rt_leaf_count(RT_LEAF_COUNT_HAZE_RAYS);
 			}
-			const vec3 seen = lights_shadow_transmittance(lights_get(light_index), ray.origin, ray.direction, ray.max_dist, 0xFFu, rng);
+			const vec3 seen = lights_shadow_transmittance(lights_get(light_index), ray.origin, ray.direction, ray.max_dist, 0xFFu, clear, rng);
 			through *= chance < 1.0 ? vec3(1.0) - (vec3(1.0) - seen) / chance : seen;
 		}
 		if (i == dir_count && bent && max(through.r, max(through.g, through.b)) > 0.0) {

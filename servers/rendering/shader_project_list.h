@@ -20,7 +20,9 @@
 
 #include "core/os/mutex.h"
 #include "core/string/ustring.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
+#include "core/variant/typed_array.h"
 
 // The shaders a play-through drew with, by their code (docs/ideas/mobile-loading.md). The shader baker compiles the
 // materials saved in the project, but not what code writes at run time: a terrain's, grass's or sky's shader, a script's
@@ -30,6 +32,15 @@ class ShaderProjectList {
 	static inline bool recording = false;
 	static inline Mutex mutex;
 	static inline HashSet<String> recorded;
+
+	struct Compiled {
+		String shader;
+		int group = 0;
+		String id;
+		int64_t code_size = 0;
+		int variants = 0;
+	};
+	static inline HashMap<String, Compiled> compiled; // Keeps the order of the first compiles.
 
 	static String _get_path();
 	static bool _read(const String &p_path, Vector<String> &r_codes);
@@ -41,4 +52,9 @@ public:
 	static void save();
 	// The project's list, empty when there is none.
 	static Vector<String> load();
+
+	// What this launch compiled from source, neither baked nor cached (RenderingServer.get_compiled_shaders()): called
+	// for each variant. p_id tells versions of one shader apart, and is their file's name in the shader cache.
+	static void add_compiled(const String &p_shader, int p_group, const String &p_id, int64_t p_code_size);
+	static TypedArray<Dictionary> get_compiled();
 };

@@ -4957,6 +4957,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "rt_frag_coord";
+		actions.renames["DITHER_COORD"] = "rt_frag_coord.xy";
 		// The path tracer's shadow pass: every ray but the camera's (shadow rays and bounces). Geometry a
 		// shader hides from the camera with it (discard or ALPHA unless IN_SHADOW_PASS) still shadows and
 		// bounces light, as it still casts into the shadow maps in raster.

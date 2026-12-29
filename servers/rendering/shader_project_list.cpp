@@ -103,3 +103,28 @@ Vector<String> ShaderProjectList::load() {
 	}
 	return codes;
 }
+
+void ShaderProjectList::add_compiled(const String &p_shader, int p_group, const String &p_id, int64_t p_code_size) {
+	MutexLock lock(mutex);
+	Compiled &entry = compiled[vformat("%s:%d:%s", p_shader, p_group, p_id)];
+	entry.shader = p_shader;
+	entry.group = p_group;
+	entry.id = p_id;
+	entry.code_size = p_code_size;
+	entry.variants++;
+}
+
+TypedArray<Dictionary> ShaderProjectList::get_compiled() {
+	MutexLock lock(mutex);
+	TypedArray<Dictionary> list;
+	for (const KeyValue<String, Compiled> &E : compiled) {
+		Dictionary entry;
+		entry["shader"] = E.value.shader;
+		entry["group"] = E.value.group;
+		entry["id"] = E.value.id;
+		entry["code_size"] = E.value.code_size;
+		entry["variants"] = E.value.variants;
+		list.push_back(entry);
+	}
+	return list;
+}
