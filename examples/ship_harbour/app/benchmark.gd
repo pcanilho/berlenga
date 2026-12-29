@@ -7,7 +7,7 @@ extends Node
 signal progressed(share: float)
 
 ## Change it whenever the lap or the settings change: results compare only within one version.
-const VERSION := 4
+const VERSION := 5
 ## The 3D picture's height in pixels, whatever the screen has, so phones can be compared.
 const RENDER_LINES := 540
 const SETTLE_TIME := 3.0

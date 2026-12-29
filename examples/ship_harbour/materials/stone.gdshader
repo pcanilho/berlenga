@@ -1,4 +1,5 @@
 shader_type spatial;
+#include "res://materials/water_light.gdshaderinc"
 // Coursed ashlar on every face, in world or object space: no textures, so it holds at any distance.
 // Joints are box-filtered over the pixel's footprint (Quilez, "filterable procedurals"), so far walls don't shimmer.
 
@@ -60,4 +61,5 @@ void fragment() {
 	ALBEDO = mix(color, weed * (0.6 + 0.8 * grain), green * 0.85);
 	ROUGHNESS = mix(0.9, 0.45, green);
 	SPECULAR = 0.35;
+	EMISSION = ALBEDO * water_light((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, mat3(INV_VIEW_MATRIX) * NORMAL);
 }
