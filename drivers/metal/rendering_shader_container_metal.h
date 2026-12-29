@@ -205,7 +205,7 @@ private:
 	bool _assign_buffer_slots(Span<ReflectShaderStage> p_spirv, bool p_multiview, LocalVector<BufferSlot> &r_slots, uint32_t &r_push_constant_slot);
 
 public:
-	static constexpr uint32_t FORMAT_VERSION = 2;
+	static constexpr uint32_t FORMAT_VERSION = 3;
 
 	/// Whether Apple's Metal compiler is here to bake a `.metallib`. Without it, shaders are baked as Metal source.
 	static bool is_toolchain_available();

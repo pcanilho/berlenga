@@ -11,7 +11,15 @@ const FRAMES := 40
 const FRAME_LIMIT := 600
 ## A fire that was left out goes out, and needs this long to burn as before.
 const BURN_SECONDS := 3.0
+## Not in the picture otherwise: put in instead of left out. Name to quality.
+const SSAO: Dictionary[String, RenderingServer.EnvironmentSSAOQuality] = {
+	"With SSAO, very low": RenderingServer.ENV_SSAO_QUALITY_VERY_LOW,
+	"With SSAO, medium": RenderingServer.ENV_SSAO_QUALITY_MEDIUM,
+}
 const PUTS_FIRE_OUT: PackedStringArray = ["Smoke and fire", "The whole stop"]
+
+## A held frame rate leaves the graphics chip idle, iOS then lowers its clock, and the same work takes more ms.
+const HELD_RATE := "display/window/frame_pacing/ios/steady_frame_rate"
 
 ## Stop to {whole: ms summed, times, without: {part: ms saved}, fps: {part: frames a second without it}}.
 var measured := {}
@@ -24,9 +32,14 @@ func run(world: Node3D, benchmark: Benchmark) -> void:
 	_world = world
 	world.autopilot.process_mode = Node.PROCESS_MODE_DISABLED
 	world.ship.freeze = true
+	var held: Variant = ProjectSettings.get_setting(HELD_RATE)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, false)
 	for stop: Stop in get_tree().get_nodes_in_group("stops"):
 		if stop.title in STOPS and not benchmark.cancelled:
 			await _check(stop, benchmark)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, held)
 	world.ship.freeze = false
 	world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
 
@@ -48,7 +61,8 @@ func _check(stop: Stop, benchmark: Benchmark) -> void:
 		if part in PUTS_FIRE_OUT:
 			await get_tree().create_timer(BURN_SECONDS).timeout
 		var after := await _time()
-		sums.without[part] = (before + after) * 0.5 - without
+		var cost := (before + after) * 0.5 - without
+		sums.without[part] = -cost if part in SSAO else cost
 		sums.whole += before
 		sums.times += 1
 		before = after
@@ -94,6 +108,8 @@ func _parts(stop: Stop) -> Dictionary:
 		var once: bool = ProjectSettings.get_setting("rendering/shading/shade_once/enabled")
 		parts["Sea shaded once: %s" % ("on" if once else "off")] = func(on: bool) -> void:
 			ProjectSettings.set_setting("rendering/shading/shade_once/enabled", once == on)
+	for part in SSAO:
+		parts[part] = _add_ssao(SSAO[part])
 	for part: String in parts.keys():
 		if not parts[part].is_valid():
 			parts.erase(part)
@@ -112,6 +128,14 @@ func _show_sea() -> Callable:
 			part.layers = 1 if on else 0
 
 
+func _add_ssao(quality: RenderingServer.EnvironmentSSAOQuality) -> Callable:
+	var environment := get_viewport().world_3d.environment
+	return func(on: bool) -> void:
+		environment.ssao_enabled = not on
+		if not on:
+			RenderingServer.environment_set_ssao_quality(quality, true, 0.5, 2, 50.0, 300.0)
+
+
 func _show(root: Node, types: PackedStringArray) -> Callable:
 	var nodes: Array[Node3D] = []
 	for type in types:
@@ -126,7 +150,7 @@ func _show(root: Node, types: PackedStringArray) -> Callable:
 
 
 func to_text() -> String:
-	var text := "\nGPU ms each part costs, by leaving it out (ship at the stop, %d lines), and the fps without it.\nDrawing only: what is left out is still simulated. The whole stop holds its hair, smoke and fire too.\n%-28s" % [Benchmark.RENDER_LINES, ""]
+	var text := "\nGPU ms each part costs, by leaving it out (ship at the stop, %d lines), and the fps without it, frames shown as soon as they are done.\nDrawing only: what is left out is still simulated. The whole stop holds its hair, smoke and fire too. SSAO is not in the picture otherwise: its rows are what it adds, and the fps with it.\n%-28s" % [Benchmark.RENDER_LINES, ""]
 	var rows: PackedStringArray = []
 	for stop: String in measured:
 		text += "%13s" % stop.left(12)
