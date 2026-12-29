@@ -83,5 +83,5 @@ The path tracer's photons only find light bent into water; light mirrored up was
 ## Test
 
 `docs/bench/water_light` (`-- --test`): a wall in the sea. The light is within 25% of the closed form at four heights
-(measured: 2 to 6% over it, Mobile and Forward+), the pattern softens with height, a slab over the water shades its share of the wall, off
-leaves nothing.
+(measured: 1 to 6% over it on Mobile and Forward+, 2% under to 8% over path traced), the pattern softens with height, a slab over the water shades its share of the wall, off
+leaves nothing. With `--pt` a software driver builds shaders for ten minutes first.
