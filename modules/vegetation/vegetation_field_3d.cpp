@@ -10785,6 +10785,24 @@ void VegetationField3D::_stream_update(double p_delta) {
 	// Tiles past the radius go; species past their range leave the scene, those within it join,
 	// nearest first, while the frame's budget lasts.
 	LocalVector<Vector2i> gone;
+	// Taking out has half the budget to itself: what is left over goes in the next steps, past its range as it is.
+	uint64_t taken_out_usec = 0;
+	const auto take_out = [&](TileSpecies &r_held) {
+		if (r_held.nodes.is_empty() && r_held.blocks.is_empty()) {
+			r_held.committed = false;
+			return true;
+		}
+		if (taken_out_usec > budget / 2) {
+			busy = true;
+			why |= 1;
+			perf_feature_add(PERF_PLANT_KINDS_LEFT_IN, 1);
+			return false;
+		}
+		const uint64_t from = OS::get_singleton()->get_ticks_usec();
+		_stream_free_species(r_held);
+		taken_out_usec += OS::get_singleton()->get_ticks_usec() - from;
+		return true;
+	};
 	// Ground opened or closed (cave mouths): once no tile is being placed (the workers read the
 	// setup), the setup takes the new holes and the tiles near them are placed again.
 	// Plants taken away (add_plant_removal): once no tile is being placed, the setup takes the new list and the tiles
@@ -10980,7 +10998,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			if (!held.committed) {
 				waits = waits || range <= 0.0f || d <= reach * 1.05f + ts * 0.5f;
 			} else if (range > 0.0f && d > reach * 1.05f + ts * 1.5f) {
-				_stream_free_species(held);
+				take_out(held);
 			} else if (ps.density_scaled && held.density != quality_density && (range <= 0.0f || d <= reach * 1.05f + ts * 0.5f)) {
 				waits = true; // The quality level's share of the undergrowth changed.
 			} else if (reach > range && held.keep < 1.0f && _stream_rank(range, reach, d, ts) > held.keep * 1.3f) {
@@ -10997,8 +11015,12 @@ void VegetationField3D::_stream_update(double p_delta) {
 	}
 	for (const Vector2i &key : gone) {
 		StreamTile *t = stream_tiles[key];
+		bool empty = true;
 		for (TileSpecies &held : t->held) {
-			_stream_free_species(held);
+			empty = take_out(held) && empty;
+		}
+		if (!empty) {
+			break;
 		}
 		plant_count -= t->out.count;
 		if (stream_maps_job) {
@@ -11939,7 +11961,8 @@ VegetationField3D *VegetationField3D::contact_trample_owner = nullptr;
 // presses the plants without saying where), the hard caps. Cells join the pressable group, so trample maps that
 // change under them redraw their shadows. A cell's bound is worked out once, when it is made or its mesh or scale
 // changes, and all of them again only when the wind's bound does: going over every cell twice a second was a quarter of
-// a walking field's step.
+// a walking field's step. Then MOTION_BOUND_SWEEP a step: at once, 8,000 cells took 50 ms of one frame, and their kept
+// shadows all drew anew in it.
 void VegetationField3D::_motion_bound_step(double p_delta) {
 	motion_bound_clock -= p_delta;
 	if (motion_bound_clock <= 0.0 || motion_bound_speed < 0.0f) {
@@ -11949,17 +11972,26 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 			motion_bound_speed = speed;
 			motion_bound_response = VegetationMotionBound::wind_response();
 			motion_offsets.clear();
-			motion_bound_all = true;
+			motion_bound_sweep.clear();
+			for (int i = 0; i < get_child_count(true); i++) {
+				motion_bound_sweep.push_back(get_child(i, true)->get_instance_id());
+			}
 		}
 	}
 	if (motion_bound_all) {
 		motion_bound_all = false;
+		motion_bound_sweep.clear();
 		for (int i = 0; i < get_child_count(true); i++) {
 			_motion_bound_cell(Object::cast_to<MultiMeshInstance3D>(get_child(i, true)));
 		}
 	} else {
 		for (const ObjectID &id : motion_bound_cells) {
 			_motion_bound_cell(ObjectDB::get_instance<MultiMeshInstance3D>(id));
+		}
+		constexpr uint32_t MOTION_BOUND_SWEEP = 256;
+		for (uint32_t i = 0; i < MOTION_BOUND_SWEEP && !motion_bound_sweep.is_empty(); i++) {
+			_motion_bound_cell(ObjectDB::get_instance<MultiMeshInstance3D>(motion_bound_sweep[motion_bound_sweep.size() - 1]));
+			motion_bound_sweep.remove_at_unordered(motion_bound_sweep.size() - 1);
 		}
 	}
 	motion_bound_cells.clear();

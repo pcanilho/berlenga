@@ -199,6 +199,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
 	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
 	PERF_FAR_SHELL_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_PLANT_KINDS_LEFT_IN, // A tile's plants of one species that were to go and waited for a later step's time.
 	PERF_PLANT_KINDS_LOOKED, // Species of streamed plant tiles looked at for a change, over the frames (VegetationField3D).
 	PERF_PLANT_KINDS_BUILT, // Species of a tile put into the scene, or put in again with more of their plants.
 	PERF_PLANT_CELLS_BOUNDED, // Plant cells whose wind bound was worked out: once each, and all of them when the wind's changes.
@@ -558,6 +559,7 @@ inline Dictionary perf_features_get() {
 		"far_shell_tiles",
 		"far_shell_tiles_worker",
 		"far_shell_tiles_waited",
+		"plant_kinds_left_in",
 		"plant_kinds_looked",
 		"plant_kinds_built",
 		"plant_cells_bounded",
