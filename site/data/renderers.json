@@ -605,7 +605,7 @@
 "characters#animated-crowds": "YYYY",
 "characters#far-crowd-figures-as-cards": "NYYY",
 "characters#own-shader-on-crowd-cards": "NYYY",
-"characters#crowds-between-steps": "?YYY",
+"characters#crowds-between-steps": "YYYY",
 "characters#spring-followers": "YYYY"
 },
 "rows": [
@@ -4849,7 +4849,7 @@
 "title": "Characters",
 "name": "Crowds between steps",
 "id": "crowds-between-steps",
-"r": "?YYY"
+"r": "YYYY"
 },
 {
 "page": "characters",

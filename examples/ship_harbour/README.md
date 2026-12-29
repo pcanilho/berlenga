@@ -29,14 +29,14 @@ For the app on TestFlight see [`ship_harbour_ios`](../ship_harbour_ios).
 
 ## The benchmark
 
-Before the ship first sets off, the app shows every stop once behind its loading screen, so that all shaders are compiled
-and nothing holds the picture on the way. Benchmark at the top left then starts a new harbour and sails one lap by itself.
-The 3D picture is 540 lines high on every phone, dynamic resolution is off and the
+There is one loading screen, at the start. Behind it the app makes every stop, shows each one once so that all shaders are
+compiled, and waits for the sea's last shader. Nothing is made, freed or compiled after that. Benchmark at the top left
+puts the ship back at its berth, mends the stops it has worn, and sails one lap by itself. The 3D picture is 540 lines high on every phone, dynamic resolution is off and the
 frame rate runs up to the screen's own.
 
 The results are the average frame rate, that of the slowest hundredth of the frames, each stop's with its time on the
-graphics chip and on the processor, every frame over 50 ms with what happened in it, and the biggest costs on the graphics
-chip where the phone reports them. Share results opens the phone's share sheet with
+graphics chip and on the processor, every frame over 50 ms with what happened in it, the shaders
+the phone had to build, and the biggest costs on the graphics chip where the phone reports them. Share results opens the phone's share sheet with
 `ship-harbour-results.txt`, a page of plain text.
 
 The costs are read for half a second at every stop. Reading them takes a little time itself, so those frames don't count
@@ -54,7 +54,7 @@ Results compare only within one benchmark number (`Benchmark.VERSION`): raise it
 |---|---|---|
 | Harbour | `stops/quay.tscn` | `PhysXCloth3D` flags, a crane's load on a chain of `PinJoint3D` |
 | Drifting cargo | `stops/cargo.tscn` | `PhysXBuoyancy3D` on crates and barrels, a boom of buoys that parts |
-| Rubber fenders | `stops/fenders.tscn` | `SoftBody3D`, inflated and glued to posts |
+| Rubber pillars | `stops/pillars.tscn` | `SoftBody3D` tubes that keep their volume: the hull bends them aside, they spring back |
 | Smoke floats | `stops/smoke.tscn` | `PhysXFlow3D` smoke from four drifting drums, which the hull parts and drags along, and one on the pier with its shadow |
 | Winched gate | `stops/gate.tscn` | `PhysXVehicle3D` pulls a `HingeJoint3D` gate open with `PhysXWinch3D`; `PhysXTank3D`, `PhysXMotorcycle3D` |
 | Old tower | `stops/tower.tscn` | `PhysXDestructible3D`: Blast breaks it where the cannonball lands |
@@ -66,16 +66,16 @@ Results compare only within one benchmark number (`Benchmark.VERSION`): raise it
 
 ## How the scene is composed
 
-- **App** (`app/app.tscn`): checks the phone, loads Main behind a curtain, runs the benchmark. `main.tscn` runs by itself too.
+- **App** (`app/app.tscn`): checks the phone, loads Main behind the engine's loading screen, runs the benchmark. `main.tscn` runs by itself too.
 - **Main** (`main.tscn`): Harbour, Ship, Stops, Autopilot, Camera, UI. Nothing else is built by code.
 - **Harbour** (`harbour/harbour.tscn`): sun, sky, quays, the route (`Path3D`) and the sea. The sea is one
   `PhysXWaterSurface3D`. Things that float find it by its group.
 - **Ship** (`ship/ship.tscn`): a `RigidBody3D`. `PhysXBuoyancy3D` holds it up, `PhysXBoat3D` drives it,
   `PhysXWaterWake3D` and `PhysXWaterSpray3D` draw the wake, and the sail is `PhysXCloth3D`. Hull and sail are
   `PrimitiveMesh` scripts, so their numbers are in the inspector.
-- **Stops** (`stops/stop.gd`): each one makes its scene when the ship is 24 m of route away and frees it once passed.
-  The giant is made with the harbour and kept (`keep`), since its hair takes long to set up.
-  Two or three run at a time, and every lap finds the tower whole and the sheets untorn.
+- **Stops** (`stops/stop.gd`): all are made with the harbour. A stop wakes when the ship is 24 m of route away and
+  sleeps, hidden and not processed, once passed, so two or three run at a time. One that a visit breaks or moves about
+  (`wears`) is made again before the next lap, which finds the tower whole and the sheets untorn.
 
 To add a stop: save a scene in `stops/`, add a `Node3D` with `stop.gd` under `Main/Stops`, and give it the scene, a title
 and a camera lean.

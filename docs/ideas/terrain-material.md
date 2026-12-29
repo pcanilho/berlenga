@@ -808,6 +808,38 @@ Looked at and left: projective displacement mapping (2025, arXiv 2502.02011) and
 march a height texture; these stones have none, and baking them (a 3D field cut by the ground's slope) would change them.
 With RockField3D's scree the shader's stones start only past `scree_blocks_distance`; without it they reach the camera.
 
+### Fewer searches and hashes (28 Dec 2026)
+
+A 4090 capture of the path-traced valley floor put about a tenth of the frame's shader samples in these stones, their
+hottest lines in the search and its hash. Three cuts, all of them reads that could not change the picture:
+
+- **Empty space under a height bound** (the idea of Tevs, Ihrke and Seidel 2008, maximum mipmaps, with one bound for the
+  whole layer). A chip stands at most 0.45 of the stones' height, so while the ray is above that (toward the sun: above it
+  by the penumbra) the chips' cells are neither searched nor read. They were most of the searches.
+- **The sun's march stops in full shadow.** Later samples can only darken.
+- **The colour takes the stone the normal read** at the same point instead of reading it again.
+
+`docs/bench/scree_march` runs the functions out of the module's source and counts, a pixel at 640 x 360:
+
+| view | searches | hashes | stones read |
+| --- | --- | --- | --- |
+| 2 m, 50 degrees | 14.4 to 8.5 | 737 to 530 | 104 to 73 |
+| 2 m, 15 degrees | 14.5 to 7.4 | 715 to 472 | 125 to 81 |
+| 8 m, 30 degrees | 7.6 to 5.1 | 410 to 316 | 47 to 34 |
+| 8 m, 10 degrees | 11.9 to 7.0 | 581 to 410 | 69 to 47 |
+| 40 m, 30 degrees | 1.6 to 1.5 | 119 to 109 | 2.8 to 2.5 |
+
+No hit moves by a pixel; at most 5 of 230,400 pixels differ by more than 8 of 255 (the linear guess after the bisection
+starts from the last step above the stones, which no longer knows the chips). In the engine (`slope.tscn` of that bench,
+a slope of scree, 640 x 360): 0 pixels by more than 8 of 255 in raster, 2 path traced. Not timed on a graphics card yet.
+
+With the random values and the cells to search read from tables (the next section), no hash is left and the searches fall as
+much: 16.6 to 9.9, 18.5 to 10.0, 8.3 to 5.6, 12.5 to 7.3 and 1.65 to 1.59 a pixel in the five views. `--hashed` counts without them.
+
+Built and dropped: keeping the corners of the warp's noise between samples took another quarter of the hashes, but a noise
+read from a table needs two texel reads and nothing kept. Kept for the gravel too, it saved 7 more hashes a pixel.
+Next, not built: leaping across an empty cell to its border instead of stepping through it.
+
 ## The ground's random values from a table (28 Dec 2026)
 
 **Why.** Nsight on the 4090's valley floor: a group of the ground's pixels runs about 32,000 instructions, and its largest
@@ -876,35 +908,6 @@ the noise nine times. Two of the four calls for its roughness had a weight of ze
 full relief. And the beds above and below were worked out everywhere, though they only show in the lip between two beds: their
 base and joint block, cheap to get, bound the step and so the lip's height, and past it their noise is skipped. Over three
 million points that leaves 6.1 calls of nine, the offset within 1.1e-6 m, and 18% less time on the processor (375 ns a sample against 456).
-
-### Fewer searches and hashes (28 Dec 2026)
-
-A 4090 capture of the path-traced valley floor put about a tenth of the frame's shader samples in these stones, their
-hottest lines in the search and its hash. Four cuts, all of them reads that could not change the picture:
-
-- **Empty space under a height bound** (the idea of Tevs, Ihrke and Seidel 2008, maximum mipmaps, with one bound for the
-  whole layer). A chip stands at most 0.45 of the stones' height, so while the ray is above that (toward the sun: above it
-  by the penumbra) the chips' cells are neither searched nor read. They were most of the searches.
-- **The sun's march stops in full shadow.** Later samples can only darken.
-- **The warp's noise corners are held** (`TmRdWarp`), as the points are: 24 hashes a sample, the same ones nearly always.
-- **The colour takes the stone the normal read** at the same point instead of reading it again.
-
-`docs/bench/scree_march` runs the functions out of the module's source and counts, a pixel at 640 x 360:
-
-| view | searches | hashes | stones read |
-| --- | --- | --- | --- |
-| 2 m, 50 degrees | 14.4 to 8.5 | 737 to 403 | 104 to 73 |
-| 2 m, 15 degrees | 14.5 to 7.4 | 715 to 359 | 125 to 81 |
-| 8 m, 30 degrees | 7.6 to 5.1 | 410 to 229 | 47 to 34 |
-| 8 m, 10 degrees | 11.9 to 7.0 | 581 to 319 | 69 to 47 |
-| 40 m, 30 degrees | 1.6 to 1.5 | 119 to 82 | 2.8 to 2.5 |
-
-No hit moves by a pixel; at most 6 of 230,400 pixels differ by more than 8 of 255 (the linear guess after the bisection
-starts from the last step above the stones, which no longer knows the chips). In the engine (`slope.tscn` of that bench,
-a slope of scree, 640 x 360): 0 pixels by more than 8 of 255 in raster, 2 path traced. Not timed on a graphics card yet.
-
-Tried and dropped: holding the gravel's noise corners for the normal's four taps the same way saved 7 of the 403 hashes
-at 2 m. Next, not built: leaping across an empty cell to its border instead of stepping through it.
 
 ## The near ground's relief limits from a map (28 Dec 2026)
 

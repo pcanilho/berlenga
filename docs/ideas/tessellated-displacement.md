@@ -197,6 +197,14 @@ its first triangle. So, with `rendering/pathtracing/displacement_clusters` (off 
    copies: the coarse field matches the dense one to 251 pixels (mean 0.10 of 255; 0.38 with dicing off at this
    density). A mesh-shader path stays the later option if the indexed draw's vertex cost shows on the 4090.
 
+   Crowds (28 Dec): copies with instance bones (`bones_per_instance`, baked animations) displace at their mesh's own
+   vertices, after the pose, and are never diced: raster, Mobile and the path tracer alike. Dicing one means posing the
+   mesh first, a buffer of vertices and a dice job per figure and frame, which is what a crowd avoids. A figure close
+   enough to need it belongs on a Skeleton3D, whose deformed vertices are diced. `DISPLACEMENT_SPACING` is 0 on them;
+   the flag that says "diced" shares its bit with their bone count, so the shader reads it on lone meshes only.
+   Lavapipe, 15 bent stems of 5 bones: 53 dB against skeletons in raster, 50 path traced (docs/bench/crowds
+   states.tscn, case `undiced`).
+
 ## Emit pass registers (8 Dec)
 
 MODE_EMIT held the base triangle's three points and the sub-triangle's three corners as `Point p[3]` / `sp[3]` (34

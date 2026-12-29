@@ -7641,7 +7641,7 @@
     "application/boot_splash/show_progress"
    ],
    "note": "",
-   "what": "the splash keeps drawing while the main scene loads on a thread, with a progress line and phase label through warm-up, and hands over to the game's own loading screen.",
+   "what": "the splash keeps drawing while the main scene loads on a thread, with a progress line and phase label through warm-up, scaled to the window and the display's density, and hands over to the game's own loading screen.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""

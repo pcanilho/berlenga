@@ -9,6 +9,7 @@ const PATIENCE := 150.0 # s, for its compile
 const AFTER := 4.0 # s, for one too many
 
 var fails := 0
+var ready_right := true
 
 
 func _initialize() -> void:
@@ -32,6 +33,7 @@ func _initialize() -> void:
 		_check("%s stays a uniform" % measured, runs[0][-1].contains("uniform " + measured))
 	_check("the wake in the scene stays a uniform", runs[0][-1].contains("uniform vec4 wake_rect_0"))
 	_check("wakes the scene doesn't have are ruled out", runs[0][-1].contains("const vec4 wake_rect_1"))
+	_check("is_shader_ready() turns true with the last shader, not before", ready_right)
 	print("SETTLED_SAME_RESULT %s" % ("PASS" if fails == 0 else "FAIL"))
 	quit(fails)
 
@@ -72,6 +74,8 @@ func _run(delay: int) -> PackedStringArray:
 		var t := (Time.get_ticks_msec() - from) / 1000.0
 		boat.position.x = clampf((t - 2.0) * 1.5, 0.0, 6.0) # sets off once the first shader is there
 		var code := (water.water_material as ShaderMaterial).shader.code
+		if water.is_shader_ready() != code.contains(LAST):
+			ready_right = false
 		if code.contains("const float foam_crisp") and (sources.is_empty() or sources[-1] != code):
 			sources.push_back(code)
 			if code.contains(LAST):

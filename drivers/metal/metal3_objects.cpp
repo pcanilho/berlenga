@@ -194,6 +194,26 @@ MTL::BlitCommandEncoder *MDCommandBuffer::_make_blit_encoder() {
 	return command_buffer()->blitCommandEncoder(desc.get());
 }
 
+void MDCommandBuffer::time_external_pass(MTL::Texture *p_written) {
+	if (!timestamps.is_sampling()) {
+		return;
+	}
+	end();
+	// Nobody else's encoder can be given a place for samples. A pass that waits for its result can, and ends right after it.
+	// It has to copy something: an empty blit pass leaves no samples (Dawn's mock blit works around the same).
+	constexpr NS::UInteger PIXEL_SIZE = 256; // More than any format's, and a row alignment every GPU takes.
+	if (!external_pass_pixel) {
+		external_pass_pixel = NS::TransferPtr(queue->device()->newBuffer(PIXEL_SIZE, MTL::ResourceStorageModePrivate));
+		ERR_FAIL_COND(!external_pass_pixel);
+	}
+	MTL::BlitCommandEncoder *encoder = _make_blit_encoder();
+	if (use_barriers) {
+		encoder->barrierAfterQueueStages(MTL::StageAll, MTL::StageBlit);
+	}
+	encoder->copyFromTexture(p_written, 0, 0, MTL::Origin(0, 0, 0), MTL::Size(1, 1, 1), external_pass_pixel.get(), 0, PIXEL_SIZE, PIXEL_SIZE);
+	encoder->endEncoding();
+}
+
 void MDCommandBuffer::_encode_barrier(MTL::CommandEncoder *p_enc) {
 	DEV_ASSERT(p_enc);
 
