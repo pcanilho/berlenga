@@ -98,6 +98,7 @@ protected:
 	bool glow_bicubic_upscale = false;
 
 	bool use_physical_light_units = false;
+	uint64_t view_settings_held_frame = UINT64_MAX; // The last frame a view drew with old settings, whose new ones still compile.
 
 	////////////////////////////////
 

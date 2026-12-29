@@ -113,6 +113,14 @@ public:
 
 	virtual void configure(const RenderSceneBuffersConfiguration *p_config) = 0;
 
+	// Settings that need other pipelines (docs/ideas/pipeline-precompilation.md, "Settings changed while the game runs"):
+	// whether the view would draw with p_config without waiting for them. If not, the renderer prepares them while the
+	// view goes on with what it has, and this is asked again each frame.
+	virtual bool is_ready_for(const RenderSceneBuffersConfiguration *p_config) { return true; }
+	virtual bool is_settings_change_ready() const { return true; }
+	// Off for a view whose next picture has to be the final one.
+	virtual void set_keeps_drawing(bool p_keeps_drawing) {}
+
 	// for those settings that are unlikely to require buffers to be recreated, we'll add setters
 	virtual void set_fsr_sharpness(float p_fsr_sharpness) = 0;
 	virtual void set_texture_mipmap_bias(float p_texture_mipmap_bias) = 0;

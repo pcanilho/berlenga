@@ -1386,8 +1386,8 @@ static bool _camera_moved(const RenderSceneDataRD *p_scene_data) {
 
 // Adaptive shading rates keep a frame's depth for the next one (one view: VRS::adaptive_keep_depth()), so with MSAA the
 // colour pass resolves it.
-static bool _vrs_resolves_depth(const Ref<RenderSceneBuffersRD> &p_render_buffers) {
-	return p_render_buffers->get_vrs_mode() == RSE::VIEWPORT_VRS_ADAPTIVE && p_render_buffers->get_view_count() == 1 && p_render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED && p_render_buffers->has_texture(RB_SCOPE_VRS, RB_TEXTURE) && RD::get_singleton()->has_feature(RD::SUPPORTS_FRAMEBUFFER_DEPTH_RESOLVE);
+static bool _vrs_resolves_depth(const Ref<RenderSceneBuffersRD> &p_render_buffers, RSE::ViewportMSAA p_msaa) {
+	return p_render_buffers->get_vrs_mode() == RSE::VIEWPORT_VRS_ADAPTIVE && p_render_buffers->get_view_count() == 1 && p_msaa != RSE::VIEWPORT_MSAA_DISABLED && p_render_buffers->has_texture(RB_SCOPE_VRS, RB_TEXTURE) && RD::get_singleton()->has_feature(RD::SUPPORTS_FRAMEBUFFER_DEPTH_RESOLVE);
 }
 
 // The shading rates the colour pass reads: Adaptive's from last frame's analysis, or the texture's again when the drawn
@@ -1449,12 +1449,6 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	uint64_t color_passes = 0;
 	const RD::TextureSamples view_samples = rb->get_texture_samples();
 	bool draws_as_root = false;
-	PipelineVRS pipeline_vrs = PIPELINE_VRS_NONE;
-	if (_vrs_resolves_depth(rb)) {
-		pipeline_vrs = PIPELINE_VRS_DEPTH_RESOLVE;
-	} else if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
-		pipeline_vrs = PIPELINE_VRS;
-	}
 
 	RENDER_TIMESTAMP("Setup 3D Scene");
 
@@ -1625,10 +1619,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		// setup rendering to render buffer
 		screen_size = p_render_data->render_buffers->get_internal_size();
 
-		if (rb->get_scaling_3d_mode() != RSE::VIEWPORT_SCALING_3D_MODE_OFF) {
-			// can't do blit subpass because we're scaling
-			using_subpass_post_process = false;
-		} else if (p_render_data->environment.is_valid() && (environment_get_glow_enabled(p_render_data->environment) || RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes) || RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes) || environment_get_background(p_render_data->environment) == RSE::ENV_BG_CANVAS)) {
+		const bool materials_read_buffers = scene_state.used_screen_texture || scene_state.used_depth_texture;
+		if (p_render_data->environment.is_valid() && (environment_get_glow_enabled(p_render_data->environment) || RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes) || RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes) || environment_get_background(p_render_data->environment) == RSE::ENV_BG_CANVAS)) {
 			// can't do blit subpass because we're using post processes
 			using_subpass_post_process = false;
 		}
@@ -1638,24 +1630,17 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			using_subpass_post_process = false;
 		}
 
+		const bool materials_read_buffers_depth = scene_state.used_depth_texture;
+		const bool reads_canvas = p_render_data->environment.is_valid() && environment_get_background(p_render_data->environment) == RSE::ENV_BG_CANVAS;
 		if (use_msaa && p_render_data->environment.is_valid() && RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes)) {
 			// Need to resolve depth texture for DOF when using MSAA.
 			scene_state.used_depth_texture = true;
-			resolve_depth_buffer = true;
 		}
 
 		if (scene_state.used_screen_texture || scene_state.used_depth_texture) {
 			// can't use our last two subpasses because we're reading from screen texture or depth texture
 			merge_transparent_pass = false;
 			using_subpass_post_process = false;
-		}
-
-		if (use_msaa && (global_surface_data.depth_texture_used || scene_state.used_depth_texture)) {
-			resolve_depth_buffer = true;
-		}
-
-		if (_vrs_resolves_depth(rb)) {
-			resolve_depth_buffer = true;
 		}
 
 		// Screen-space ambient occlusion: a depth prepass, resolved when MSAA is on, read by compute passes before the
@@ -1669,7 +1654,6 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		if (using_ssao || using_screen_space_shadows) {
 			using_subpass_post_process = false;
 			scene_shader.enable_depth_shader_group();
-			world_pipelines.required.use_depth_prepass |= 1 << view_samples;
 		}
 
 		if (upscales_temporally) {
@@ -1677,7 +1661,6 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			rb->ensure_upscaled();
 			rb->set_upscaler_ready(true);
 			scene_shader.enable_motion_shader_group();
-			world_pipelines.required.use_object_motion = true;
 		}
 
 		// The light under skin, drawn apart and blurred after the opaque pass.
@@ -1685,9 +1668,95 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		if (using_sss) {
 			merge_transparent_pass = false;
 			using_subpass_post_process = false;
-			resolve_depth_buffer = resolve_depth_buffer || use_msaa;
-			world_pipelines.required.use_sss |= 1 << view_samples;
 		}
+
+		// The pipelines this view draws with, by its settings.
+		hdr_render_target = RendererRD::TextureStorage::get_singleton()->render_target_is_using_hdr(rb->get_render_target());
+		const PipelineTarget pipeline_target = hdr_render_target ? PIPELINE_TARGET_HDR : (p_render_data->transparent_bg ? PIPELINE_TARGET_ALPHA : PIPELINE_TARGET_LDR);
+		const RD::TextureSamples target_samples = _render_target_drawn_msaa(render_target, rb->get_view_count()) ? RenderSceneBuffersRD::msaa_to_samples(texture_storage->render_target_get_msaa(render_target)) : RD::TEXTURE_SAMPLES_1;
+		const bool uses_dof = p_render_data->environment.is_valid() && RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes);
+		const auto resolves_depth = [&](RSE::ViewportMSAA p_msaa, bool p_post_subpass, bool p_sss) {
+			if (p_msaa == RSE::VIEWPORT_MSAA_DISABLED) {
+				return false;
+			}
+			return has_depth_texture_override || global_surface_data.depth_texture_used || materials_read_buffers_depth || _vrs_resolves_depth(rb, p_msaa) || (!p_post_subpass && (uses_dof || p_sss));
+		};
+		const auto needs_with = [&](RSE::ViewportMSAA p_msaa, RSE::ViewportScaling3DMode p_scaling, bool p_post_subpass, bool p_depth_prepass, bool p_sss) {
+			const RD::TextureSamples samples = p_msaa == RSE::VIEWPORT_MSAA_DISABLED ? RD::TEXTURE_SAMPLES_1 : RenderSceneBuffersRD::msaa_to_samples(p_msaa);
+			PipelineVRS pipeline_vrs = PIPELINE_VRS_NONE;
+			if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+				pipeline_vrs = _vrs_resolves_depth(rb, p_msaa) ? PIPELINE_VRS_DEPTH_RESOLVE : PIPELINE_VRS;
+			} else if (supports_depth_resolve && resolves_depth(p_msaa, p_post_subpass, p_sss)) {
+				pipeline_vrs = PIPELINE_VRS_NONE_DEPTH_RESOLVE;
+			}
+			GlobalPipelineData needs;
+			needs.color_passes[samples] = _pipeline_color_pass(p_post_subpass, target_samples, pipeline_target, pipeline_vrs);
+			if (global_surface_data.screen_texture_used || global_surface_data.depth_texture_used) {
+				needs.color_passes[samples] |= _pipeline_color_pass(false, target_samples, pipeline_target, pipeline_vrs);
+			}
+			needs.use_depth_prepass = p_depth_prepass ? 1 << samples : 0;
+			needs.use_sss = p_sss ? 1 << samples : 0;
+			needs.use_object_motion = _scaling_upscales_temporally(p_scaling, rb->get_view_count());
+			needs.use_multiview = p_render_data->scene_data->view_count > 1;
+			needs.use_lightmaps = scene_state.used_lightmap;
+			return needs;
+		};
+
+		// A view that already draws keeps to the pipelines it has until those its new settings need are compiled
+		// (docs/ideas/pipeline-precompilation.md, "Settings changed while the game runs").
+		const bool scaled = rb->get_scaling_3d_mode() != RSE::VIEWPORT_SCALING_3D_MODE_OFF;
+		const bool unscaled_post_subpass = using_subpass_post_process;
+		using_subpass_post_process = using_subpass_post_process && !scaled;
+		bool using_prepass = using_ssao || using_screen_space_shadows;
+		GlobalPipelineData needs = needs_with(msaa, rb->get_scaling_3d_mode(), using_subpass_post_process, using_prepass, using_sss);
+		RenderBufferDataForwardMobile::Drawn &drawn = rb_data->drawn;
+		RenderSceneBuffersRD::SettingsChange &change = rb->get_settings_change();
+		if (drawn.valid && rb->get_keeps_drawing() && !disable_ubershaders && (change.wanted || !drawn.needs.has_all(needs))) {
+			bool ready;
+			if (change.wanted) {
+				const bool post_subpass = unscaled_post_subpass && change.scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_OFF;
+				const bool changes_samples = change.msaa_3d != RSE::VIEWPORT_MSAA_DISABLED;
+				const bool can_prepass = !changes_samples || supports_depth_resolve;
+				const bool prepass = can_prepass && (_ssao_wanted(p_render_data) || (!changes_samples && using_screen_space_shadows));
+				ready = _view_pipelines_ready(needs_with(change.msaa_3d, change.scaling_3d_mode, post_subpass, prepass, using_sss && can_prepass), world_pipelines, rb_data->change_visible_ready_usec);
+				change.ready = ready;
+			} else {
+				ready = _view_pipelines_ready(needs, world_pipelines, rb_data->change_visible_ready_usec);
+			}
+			if (!drawn.needs.has_all(needs) && (!ready || change.wanted)) {
+				// The picture stays as it was: without the new effects, or with the pass an old one needed.
+				const bool sss = using_sss && drawn.sss;
+				const bool prepass = using_prepass && drawn.depth_prepass;
+				const bool post_subpass = drawn.post_subpass && !sss && !prepass && !scaled && !materials_read_buffers && !reads_canvas;
+				const GlobalPipelineData held_needs = needs_with(msaa, rb->get_scaling_3d_mode(), post_subpass, prepass, sss);
+				if (drawn.needs.has_all(held_needs)) {
+					needs = held_needs;
+					using_subpass_post_process = post_subpass;
+					using_prepass = prepass;
+					using_ssao = using_ssao && prepass;
+					using_screen_space_shadows = using_screen_space_shadows && prepass;
+					using_sss = sss;
+					if (post_subpass) {
+						merge_transparent_pass = true;
+						ce_has_pre_transparent = false;
+						ce_has_post_transparent = false;
+						scene_state.used_depth_texture = false; // Depth of field's.
+					}
+					view_settings_held_frame = RSG::rasterizer->get_frame_number();
+				}
+			}
+			if (change.wanted || !ready) {
+				view_settings_held_frame = RSG::rasterizer->get_frame_number();
+				RenderingServerDefault::redraw_request();
+			}
+		}
+		drawn.valid = true;
+		drawn.post_subpass = using_subpass_post_process;
+		drawn.depth_prepass = using_prepass;
+		drawn.sss = using_sss;
+		drawn.needs = needs;
+		change.possible = rb->get_keeps_drawing() && !disable_ubershaders;
+		resolve_depth_buffer = resolves_depth(msaa, using_subpass_post_process, using_sss);
 
 		if (using_subpass_post_process) {
 			// We can do all in one go.
@@ -1709,16 +1778,12 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		} // Feedback reads the mip the sampler reads.
 #endif
 
-		hdr_render_target = RendererRD::TextureStorage::get_singleton()->render_target_is_using_hdr(rb->get_render_target());
-		const PipelineTarget pipeline_target = hdr_render_target ? PIPELINE_TARGET_HDR : (p_render_data->transparent_bg ? PIPELINE_TARGET_ALPHA : PIPELINE_TARGET_LDR);
-		const RD::TextureSamples target_samples = _render_target_drawn_msaa(render_target, rb->get_view_count()) ? RenderSceneBuffersRD::msaa_to_samples(texture_storage->render_target_get_msaa(render_target)) : RD::TEXTURE_SAMPLES_1;
-		color_passes = _pipeline_color_pass(using_subpass_post_process, target_samples, pipeline_target, pipeline_vrs);
+		color_passes = needs.color_passes[view_samples];
 		if (global_surface_data.screen_texture_used || global_surface_data.depth_texture_used) {
 			// Just called to create the framebuffer since we know we will need it later.
-			rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS);
-			color_passes |= _pipeline_color_pass(false, target_samples, pipeline_target, pipeline_vrs);
+			rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS, resolve_depth_buffer && supports_depth_resolve);
 		}
-		world_pipelines.required.color_passes[view_samples] |= color_passes;
+		world_pipelines.required.add(needs);
 		draws_as_root = _draws_as_root(pipeline_target, view_samples, rb->get_target_size());
 	} else {
 		ERR_FAIL(); //bug?
@@ -5282,6 +5347,9 @@ static RD::FramebufferFormatID _get_shadow_atlas_framebuffer_format_for_pipeline
 	return RD::get_singleton()->framebuffer_format_create(Vector<RD::AttachmentFormat>(attachments));
 }
 
+// Set while pipelines nobody waits for are queued: with a low priority, so that the frames drawn meanwhile keep their workers.
+static thread_local bool pipelines_compile_quietly = false;
+
 void RenderForwardMobile::_mesh_compile_pipeline_for_surface(SceneShaderForwardMobile::ShaderData *p_shader, void *p_mesh_surface, bool p_instanced_surface, RSE::PipelineSource p_source, SceneShaderForwardMobile::ShaderData::PipelineKey &r_pipeline_key, Vector<ShaderPipelinePair> *r_pipeline_pairs) {
 	if (disable_ubershaders) {
 		return;
@@ -5292,7 +5360,7 @@ void RenderForwardMobile::_mesh_compile_pipeline_for_surface(SceneShaderForwardM
 	bool emulate_point_size = p_shader->uses_point_size && scene_shader.emulate_point_size;
 	r_pipeline_key.vertex_format_id = mesh_storage->mesh_surface_get_vertex_format(p_mesh_surface, input_mask, p_instanced_surface, r_pipeline_key.version == SceneShaderForwardMobile::SHADER_VERSION_MOTION_VECTORS, emulate_point_size);
 	r_pipeline_key.ubershader = true;
-	p_shader->pipeline_hash_map.compile_pipeline(r_pipeline_key, r_pipeline_key.hash(), p_source, r_pipeline_key.ubershader);
+	p_shader->pipeline_hash_map.compile_pipeline(r_pipeline_key, r_pipeline_key.hash(), p_source, !pipelines_compile_quietly);
 
 	if (r_pipeline_pairs != nullptr) {
 		r_pipeline_pairs->push_back({ p_shader, r_pipeline_key });
@@ -5337,11 +5405,12 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 		const RD::TextureSamples target_samples = use_post_pass ? RD::TextureSamples(post_pass - 1) : RD::TEXTURE_SAMPLES_1;
 		const PipelineTarget target = PipelineTarget((color_pass / PIPELINE_POST_PASS_MAX) % PIPELINE_TARGET_MAX);
 		const PipelineVRS vrs = PipelineVRS(color_pass / PIPELINE_POST_PASS_MAX / PIPELINE_TARGET_MAX);
-		const bool use_vrs = vrs != PIPELINE_VRS_NONE;
+		const bool use_vrs = vrs == PIPELINE_VRS || vrs == PIPELINE_VRS_DEPTH_RESOLVE;
+		const bool resolve_depth = vrs == PIPELINE_VRS_DEPTH_RESOLVE || vrs == PIPELINE_VRS_NONE_DEPTH_RESOLVE;
 		const bool use_hdr = target == PIPELINE_TARGET_HDR;
 		const RD::DataFormat buffers_color_format = use_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : (target == PIPELINE_TARGET_ALPHA ? _render_buffers_get_alpha_color_format() : _render_buffers_get_preferred_color_format());
 		pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
-		pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, samples, target_samples, use_vrs, vrs == PIPELINE_VRS_DEPTH_RESOLVE, use_post_pass, use_hdr, 1);
+		pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, samples, target_samples, use_vrs, resolve_depth, use_post_pass, use_hdr, 1);
 		const bool prepare_blend = half_size && !use_post_pass && half_size_blend && p_source == RSE::PIPELINE_SOURCE_SURFACE; // (On the render thread.)
 		if (prepare_blend) {
 			half_size_blend->prepare_blend(pipeline_key.framebuffer_format_id, 1);
@@ -5357,7 +5426,7 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 			// View count is assumed to be 2 as the configuration is dependent on the viewport. It's likely a safe assumption for stereo rendering.
 			const uint32_t view_count = 2;
 			pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW;
-			pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, samples, target_samples, use_vrs, false, use_post_pass, use_hdr, view_count);
+			pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, samples, target_samples, use_vrs, resolve_depth, use_post_pass, use_hdr, view_count);
 			if (prepare_blend) {
 				half_size_blend->prepare_blend(pipeline_key.framebuffer_format_id, view_count);
 			}
@@ -5686,6 +5755,65 @@ void RenderForwardMobile::_update_dirty_geometry_pipelines() {
 		_mesh_generate_all_pipelines_for_surface_cache(surface_cache, _pipeline_data_for(surface_cache->owner->scenario));
 		surface_cache->compilation_dirty_element.remove_from_list();
 	}
+}
+
+bool RenderForwardMobile::_view_pipelines_ready(const GlobalPipelineData &p_needs, WorldPipelineData &r_world, uint64_t &r_visible_ready_usec) {
+	const bool first = !r_world.required.has_all(p_needs);
+	if (first) {
+		if (p_needs.use_depth_prepass) {
+			scene_shader.enable_depth_shader_group();
+		}
+		if (p_needs.use_object_motion) {
+			scene_shader.enable_motion_shader_group();
+		}
+		r_visible_ready_usec = 0;
+	}
+
+	// What the view draws, first in the queue.
+	pipelines_compile_quietly = true;
+	bool ready = true;
+	thread_local Vector<ShaderPipelinePair> pairs;
+	for (int list = RENDER_LIST_OPAQUE; list <= RENDER_LIST_ALPHA && (ready || first); list++) {
+		for (const GeometryInstanceSurfaceDataCache *surface_cache : render_list[list].elements) {
+			pairs.clear();
+			SurfacePipelineData surface = _surface_pipeline_data(surface_cache);
+			surface.uses_depth = false; // Its shadows are drawn as before.
+			_mesh_compile_pipelines_for_surface(surface, p_needs, RSE::PIPELINE_SOURCE_SURFACE, &pairs);
+			if (surface_cache->color_material) {
+				surface.shader = surface_cache->color_material->shader_data;
+				surface.color_only = true;
+				_mesh_compile_pipelines_for_surface(surface, p_needs, RSE::PIPELINE_SOURCE_SURFACE, &pairs);
+			}
+			for (const ShaderPipelinePair &pair : pairs) {
+				ready = ready && pair.first->pipeline_hash_map.is_pipeline_settled(pair.second.hash());
+			}
+			if (!ready && !first) {
+				break;
+			}
+		}
+	}
+	// Then the rest of its world, which a turn of the camera may show.
+	if (first) {
+		r_world.required.add(p_needs);
+		_update_dirty_geometry_pipelines();
+	}
+	pipelines_compile_quietly = false;
+
+	if (!ready) {
+		r_visible_ready_usec = 0;
+		return false;
+	}
+	// Waited for as well, but not for long: in a world that streams in, something always compiles.
+	constexpr uint64_t REST_USEC = 3000000;
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (r_visible_ready_usec == 0) {
+		r_visible_ready_usec = now;
+	}
+	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0 && now - r_visible_ready_usec < REST_USEC) {
+		return false;
+	}
+	r_visible_ready_usec = 0;
+	return true;
 }
 
 void RenderForwardMobile::_geometry_instance_dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *p_tracker) {
