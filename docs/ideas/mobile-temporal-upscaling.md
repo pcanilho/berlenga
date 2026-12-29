@@ -177,6 +177,14 @@ MetalFX 4.84). Its still view starts at 28.9 dB and settles at 31.8, where full 
   the motion pass, which GSR 2 has too. A guess: a frame's GPU time runs from its first pass to its last, and the first passes
   run beside the last frame's MetalFX, so that time counts in both frames. The harbour's `upscaler_check.gd` now gives that
   overlap, and every step outside the upscaler that differs.
+- Two things may have made these times too long, and neither is measured yet. Apple's temporal scaler starts with a slower
+  version and compiles the fast one in the background, unless
+  [`requiresSynchronousInitialization`](https://developer.apple.com/documentation/metalfx/mtlfxtemporalscalerdescriptor/requiressynchronousinitialization)
+  is set; it was measured about a second after it was chosen. And a held frame rate leaves the GPU idle, iOS lowers its clock,
+  and the same work takes more ms. `upscaler_check.gd` and `times.gd` now show frames as soon as they are done and give MetalFX
+  ten seconds first; `upscaler_check.gd` lists its pass second by second, so the change of version shows. The bench's light
+  scene leaves the GPU idle at 120 fps too: its ms are an upper bound.
+- The engine leaves the property off: the picture is the same meanwhile, and a game would stand still while it compiles.
 
 ### GSR 2 was black on Android phones (29 December 2026, fixed)
 

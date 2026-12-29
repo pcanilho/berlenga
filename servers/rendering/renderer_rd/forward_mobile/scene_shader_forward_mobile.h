@@ -177,7 +177,8 @@ public:
 				uint32_t bake_pass : 1; // render_material()'s bake pass (IN_BAKE_PASS), which needs none of the material's code for the view.
 				uint32_t half_size : 1; // Drawn at half the size each way (render_mode half_resolution): the depth copy has four pixels to this one.
 				uint32_t shadow_near_cut : 1; // A lamp's view with casters before its near plane (PipelineKey::clamp_depth): drops what LAMP_SHADOW_NEAR would.
-				uint32_t padding_3 : 7;
+				uint32_t clouds_off : 1; // No directional light has a projector and there is no cloud sky map (cloud_sky_inc.glsl returns 1).
+				uint32_t padding_3 : 6;
 				uint32_t shade_once : 1; // One triangle that shades the varyings kept in textures (render_mode shade_once).
 			};
 		};

@@ -4,8 +4,11 @@ extends "res://phone_scene.gd"
 #   cards      AnimatedImpostor's: six triangles each
 #   low        a 54-triangle figure without cards, about the lowest level of detail such a figure can have
 #   mesh       the 2,916-triangle figure with its own levels of detail, without cards
-# twice over in one launch, and at 20 pixels again with the sun's shadows. Compare a block only with its neighbours:
-# phones change their clocks. The numbers say from which size on the cards pay, which is what impostor_pixels should be.
+# and at 20 pixels again with the sun's shadows. One round as a game would run: read its frame rates (_1), not its GPU
+# times, as a chip that waits for the screen lowers its clock and a cheaper crowd can look dearer. Then two rounds beside
+# a picture that takes the same work every frame (_steady_1, _2) and keeps the chip busy: compare those GPU times, and only
+# where its own time (_load_ms) agrees, as then the clock did too. steady_load_spread is its longest over its shortest.
+# The numbers say from which size on the cards pay, which is what impostor_pixels should be.
 # First it checks that cards are as bright as the mesh, in the sun and beside a lamp.
 # --quick is for software drivers (fewer figures, each block a few frames).
 
@@ -33,12 +36,16 @@ const SETTLE := 2.0
 const BLOCK := 8.0
 const QUICK_FRAMES := 6
 const SETTLE_FRAMES := 12
+const LOAD_MS := 12.0 # With any crowd, more than a frame of a 120 Hz screen.
+const LOAD_FRAMES := 20 # For a change to show in the time read back.
 
 var _quick := false
 var _across := 100
 var _deep := 50
 var _crowds := {}
 var _shown: MultiMeshInstance3D
+var _load: SubViewport
+var _load_times := []
 
 
 func _ready() -> void:
@@ -74,19 +81,55 @@ func _ready() -> void:
 	add_child(_shown)
 
 	await _alike()
+	await _round("1")
+	await _add_load()
 	for r in (1 if _quick else 2):
-		for size: int in SIZES:
-			_stand(size)
-			for way: String in WAYS:
-				await _block("%s_%dpx_%d" % [way, size, r + 1], way)
+		await _round("steady_%d" % (r + 1))
+	number("steady_load_spread", snappedf(_load_times.max() / maxf(_load_times.min(), 0.001), 0.001))
+	finish()
+
+
+func _round(p_name: String) -> void:
+	sun.shadow_enabled = false
+	for size: int in SIZES:
+		_stand(size)
+		for way: String in WAYS:
+			await _block("%s_%dpx_%s" % [way, size, p_name], way)
 	await shot("last")
 	sun.shadow_enabled = true
 	_stand(20)
-	for r in (1 if _quick else 2):
-		for way: String in WAYS:
-			await _block("%s_20px_shadows_%d" % [way, r + 1], way)
+	for way: String in WAYS:
+		await _block("%s_20px_shadows_%s" % [way, p_name], way)
 	await shot("shadows")
-	finish()
+
+
+# Work of about LOAD_MS that never changes afterwards.
+func _add_load() -> void:
+	_load = SubViewport.new()
+	_load.size = Vector2i(1024, 1024)
+	_load.disable_3d = true
+	_load.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	var material := ShaderMaterial.new()
+	material.shader = load("res://load.gdshader")
+	var rounds := 20
+	material.set_shader_parameter("rounds", rounds)
+	var rect := ColorRect.new()
+	rect.size = Vector2(_load.size)
+	rect.material = material
+	_load.add_child(rect)
+	add_child(_load)
+	RenderingServer.viewport_set_measure_render_time(_load.get_viewport_rid(), true)
+	for i in 12:
+		for f in LOAD_FRAMES:
+			await get_tree().process_frame
+		var ms := RenderingServer.viewport_get_measured_render_time_gpu(_load.get_viewport_rid())
+		if ms <= 0.0:
+			continue
+		if absf(ms / LOAD_MS - 1.0) < 0.05:
+			break
+		rounds = clampi(roundi(rounds * clampf(LOAD_MS / ms, 0.25, 4.0)), 1, 200000)
+		material.set_shader_parameter("rounds", rounds)
+	number("load_rounds", rounds)
 
 
 # The lines the scene is drawn in. (The visible rectangle and the texture count the interface's, which a project may stretch.)
@@ -162,6 +205,7 @@ func _block(p_key: String, p_way: String) -> void:
 	var viewport := get_viewport().get_viewport_rid()
 	var gpu := []
 	var frame := []
+	var work := []
 	var posed := 0
 	var began := Time.get_ticks_usec()
 	var last := began
@@ -171,6 +215,8 @@ func _block(p_key: String, p_way: String) -> void:
 		frame.append((now - last) / 1000.0)
 		last = now
 		gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(viewport))
+		if _load:
+			work.append(RenderingServer.viewport_get_measured_render_time_gpu(_load.get_viewport_rid()))
 		posed += RenderingServer.multimesh_get_animation_posed_count(crowd.get_rid())
 	gpu.sort()
 	frame.sort()
@@ -178,6 +224,10 @@ func _block(p_key: String, p_way: String) -> void:
 	number(p_key + "_frame_ms", snappedf(frame[frame.size() / 2], 0.01))
 	number(p_key + "_fps", snappedf(frame.size() * 1e6 / (last - began), 0.1))
 	number(p_key + "_posed", posed / frame.size())
+	if _load:
+		work.sort()
+		_load_times.append(work[work.size() / 2])
+		number(p_key + "_load_ms", snappedf(_load_times[-1], 0.01))
 	print("  %s: %s ms GPU, %s ms a frame, %s fps, %d figures posed a frame" % [p_key, report[p_key + "_gpu_ms"], report[p_key + "_frame_ms"], report[p_key + "_fps"], posed / frame.size()])
 
 

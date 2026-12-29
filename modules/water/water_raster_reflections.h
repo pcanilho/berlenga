@@ -396,40 +396,33 @@ vec3 water_lamp_bed(vec3 p_bed, float p_level, vec3 p_st, vec3 p_amb) {
 	if (raster_lamp_count <= 0) {
 		return vec3(0.0);
 	}
-	vec3 raw[4];
-	vec3 fix[4];
 	vec3 lit = vec3(0.0);
 	if (water_raster_lit()) {
 		lit = raster_sun_irradiance * max(-normalize(raster_sun_travel).y, 0.0) + raster_sky_irradiance * raster_sky_energy;
 	}
 	float sum = dot(lit, vec3(1.0 / 3.0));
-	for (int i = 0; i < 4; i++) {
-		raw[i] = vec3(0.0);
-		fix[i] = vec3(0.0);
-		if (i >= raster_lamp_count) {
-			continue;
-		}
+	// Weighted by each lamp's light as it goes and divided by the sum at the end, so no lamp's values are kept in arrays: a
+	// phone's compiler puts an indexed array in memory, for every pixel.
+	vec3 mult = vec3(0.0);
+	for (int i = 0; i < min(raster_lamp_count, 4); i++) {
 		vec3 l = p_bed - raster_lamp_pos[i].xyz;
 		float d = max(length(l), 1e-3);
-		float up = max(-l.y / d, 0.0);
-		float e_raw = water_lamp_falloff(d, d * d, i) * water_lamp_cone(i, l / d) * up;
+		if (d >= raster_lamp_pos[i].w) {
+			continue; // Past its range, and the bent path is never shorter than the straight one.
+		}
+		vec3 raw = raster_lamp_color[i].rgb * (water_lamp_falloff(d, d * d, i) * water_lamp_cone(i, l / d) * max(-l.y / d, 0.0));
+		float weight = dot(raw, vec3(1.0 / 3.0));
+		sum += weight;
+		if (weight <= 1e-5 * sum) {
+			continue;
+		}
 		vec3 dir;
 		float rw;
 		float e_true = water_lamp_at(i, p_bed, p_level, dir, rw) * max(-dir.y, 0.0);
-		raw[i] = raster_lamp_color[i].rgb * e_raw;
-		fix[i] = raster_lamp_color[i].rgb * e_true * exp(-p_st * rw);
-		sum += dot(raw[i], vec3(1.0 / 3.0));
+		vec3 fix = raster_lamp_color[i].rgb * e_true * exp(-p_st * rw);
+		mult += weight * (fix / max(raw, vec3(1e-6)) / max(p_amb, vec3(1e-4)) - 1.0);
 	}
-	vec3 mult = vec3(0.0);
-	if (sum > 1e-6) {
-		for (int i = 0; i < min(raster_lamp_count, 4); i++) {
-			float share = dot(raw[i], vec3(1.0 / 3.0)) / sum;
-			if (share > 1e-5) {
-				mult += share * (fix[i] / max(raw[i], vec3(1e-6)) / max(p_amb, vec3(1e-4)) - 1.0);
-			}
-		}
-	}
-	return max(mult, vec3(-1.0));
+	return max(mult / max(sum, 1e-6), vec3(-1.0));
 }
 
 // Clear water seen from above (docs/ideas/water.md "Clear water you can see into"): the light coming up

@@ -4407,6 +4407,12 @@ through the surface and the air leg on to the lamp (rt_volume_bent in the raygen
 vertical under the surface as the patch on the bed does. Waves move the patch's lines (the map) but the beam's bend
 takes the surface as level over each point.
 
+On phones (29 December 2026): the bed's lamps are summed as they go. Their values were kept in two arrays indexed in a loop, which a
+phone's compiler puts in memory for every pixel, and a pixel out of a lamp's range still traced its bent ray (four Newton steps).
+Now it skips that lamp: the light is zero past the range, and the bent path is never shorter than the straight one. Arm's offline
+compiler, Mali-G68, the harbour demo's sea: 299 to 286 load/store cycles, its limit. The picture is the same bit for bit under one, two
+and four lamps.
+
 ## The sea's any-hit pass (22 Nov, a sea-cave PT frame lost the GPU)
 
 At a sea cave the path-traced frame cost grew with pixels times samples, about 72 ms of 83 at 480x270 and one sample. No sea property changed it. The sea writes ALPHA (the shoreline cut-out) and TRANSMISSION, so it gets its own any-hit shader. That shader ran the whole surface (FFT cascades, foam, shore trains, rings) for every candidate: the camera's ray, each bounce, and each shadow ray crossing the water. At a cave almost every path crosses the sea several times. NVIDIA's ray tracing best practices say to keep any-hit shaders minimal: alpha test and little else.

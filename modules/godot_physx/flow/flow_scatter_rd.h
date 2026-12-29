@@ -156,6 +156,7 @@ private:
 		uint64_t gas = 0;
 		uint64_t gas_steps = 0;
 		float sigma = 0.0f;
+		int cells = 0; // light_map_cells
 		Vector3 to_light;
 		Transform3D world_to_shadow;
 		bool kept = false; // this frame's texture is the last one

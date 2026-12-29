@@ -1,6 +1,11 @@
 // The clouds over the scene, for the rasterizers' surfaces: the sun through the cloud shadow map and past it, and the sky
 // light that reaches the ground under them. Needs cloud_sky_texture and cloud_sky_data (the renderer's scene include),
-// the directional lights and the decal atlas.
+// the directional lights and the decal atlas. CLOUDS_OFF, where the renderer defines it: a constant of the pipeline that
+// is true while the scene has no directional projector and no cloud sky map. Code behind a value in a buffer is still
+// compiled, and takes registers from the code round it (docs/ideas/mobile-shader-registers.md).
+#ifndef CLOUDS_OFF
+#define CLOUDS_OFF false
+#endif
 
 // The sun through the clouds past the cloud shadow map (WeatherMap3D bakes that map over 6 km round the camera; past
 // it the ground lay in full sun under any overcast): from the cloud sky map's columns (32 km, the clouds' optical
@@ -33,6 +38,9 @@ float cloud_far_sun(vec3 p_world, vec3 p_to_sun) {
 // plane (light_storage.cpp), white outside it. For the weather's cloud map (alpha 254) the far cloud shadow past it:
 // blended over the map's outer tenth, so the near map's detail holds where it reaches and no seam rings the camera.
 vec3 directional_cloud_projector(uint p_index, vec3 p_vertex) {
+	if (CLOUDS_OFF) {
+		return vec3(1.0);
+	}
 	vec4 rect = directional_lights.data[p_index].projector_rect;
 	if (rect == vec4(0.0)) {
 		return vec3(1.0);
@@ -74,7 +82,7 @@ float cloud_sky_visibility(vec3 p_world, float p_ground) {
 // cloud keeps the map's light). Under a cluster that the camera sees from the sun, the ground loses the blue sky light
 // the cloud hides, as its sun is cut by the cloud shadow.
 float cloud_sky_light(vec3 p_world, vec3 p_cam) {
-	if (cloud_sky_data.info.x < 0.5) {
+	if (CLOUDS_OFF || cloud_sky_data.info.x < 0.5) {
 		return 1.0;
 	}
 	return min(cloud_sky_visibility(p_world, p_cam.y) / max(cloud_sky_visibility(p_cam, p_cam.y), 0.02), 1.0);

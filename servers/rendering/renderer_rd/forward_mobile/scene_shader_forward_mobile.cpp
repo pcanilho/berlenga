@@ -912,6 +912,10 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["sun_visibility"] = "sun_visibility";
 		actions.renames["sun_direction"] = "sun_direction";
 		actions.renames["relief_sun_direction"] = "relief_sun_direction";
+		actions.renames["vertex_sun_direction"] = "vertex_sun_direction";
+		actions.renames["vertex_sun_light"] = "vertex_sun_light";
+		actions.renames["vertex_sky_light"] = "vertex_sky_light";
+		actions.renames["vertex_sky_reflection"] = "vertex_sky_reflection";
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
 		actions.renames["GROUND_BOUNCE"] = "ground_bounce";
 		actions.renames["GROUND_SUN"] = "ground_sun";
@@ -1050,6 +1054,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.render_mode_defines["shadows_disabled"] = "#define SHADOWS_DISABLED\n";
 		actions.render_mode_defines["screen_space_shadows_disabled"] = "#define SCREEN_SPACE_SHADOWS_DISABLED\n";
 		actions.render_mode_defines["ambient_light_disabled"] = "#define AMBIENT_LIGHT_DISABLED\n";
+		actions.render_mode_defines["sun_and_sky_in_vertex"] = "#define SUN_AND_SKY_IN_VERTEX\n";
 		actions.render_mode_defines["shadow_to_opacity"] = "#define USE_SHADOW_TO_OPACITY\n";
 		actions.render_mode_defines["unshaded"] = "#define MODE_UNSHADED\n";
 

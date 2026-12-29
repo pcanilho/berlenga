@@ -348,6 +348,23 @@ VS_OUT(14, vec2, point_coord_interp)
 VS_INVARIANT_POSITION
 
 #ifndef VS_IN_FRAGMENT
+// The light a material works out in vertex() (sun_and_sky_in_vertex): the Mobile renderer's. Here the fragment stage has it.
+vec3 vertex_sun_direction() {
+	return vec3(0.0);
+}
+
+vec3 vertex_sun_light(vec3 p_world) {
+	return vec3(0.0);
+}
+
+vec3 vertex_sky_light(vec3 p_world, vec3 p_normal) {
+	return vec3(0.0);
+}
+
+vec3 vertex_sky_reflection(vec3 p_world, vec3 p_direction, float p_roughness) {
+	return vec3(0.0);
+}
+
 #GLOBALS
 #endif
 

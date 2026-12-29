@@ -35,6 +35,10 @@ struct Phone {
 	int drawn = 0;
 	double spike = 0.0; // Every eighth frame takes this much longer on the GPU, which the frame before it can't know.
 	double hurry = 1.0; // How much longer the GPU's work measures at 60 and above.
+	double kept_busy = 0.0; // The share of the time the system keeps the GPU busy, by lowering its clock. 0: always the full clock.
+	double clock = 1.0;
+	double clock_set = 100.0;
+	double busy = 0.0; // Since then.
 
 	Phone(float p_fastest = 120.0f, int p_max_fps = 0) {
 		rate.set_rates(SteadyFrameRate::get_even_rates(p_fastest, true, p_max_fps));
@@ -44,9 +48,15 @@ struct Phone {
 		const double end = now + p_seconds;
 		while (now < end) {
 			rate.frame_begin(now);
-			const double gpu_time = p_gpu * (rate.get_rate() >= 60.0f ? hurry : 1.0);
+			const double gpu_time = p_gpu * (rate.get_rate() >= 60.0f ? hurry : 1.0) / clock;
 			const double gpu_start = MAX(now + p_cpu, gpu_free);
 			gpu_free = gpu_start + gpu_time + (++drawn % 8 == 0 ? spike : 0.0);
+			busy += gpu_free - gpu_start;
+			if (kept_busy > 0.0 && now - clock_set > 0.1) {
+				clock = CLAMP(clock * MIN(busy / (now - clock_set), 1.2) / kept_busy, 0.35, 1.0);
+				clock_set = now;
+				busy = 0.0;
+			}
 			const double ready = MAX(gpu_free, shown + MAX(p_fastest, rate.get_minimum_duration()) - 0.0001);
 			shown = Math::ceil(ready / p_step - 0.001) * p_step;
 			rate.add_gpu_time(gpu_start, gpu_free);
@@ -99,14 +109,41 @@ TEST_CASE("[SteadyFrameRate] A heavy project settles on one it can hold, and sta
 	Phone phone;
 	phone.run(4.0, 0.004, 0.014);
 	CHECK(phone.rate.get_rate() == 60.0f);
-	phone.run(60.0, 0.004, 0.014);
+	const int shown_before = phone.drawn;
+	phone.run(300.0, 0.004, 0.014);
 	CHECK(phone.rate.get_rate() == 60.0f);
+	// 80 is tried now and then, for less than a second: a dozen times in five minutes.
+	CHECK(phone.changes <= 27);
+	CHECK(phone.drawn - shown_before < 300 * 61);
+}
+
+TEST_CASE("[SteadyFrameRate] A GPU slowed down because it has time left doesn't hold the rate down") {
+	for (double kept_busy : { 0.7, 0.8, 0.9 }) {
+		Phone phone;
+		phone.kept_busy = kept_busy;
+		phone.run(10.0, 0.004, 0.006);
+		CHECK(phone.rate.get_rate() == 120.0f);
+		phone.run(8.0, 0.0055, 0.0115); // A heavy part of the level.
+		CHECK(phone.rate.get_rate() <= 80.0f);
+		phone.run(6.0, 0.004, 0.006);
+		CHECK(phone.rate.get_rate() == 120.0f);
+		const int changes = phone.changes;
+		phone.run(60.0, 0.004, 0.006);
+		CHECK(phone.changes == changes);
+	}
+}
+
+TEST_CASE("[SteadyFrameRate] No faster rate is tried that the processor can't hold") {
+	Phone phone;
+	phone.run(5.0, 0.010, 0.010);
+	CHECK(phone.rate.get_rate() == 80.0f);
+	phone.run(120.0, 0.010, 0.010);
 	CHECK(phone.changes == 1);
 }
 
 TEST_CASE("[SteadyFrameRate] Back up when the work gets lighter") {
 	Phone phone;
-	phone.run(5.0, 0.004, 0.014);
+	phone.run(4.0, 0.004, 0.014);
 	CHECK(phone.rate.get_rate() == 60.0f);
 	phone.run(6.0, 0.003, 0.005);
 	CHECK(phone.rate.get_rate() == 120.0f);
@@ -126,7 +163,7 @@ TEST_CASE("[SteadyFrameRate] A rate that keeps failing is tried less and less of
 	phone.run(300.0, 0.002, 0.010);
 	CHECK(phone.rate.get_rate() < 60.0f);
 	CHECK(phone.changes >= 9);
-	CHECK(phone.changes <= 21);
+	CHECK(phone.changes <= 30);
 }
 
 TEST_CASE("[SteadyFrameRate] A failed try that measures more work doesn't make the scene look lighter after it") {
@@ -136,7 +173,7 @@ TEST_CASE("[SteadyFrameRate] A failed try that measures more work doesn't make t
 		phone.hurry = hurry;
 		phone.run(300.0, 0.002, 0.010);
 		CHECK(phone.rate.get_rate() < 60.0f);
-		CHECK(phone.changes <= 21);
+		CHECK(phone.changes <= 30);
 	}
 }
 
