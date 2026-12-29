@@ -711,3 +711,45 @@ Samples in the text compiler, 25 compiles, twice each: 1,068 before, 554 after. 
 seeded ways: every message and line number is the same as before. The compiled shaders of the crowds scene and the ground
 have the same cache keys (303 files). What is left is mostly string building in `_dump_node_code`, and the second
 compile for the `RT` text, which also runs when nothing is path traced, because each surface asks for its result.
+
+## Settings changed while the game runs (29 Dec)
+
+Mobile only. MSAA, a first compositor effect, glow, ambient occlusion or another 3D scale change the framebuffers a view
+draws into, and with them the pipeline of every surface. The first frame after such a change waited for all of them.
+
+The usual answer is to have a pipeline before it is drawn with: Unreal's PSO precaching skips or delays a draw whose
+pipeline still compiles, Unity's graphics state collections warm a recorded list up behind a loading screen. Here the
+whole view waits, not single draws: it keeps the settings it has until the new ones' pipelines are there.
+
+- `RenderForwardMobile` holds what a view drew with last (`Drawn`) against what its settings ask for (`needs_with()`), both
+  as `GlobalPipelineData`, the same description that precompilation works from.
+- What is missing is compiled at low priority, the surfaces in view first, then those of the rest of the world
+  (`_view_pipelines_ready()`). The view switches when all in view is ready, and up to 3 s later while the rest compiles: a
+  turn of the camera would else show it.
+- New effects are left out meanwhile. A compositor effect is not called, and
+  `RenderingServer.get_rendering_not_ready_reasons()` reports pipelines compiling.
+- MSAA and the scaling mode decide the view's textures, so `RendererViewport` keeps the old buffers and tries again each
+  frame (`RenderSceneBuffers::is_ready_for()`).
+- A setting taken back before it was ready is never drawn.
+- Switched at once, as before: a viewport drawn once, a run with a fixed frame rate (`--fixed-fps`, `--write-movie`), a
+  view whose first frame this is, and a change of size.
+
+One miss came up on the way: MSAA with a resolved depth buffer and no shading rate image (depth of field, a material that
+reads the depth) has a framebuffer format of its own, which was never precompiled (`PIPELINE_VRS_NONE_DEPTH_RESOLVE`).
+
+Checked with docs/bench/settings_no_freeze on lavapipe with a warm driver cache, 60 materials. Longest frame, in ms:
+
+| Change | Before | After |
+|---|---|---|
+| MSAA | 6,070 | 236 |
+| A compositor effect | 6,632 | 296 |
+| Glow | 6,107 | 239 |
+| Ambient occlusion | 6,645 | 317 |
+| 3D scale 0.5 | not run | 239 |
+| MSAA, effect, glow and ambient occlusion at once | not run | 326 |
+
+The new setting shows after about 15 s here, against 9 to 11 s when the frame waited. The picture afterwards is the same to
+the pixel as in a launch that had the setting from its first frame. What is left is the effects' own few pipelines. Not
+timed on a phone yet.
+
+Forward+ still waits when MSAA changes (10 s in the same test). The other changes cost it nothing there.

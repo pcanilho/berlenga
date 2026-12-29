@@ -98,6 +98,81 @@ private:
 
 	/* Render Buffer */
 
+	// A color pass's framebuffer: with the post-process subpass (into a render target of so many samples) or without, its
+	// color format and its rate image. A bit each in color_passes (_pipeline_color_pass()), by the view's own samples.
+	enum PipelineTarget {
+		PIPELINE_TARGET_LDR,
+		PIPELINE_TARGET_ALPHA, // A transparent viewport, in the alpha color format.
+		PIPELINE_TARGET_HDR,
+		PIPELINE_TARGET_MAX
+	};
+	enum PipelineVRS {
+		PIPELINE_VRS_NONE,
+		PIPELINE_VRS,
+		PIPELINE_VRS_DEPTH_RESOLVE, // MSAA under Adaptive rates, which keep the depth.
+		PIPELINE_VRS_NONE_DEPTH_RESOLVE, // MSAA without rates, where something else reads the depth.
+		PIPELINE_VRS_MAX
+	};
+	static constexpr uint32_t PIPELINE_SAMPLES_MAX = RD::TEXTURE_SAMPLES_8 + 1; // As RSE::ViewportMSAA.
+	static constexpr uint32_t PIPELINE_POST_PASS_MAX = 1 + PIPELINE_SAMPLES_MAX;
+	static constexpr uint32_t PIPELINE_COLOR_PASS_MAX = PIPELINE_POST_PASS_MAX * PIPELINE_TARGET_MAX * PIPELINE_VRS_MAX;
+	static_assert(PIPELINE_COLOR_PASS_MAX <= 64);
+	static constexpr uint64_t _pipeline_color_pass(bool p_subpass_post_pass, RD::TextureSamples p_target_samples, PipelineTarget p_target, PipelineVRS p_vrs) {
+		const uint32_t post_pass = p_subpass_post_pass ? 1 + uint32_t(p_target_samples) : 0;
+		return uint64_t(1) << (post_pass + PIPELINE_POST_PASS_MAX * (uint32_t(p_target) + PIPELINE_TARGET_MAX * uint32_t(p_vrs)));
+	}
+
+	struct GlobalPipelineData {
+		union {
+			uint32_t flags = 0;
+
+			struct {
+				uint32_t use_reflection_probes : 1;
+				uint32_t use_lightmaps : 1;
+				uint32_t use_multiview : 1;
+				uint32_t use_16_bit_shadows : 1;
+				uint32_t use_32_bit_shadows : 1;
+				uint32_t use_shadow_cubemaps : 1;
+				uint32_t use_shadow_dual_paraboloid : 1;
+				uint32_t use_depth_prepass : PIPELINE_SAMPLES_MAX; // screen-space ambient occlusion: a bit for each of the views' samples
+				uint32_t use_sss : PIPELINE_SAMPLES_MAX; // the light under skin, in its own target for the blur: likewise
+				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
+				uint32_t use_object_motion : 1; // a temporal upscaler
+			};
+		};
+		uint64_t color_passes[PIPELINE_SAMPLES_MAX] = {}; // _pipeline_color_pass(), by RD::TextureSamples
+
+		bool has_color_passes() const {
+			uint64_t any = 0;
+			for (uint64_t passes : color_passes) {
+				any |= passes;
+			}
+			return any != 0;
+		}
+		void add(const GlobalPipelineData &p_data) {
+			flags |= p_data.flags;
+			for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX; i++) {
+				color_passes[i] |= p_data.color_passes[i];
+			}
+		}
+		bool has_all(const GlobalPipelineData &p_data) const {
+			bool all = (p_data.flags & ~flags) == 0;
+			for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX; i++) {
+				all = all && (p_data.color_passes[i] & ~color_passes[i]) == 0;
+			}
+			return all;
+		}
+		bool operator==(const GlobalPipelineData &p_data) const {
+			for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX; i++) {
+				if (color_passes[i] != p_data.color_passes[i]) {
+					return false;
+				}
+			}
+			return flags == p_data.flags;
+		}
+		bool operator!=(const GlobalPipelineData &p_data) const { return !(*this == p_data); }
+	};
+
 	class RenderBufferDataForwardMobile : public RenderBufferCustomDataRD {
 		GDCLASS(RenderBufferDataForwardMobile, RenderBufferCustomDataRD);
 
@@ -138,6 +213,16 @@ private:
 		RID get_depth_prepass_fb();
 
 		RendererRD::SSEffects::SSAORenderBuffers ssao;
+
+		// What the last frame drew this view with. A frame that needs more keeps to it until the pipelines are there.
+		struct Drawn {
+			bool valid = false;
+			bool post_subpass = false;
+			bool depth_prepass = false;
+			bool sss = false;
+			GlobalPipelineData needs;
+		} drawn;
+		uint64_t change_visible_ready_usec = 0; // When all in view was ready for the change being prepared; 0: not yet.
 
 		// Two-phase occlusion of the camera's plants (docs/ideas/mobile-occlusion-culling.md): the depth pyramid of the last
 		// frame that drew in two passes, and whether the second pass is worth it here.
@@ -328,6 +413,7 @@ private:
 	// Whether the headset wants motion vectors of its own (XRInterface), in its own format.
 	static bool _headset_motion_vectors(Ref<RenderSceneBuffersRD> p_render_buffers);
 	static bool _upscales_temporally(Ref<RenderSceneBuffersRD> p_render_buffers);
+	static bool _scaling_upscales_temporally(RSE::ViewportScaling3DMode p_mode, uint32_t p_view_count);
 	uint32_t _mark_moving(RenderListType p_render_list); // Returns how many of its elements move by themselves.
 	// From the drawn part of the internal texture to RB_TEX_COLOR_UPSCALED.
 	void _upscale_temporally(const RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_reverse_cull, const SceneShaderForwardMobile::ShaderSpecialization &p_base_specialization);
@@ -947,73 +1033,6 @@ public:
 		bool color_only = false; // color_material: no other pass draws it.
 	};
 
-	// A color pass's framebuffer: with the post-process subpass (into a render target of so many samples) or without, its
-	// color format and its rate image. A bit each in color_passes (_pipeline_color_pass()), by the view's own samples.
-	enum PipelineTarget {
-		PIPELINE_TARGET_LDR,
-		PIPELINE_TARGET_ALPHA, // A transparent viewport, in the alpha color format.
-		PIPELINE_TARGET_HDR,
-		PIPELINE_TARGET_MAX
-	};
-	enum PipelineVRS {
-		PIPELINE_VRS_NONE,
-		PIPELINE_VRS,
-		PIPELINE_VRS_DEPTH_RESOLVE, // MSAA under Adaptive rates, which keep the depth.
-		PIPELINE_VRS_MAX
-	};
-	static constexpr uint32_t PIPELINE_SAMPLES_MAX = RD::TEXTURE_SAMPLES_8 + 1; // As RSE::ViewportMSAA.
-	static constexpr uint32_t PIPELINE_POST_PASS_MAX = 1 + PIPELINE_SAMPLES_MAX;
-	static constexpr uint32_t PIPELINE_COLOR_PASS_MAX = PIPELINE_POST_PASS_MAX * PIPELINE_TARGET_MAX * PIPELINE_VRS_MAX;
-	static_assert(PIPELINE_COLOR_PASS_MAX <= 64);
-	static constexpr uint64_t _pipeline_color_pass(bool p_subpass_post_pass, RD::TextureSamples p_target_samples, PipelineTarget p_target, PipelineVRS p_vrs) {
-		const uint32_t post_pass = p_subpass_post_pass ? 1 + uint32_t(p_target_samples) : 0;
-		return uint64_t(1) << (post_pass + PIPELINE_POST_PASS_MAX * (uint32_t(p_target) + PIPELINE_TARGET_MAX * uint32_t(p_vrs)));
-	}
-
-	struct GlobalPipelineData {
-		union {
-			uint32_t flags = 0;
-
-			struct {
-				uint32_t use_reflection_probes : 1;
-				uint32_t use_lightmaps : 1;
-				uint32_t use_multiview : 1;
-				uint32_t use_16_bit_shadows : 1;
-				uint32_t use_32_bit_shadows : 1;
-				uint32_t use_shadow_cubemaps : 1;
-				uint32_t use_shadow_dual_paraboloid : 1;
-				uint32_t use_depth_prepass : PIPELINE_SAMPLES_MAX; // screen-space ambient occlusion: a bit for each of the views' samples
-				uint32_t use_sss : PIPELINE_SAMPLES_MAX; // the light under skin, in its own target for the blur: likewise
-				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
-				uint32_t use_object_motion : 1; // a temporal upscaler
-			};
-		};
-		uint64_t color_passes[PIPELINE_SAMPLES_MAX] = {}; // _pipeline_color_pass(), by RD::TextureSamples
-
-		bool has_color_passes() const {
-			uint64_t any = 0;
-			for (uint64_t passes : color_passes) {
-				any |= passes;
-			}
-			return any != 0;
-		}
-		void add(const GlobalPipelineData &p_data) {
-			flags |= p_data.flags;
-			for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX; i++) {
-				color_passes[i] |= p_data.color_passes[i];
-			}
-		}
-		bool operator==(const GlobalPipelineData &p_data) const {
-			for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX; i++) {
-				if (color_passes[i] != p_data.color_passes[i]) {
-					return false;
-				}
-			}
-			return flags == p_data.flags;
-		}
-		bool operator!=(const GlobalPipelineData &p_data) const { return !(*this == p_data); }
-	};
-
 	/* MultiMesh culling per record (docs/ideas/mobile-multimesh-culling.md) */
 
 	// Forward+'s cull, LOD bands and range fades per record, in the same shader (multimesh_cull.glsl, MODE_CULL then
@@ -1226,6 +1245,8 @@ public:
 	void _update_dirty_geometry_instances();
 	bool dirty_geometry_instances_updated = false; // A scene was drawn since the last frame's geometry_instances_prepare().
 	void _update_dirty_geometry_pipelines();
+	// Whether this view would draw with p_needs without waiting; what is missing starts to compile, in the background.
+	bool _view_pipelines_ready(const GlobalPipelineData &p_needs, WorldPipelineData &r_world, uint64_t &r_visible_ready_usec);
 
 	// Global data about the scene that can be used to pre-allocate resources without relying on culling.
 	struct GlobalSurfaceData {

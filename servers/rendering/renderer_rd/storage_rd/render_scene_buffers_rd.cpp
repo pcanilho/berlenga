@@ -190,6 +190,10 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 	use_taa = p_config->get_use_taa();
 	use_debanding = p_config->get_use_debanding();
 
+	if (settings_change.msaa_3d == msaa_3d && settings_change.scaling_3d_mode == scaling_3d_mode) {
+		settings_change.wanted = false; // There it is.
+	}
+
 	ERR_FAIL_COND_MSG(view_count == 0, "Must have at least 1 view");
 
 	vrs_mode = texture_storage->render_target_get_vrs_mode(render_target);
@@ -241,6 +245,23 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 	for (KeyValue<StringName, Ref<RenderBufferCustomDataRD>> &E : data_buffers) {
 		E.value->configure(this);
 	}
+}
+
+bool RenderSceneBuffersRD::is_ready_for(const RenderSceneBuffersConfiguration *p_config) {
+	SettingsChange &change = settings_change;
+	const RSE::ViewportMSAA msaa = p_config->get_msaa_3d();
+	const RSE::ViewportScaling3DMode mode = p_config->get_scaling_3d_mode();
+	if (!change.possible || (msaa == msaa_3d && mode == scaling_3d_mode)) {
+		change.wanted = false;
+		return true;
+	}
+	if (!change.wanted || change.msaa_3d != msaa || change.scaling_3d_mode != mode) {
+		change.wanted = true;
+		change.ready = false;
+		change.msaa_3d = msaa;
+		change.scaling_3d_mode = mode;
+	}
+	return change.ready;
 }
 
 void RenderSceneBuffersRD::configure_for_reflections(const Size2i p_reflection_size) {

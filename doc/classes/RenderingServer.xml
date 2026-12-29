@@ -1768,6 +1768,7 @@
 				while RenderingServer.get_rendering_not_ready_reasons() != 0:
 					await RenderingServer.frame_post_draw
 				[/codeblock]
+				In the Mobile renderer this is also non-zero while a viewport keeps its old picture because a changed setting, such as [member Viewport.msaa_3d], glow or a first [CompositorEffect], still waits for its pipelines.
 			</description>
 		</method>
 		<method name="get_shader_parameter_list" qualifiers="const">
