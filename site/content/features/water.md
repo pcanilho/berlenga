@@ -29,7 +29,7 @@ share: "ocean-swell.jpg"
 
   *Murky water: a green glow fills the deep end.*
 
-- **Caustics** (`rendering/pathtracing/caustics`, `caustics_by_need`, `caustics_own_pass`, `caustics_lookup_by_tile`; raster `caustics_enabled`, `foam_shade`; `physics/physx_3d/water/caustics_map_size`): sunlight lines under rippled water. In raster, sunlight focused by the waves moves over the bed under clear water, following the scene's sun, and foam shades the sand beneath it while gaps in the swash lace stay lit, as under path tracing.
+- **Caustics** (`rendering/pathtracing/caustics`, `caustics_by_need`, `caustics_own_pass`, `caustics_lookup_by_tile`, `camera_medium_once`, `radiance_cache_under_caustics`; raster `caustics_enabled`, `foam_shade`; `physics/physx_3d/water/caustics_map_size`): sunlight lines under rippled water. In raster, sunlight focused by the waves moves over the bed under clear water, following the scene's sun, and foam shades the sand beneath it while gaps in the swash lace stay lit, as under path tracing.
 
   ![A rippled pool, caustics off and on](media/caustics.jpg)
 

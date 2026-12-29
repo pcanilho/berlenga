@@ -23,8 +23,8 @@ frames.
 2. The opaque and transparent passes run unchanged. Their depth is stored, as a later pass reads it.
 3. **Motion Vectors**: of the opaque list, only what moves by itself is drawn again, into an RG16F target cleared to -1
    and tested against the finished depth. That is: a transform set this frame, vertices skinned or blended this frame,
-   particles, a MultiMesh written since the last frame, and materials whose vertices or cut-outs follow `TIME`. Skipped
-   when nothing does.
+   particles, a MultiMesh written since the last frame, and materials whose vertices or cut-outs follow `TIME` or whose
+   `vertex()` reads `PREVIOUS_FRAME`. Skipped when nothing does.
 4. **GSR 2 Convert**: the camera's motion from the depth where the target still says -1, the nearest depth of a 3x3 block
    for silhouettes, and the edge term. For MetalFX the same shader writes the plain motion (**Camera Motion**).
 5. **GSR 2 Upscale** or **MetalFX Temporal**, before depth of field, glow and tonemapping, which then run at the output size.
@@ -46,6 +46,38 @@ With the mode off, none of these passes exist and no shader or pipeline of their
 
 Not covered, as in Forward+: transparent surfaces have no motion of their own (they take that of what is behind them).
 A headset keeps to its own reprojection and gets bilinear scaling.
+
+## Motion from a shader uniform
+
+The motion pass runs `vertex()` twice, for last frame and for this one, and both calls read this frame's uniforms. So a
+uniform that moves vertices (a share between two simulation steps, a clock that can pause) is taken for no motion, and
+leaves a trail. The material says where it was, as with Unreal's `PreviousFrameSwitch`:
+
+```glsl
+uniform float share; // Set every frame.
+uniform float share_before; // The value `share` had last frame.
+void vertex() {
+	VERTEX += INSTANCE_CUSTOM.xyz * (PREVIOUS_FRAME ? share_before : share);
+}
+```
+
+`PREVIOUS_FRAME` is true in the call for last frame only. A material whose `vertex()` reads it, itself or in a function it
+calls, counts as moving on Mobile and Forward+. Its transform, bones and MultiMesh records are last frame's by themselves.
+Set `share_before` every frame, also once `share` stands still. On Mobile the built-in was always false before, and on Forward+ reading it
+made nothing count as moving. The path tracer has motion vectors of its own and doesn't read it.
+
+`docs/bench/mobile_upscaling --steps=uniform` against `--steps=written`: 24 balls written 15 times
+a second and blended between, against the same places written every frame. Pixels of 960x540 off by more than 40 of 255,
+12 frames in a row, with a new step in every fourth (lavapipe, 28 December 2026):
+
+| | before | now |
+| --- | --- | --- |
+| Mobile, GSR 2, still camera | 1,032 to 3,740 | 0 or 1 |
+| Mobile, GSR 2, panning camera | 878 to 2,624 | 0 |
+| Forward+, FSR 2, still camera | 2,974 to 4,024 | 0 to 2 |
+| Forward+, FSR 2, panning camera | 2,355 to 3,432 | 0 |
+
+MetalFX takes the same motion texture and was not run.
 
 ## Where a mode is not available
 
@@ -122,4 +154,29 @@ the motion vectors and the upscaler apart.
 - With `GODOT_MTL_FORCE_BARRIERS=1` (off by default) the scaler itself waits for nothing before it reads: it takes a fence,
   which the driver doesn't give it.
 
-Open: the picture and the times of MetalFX on an iPhone, the heavy scene, and GPU times on Android phones.
+### MetalFX on the same phone (29 December 2026, engine 841fbf9286, warm)
+
+The harbour demo from its berth, 540 lines to 2868x1320, each upscaler twice, there and back:
+
+| GPU ms | whole frame | its own passes | fps |
+| --- | --- | --- | --- |
+| GSR 1 | 10.72 | 0.57 | 68.8 |
+| MetalFX spatial | 10.77 | 1.21 | 64.5 |
+| GSR 2 | 12.12 | 1.96 (motion 0.04, convert 0.12, upscale 1.80) | 56.1 |
+| MetalFX temporal | 16.99 | 3.32 (motion 0.03, camera motion 0.03, MetalFX 3.26) | 53.3 |
+
+The bench scene, 2868x1320 from 60%: 1.99 ms at full size, 5.48 with MetalFX temporal (motion 0.20, camera motion 0.08,
+MetalFX 4.84). Its still view starts at 28.9 dB and settles at 31.8, where full size has 28.9, bilinear 26.6, and GSR 2 had
+29.2 the day before.
+
+- MetalFX temporal has the best still picture measured and costs the most: 3.3 of the 8.3 ms of a frame at 120 Hz. GSR 1 stays
+  the one to take for 120 Hz; MetalFX temporal is for a game that aims at 60.
+- MetalFX spatial takes twice GSR 1's time for its pass and gives the same whole frame.
+- Unexplained: with MetalFX temporal, about 3.5 ms of the harbour's frame lie outside the upscaler's passes and the tonemapping, more than
+  with any of the other three. It is not the callback and its barrier, which MetalFX spatial has too, nor the stored depth and
+  the motion pass, which GSR 2 has too. A guess: a frame's GPU time runs from its first pass to its last, and the first passes
+  run beside the last frame's MetalFX, so that time counts in both frames. The harbour's `upscaler_check.gd` now gives that
+  overlap, and every step outside the upscaler that differs.
+
+Open: those 3.5 ms, the heavy scene at full size against 60%, the moving picture (`times.gd` now compares a pan too), and GPU
+times on Android phones.

@@ -24,6 +24,7 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/os.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/main/viewport.h"
 #include "scene/resources/3d/world_3d.h"
@@ -49,6 +50,25 @@ shader_type sky;
 // and the tonemapper, which at dusk turned it into a magenta and green checker along the horizon, and the
 // reprojected quarter pass froze it into 4x4 blocks. The viewport's own debanding dithers after tonemapping.
 render_mode use_half_res_pass, half_res_reprojection;
+
+// The light here is linear. The Compatibility renderer hands a sky shader its colors as sRGB and takes COLOR for sRGB too.
+#ifdef COLOR_IS_SRGB
+vec3 srgb_color_to_linear(vec3 c) {
+	return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThan(c, vec3(0.04045)));
+}
+// The inverse of that renderer's own srgb_to_linear() (tonemap_inc.glsl), a cubic: the exact curve instead lost the dark
+// end (linear 0.002 came out black). Both starts lie above the root of a convex function, so Newton's steps only descend.
+vec3 linear_to_sky_color(vec3 l) {
+	vec3 c = min(sqrt(l / 0.682171111), pow(l / 0.305306011, vec3(1.0 / 3.0)));
+	for (int i = 0; i < 4; i++) {
+		c -= (c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878) - l) / (c * (c * 0.915918033 + 1.364342222) + 0.012522878);
+	}
+	return max(c, vec3(0.0));
+}
+#define TO_LINEAR(m_color) srgb_color_to_linear(m_color)
+#else
+#define TO_LINEAR(m_color) (m_color)
+#endif
 
 uniform float rayleigh : hint_range(0, 64) = 2.0;
 uniform vec4 rayleigh_color : source_color = vec4(0.3, 0.405, 0.6, 1.0);
@@ -235,8 +255,8 @@ float henyey_greenstein(float cos_theta, float g) {
 
 // Air's extinction along dir (towards the sky), PhysicalSkyMaterial's optical mass.
 vec3 air_extinction(vec3 dir, float sun_fade) {
-	vec3 rayleigh_beta = (rayleigh - (1.0 - sun_fade)) * rayleigh_color.rgb * 0.0001;
-	vec3 mie_beta = turbidity * mie * mie_color.rgb * 0.000434;
+	vec3 rayleigh_beta = (rayleigh - (1.0 - sun_fade)) * TO_LINEAR(rayleigh_color.rgb) * 0.0001;
+	vec3 mie_beta = turbidity * mie * TO_LINEAR(mie_color.rgb) * 0.000434;
 	float zenith = max(0.0, dot(UP, dir));
 	float optical_mass = 1.0 / (zenith + 0.15 * pow(3.885 + 54.5 * zenith, -1.253));
 	return exp(-(rayleigh_beta * rayleigh_zenith_size * optical_mass + mie_beta * mie_zenith_size * optical_mass));
@@ -247,8 +267,8 @@ vec3 atmosphere(vec3 dir, vec3 sun_dir, float light_energy, vec3 light_color, fl
 	float zenith_angle = clamp(dot(UP, sun_dir), -1.0, 1.0);
 	float sun_energy = max(0.0, 0.757 * zenith_angle) * light_energy;
 	float sun_fade = 1.0 - clamp(1.0 - exp(sun_dir.y), 0.0, 1.0);
-	vec3 rayleigh_beta = (rayleigh - (1.0 - sun_fade)) * rayleigh_color.rgb * 0.0001;
-	vec3 mie_beta = turbidity * mie * mie_color.rgb * 0.000434;
+	vec3 rayleigh_beta = (rayleigh - (1.0 - sun_fade)) * TO_LINEAR(rayleigh_color.rgb) * 0.0001;
+	vec3 mie_beta = turbidity * mie * TO_LINEAR(mie_color.rgb) * 0.000434;
 	vec3 extinction = air_extinction(dir, sun_fade);
 	float cos_theta = dot(dir, sun_dir);
 	float rayleigh_phase = (3.0 / (16.0 * PI)) * (1.0 + pow(cos_theta * 0.5 + 0.5, 2.0));
@@ -256,7 +276,7 @@ vec3 atmosphere(vec3 dir, vec3 sun_dir, float light_energy, vec3 light_color, fl
 	vec3 betaMTheta = mie_beta * henyey_greenstein(cos_theta, mie_eccentricity);
 	vec3 Lin = pow(sun_energy * ((betaRTheta + betaMTheta) / (rayleigh_beta + mie_beta)) * (1.0 - extinction), vec3(1.5));
 	Lin *= mix(vec3(1.0), pow(sun_energy * ((betaRTheta + betaMTheta) / (rayleigh_beta + mie_beta)) * extinction, vec3(0.5)), clamp(pow(1.0 - zenith_angle, 5.0), 0.0, 1.0));
-	Lin *= mix(ground_color.rgb, vec3(1.0), smoothstep(-0.1, 0.1, dot(UP, dir)));
+	Lin *= mix(TO_LINEAR(ground_color.rgb), vec3(1.0), smoothstep(-0.1, 0.1, dot(UP, dir)));
 	vec3 color = Lin;
 	if (disk) {
 		float sundisk = smoothstep(cos(light_size * sun_disk_scale), cos(light_size * sun_disk_scale * 0.5), cos_theta);
@@ -2613,7 +2633,7 @@ void atmo_lights(out vec3 l0, out vec3 e0, out vec3 l1, out vec3 e1, out float s
 	} else {
 		l0 = LIGHT0_ENABLED ? normalize(LIGHT0_DIRECTION) : UP;
 		// In the surfaces' units (SkyClock's note on pi): the renderer lights them with pi times the energy.
-		e0 = LIGHT0_ENABLED ? LIGHT0_COLOR * LIGHT0_ENERGY * atmo_light_units : vec3(0.0);
+		e0 = LIGHT0_ENABLED ? TO_LINEAR(LIGHT0_COLOR) * LIGHT0_ENERGY * atmo_light_units : vec3(0.0);
 		l1 = -UP;
 		e1 = vec3(0.0);
 		size0 = LIGHT0_ENABLED ? LIGHT0_SIZE : atmo_sun_angular_size;
@@ -2645,7 +2665,7 @@ vec3 milky_way_radiance(vec3 p_dir) {
 	const mat3 eq_to_gal = mat3(vec3(-0.0548755604, 0.4941094279, -0.8676661490), vec3(-0.8734370902, -0.4448296300, -0.1980763734), vec3(-0.4838350155, 0.7469822445, 0.4559837762));
 	vec3 g = eq_to_gal * normalize(transpose(star_sky_basis) * p_dir);
 	vec2 uv = vec2(0.5 - atan(g.y, g.x) / (2.0 * PI), 0.5 - asin(clamp(g.z, -1.0, 1.0)) / PI);
-	return textureLod(milky_way, uv, milky_way_blur_lod).rgb * (milky_way_luminance * star_energy_per_lux);
+	return TO_LINEAR(textureLod(milky_way, uv, milky_way_blur_lod).rgb) * (milky_way_luminance * star_energy_per_lux);
 }
 
 // The cube face (0..5) and the face's coordinates in -1..1 of a direction; the C++ bake uses the same.
@@ -2919,7 +2939,7 @@ void sky() {
 			// The airglow over the clouds lights their tops (its mean over the sky, about twice the zenith's).
 			ambient_top += vec3(0.6, 1.15, 0.75) * (2.0 * airglow_luminance * star_energy_per_lux * cloud_brightness);
 		}
-		vec3 ambient_bottom = ambient_top * 0.5 + ground_color.rgb * sun_radiance * max(l0.y, 0.0) * (1.0 - 0.7 * cloud_cover) / PI;
+		vec3 ambient_bottom = ambient_top * 0.5 + TO_LINEAR(ground_color.rgb) * sun_radiance * max(l0.y, 0.0) * (1.0 - 0.7 * cloud_cover) / PI;
 		float jitter = AT_CUBEMAP_PASS ? 0.5 : march_jitter(FRAGCOORD.xy, 0.0);
 #ifdef CLOUD_REPROJECTION
 		jitter = AT_CUBEMAP_PASS ? 0.5 : march_jitter_revisit(FRAGCOORD.xy, REPROJECTION_FRAME);
@@ -3045,18 +3065,18 @@ void sky() {
 	float light_energy = LIGHT0_ENABLED ? LIGHT0_ENERGY : 0.0;
 	if (AT_HALF_RES_PASS) {
 		float sun_fade = 1.0 - clamp(1.0 - exp(sun_dir.y), 0.0, 1.0);
-		vec3 sun_radiance = LIGHT0_COLOR * light_energy * air_extinction(sun_dir, sun_fade) * cloud_brightness;
+		vec3 sun_radiance = TO_LINEAR(LIGHT0_COLOR) * light_energy * air_extinction(sun_dir, sun_fade) * cloud_brightness;
 		// The mean over the upper hemisphere, as the scattering model's branch: zenith plus 30 degrees up on the sun's
 		// side and away from it.
 		vec2 sun_h = normalize(sun_dir.xz + vec2(1e-4, 0.0));
 		sun_h = vec2(0.866 * sun_h.x - 0.5 * sun_h.y, 0.5 * sun_h.x + 0.866 * sun_h.y); // 30 degrees off the sun: its glow, not its aureole
 		vec3 d_to = vec3(sun_h.x * 0.866, 0.5, sun_h.y * 0.866);
 		vec3 d_away = vec3(-d_to.x, 0.5, -d_to.z);
-		vec3 ambient_top = (0.4 * atmosphere(UP, sun_dir, light_energy, LIGHT0_COLOR, LIGHT0_SIZE, false)
-				+ 0.3 * atmosphere(d_to, sun_dir, light_energy, LIGHT0_COLOR, LIGHT0_SIZE, false)
-				+ 0.3 * atmosphere(d_away, sun_dir, light_energy, LIGHT0_COLOR, LIGHT0_SIZE, false)) * cloud_brightness;
+		vec3 ambient_top = (0.4 * atmosphere(UP, sun_dir, light_energy, TO_LINEAR(LIGHT0_COLOR), LIGHT0_SIZE, false)
+				+ 0.3 * atmosphere(d_to, sun_dir, light_energy, TO_LINEAR(LIGHT0_COLOR), LIGHT0_SIZE, false)
+				+ 0.3 * atmosphere(d_away, sun_dir, light_energy, TO_LINEAR(LIGHT0_COLOR), LIGHT0_SIZE, false)) * cloud_brightness;
 		// From below: the sky's light off the ground (its colour as albedo), lit by the sun where clear.
-		vec3 ambient_bottom = ambient_top * 0.5 + ground_color.rgb * sun_radiance * max(sun_dir.y, 0.0) * (1.0 - 0.7 * cloud_cover) / PI;
+		vec3 ambient_bottom = ambient_top * 0.5 + TO_LINEAR(ground_color.rgb) * sun_radiance * max(sun_dir.y, 0.0) * (1.0 - 0.7 * cloud_cover) / PI;
 		float jitter = AT_CUBEMAP_PASS ? 0.5 : march_jitter(FRAGCOORD.xy, 0.0);
 #ifdef CLOUD_REPROJECTION
 		// Reprojected (half_res_reprojection): a new start each frame, which the resolve averages.
@@ -3095,7 +3115,7 @@ void sky() {
 		REPROJECTION_DEPTH = (clouds.a < 0.999 && !share_only) ? cloud_depth : 0.0;
 		}
 	} else {
-		vec3 air = LIGHT0_ENABLED ? atmosphere(EYEDIR, sun_dir, light_energy, LIGHT0_COLOR, LIGHT0_SIZE, true) : vec3(0.0);
+		vec3 air = LIGHT0_ENABLED ? atmosphere(EYEDIR, sun_dir, light_energy, TO_LINEAR(LIGHT0_COLOR), LIGHT0_SIZE, true) : vec3(0.0);
 		vec3 glow = vec3(0.0);
 		if (lightning_count > 0 && !AT_CUBEMAP_PASS) {
 			// Not in the radiance map: the channel or the flash's light already lights the scene.
@@ -3107,6 +3127,11 @@ void sky() {
 	if (cloud_debug_cost > 0.5 && !AT_HALF_RES_PASS && !AT_QUARTER_RES_PASS && !AT_CUBEMAP_PASS) {
 		COLOR = SCREEN_UV.y < 0.03 ? vec3(SCREEN_UV.x) : HALF_RES_COLOR.rgb;
 	}
+#ifdef COLOR_IS_SRGB
+	if (!AT_HALF_RES_PASS && !AT_QUARTER_RES_PASS) { // what those write is read back here, as it is
+		COLOR = linear_to_sky_color(max(COLOR, vec3(0.0)));
+	}
+#endif
 }
 )";
 
@@ -3367,6 +3392,9 @@ void WeatherSkyMaterial::_update_shader() {
 		}
 		if (cloud_merged_march) {
 			defines += "#define CLOUD_MERGED_MARCH\n";
+		}
+		if (OS::get_singleton()->get_current_rendering_method() == "gl_compatibility") {
+			defines += "#define COLOR_IS_SRGB\n";
 		}
 		if (atmosphere_model == ATMOSPHERE_SCATTERING) {
 			defines += "#define ATMO_SCATTERING\n";

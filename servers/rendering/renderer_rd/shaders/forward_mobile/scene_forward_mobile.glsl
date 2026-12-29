@@ -212,9 +212,11 @@ void cull_list_resolve() {
 // INSTANCE_STATE_VALID, INSTANCE_STATE_n: this frame's state of the MultiMesh record drawn (instance_state.glsl).
 #ifdef MODE_RENDER_MOTION_VECTORS
 float global_time = 0.0; // TIME: last frame's in the previous call.
+bool global_previous_frame = false; // PREVIOUS_FRAME: vertex() runs for last frame.
 bool instance_state_current = true; // The previous call works its values out itself.
 #else
 #define global_time scene_data_block.data.time
+#define global_previous_frame false
 const bool instance_state_current = true;
 #endif
 
@@ -915,6 +917,7 @@ void main() {
 			prev_vertex);
 
 	instance_state_current = false;
+	global_previous_frame = true;
 	global_time = scene_data_block.prev_data.time;
 	vertex_shader(prev_vertex,
 #ifdef NORMAL_USED
@@ -951,6 +954,7 @@ void main() {
 			scene_data_block.prev_data.directional_light_count,
 			prev_screen_position);
 	instance_state_current = true;
+	global_previous_frame = false;
 	global_time = scene_data_block.data.time;
 #else
 	// Unused output.
@@ -1076,7 +1080,9 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 #include "scene_forward_mobile_inc.glsl"
 
 #define global_shadow_texel scene_data_block.data.shadow_texel // SHADOW_TEXEL
-#define global_time scene_data_block.data.time // TIME. Before the material's own functions, which name it too.
+// Before the material's own functions, which name them too.
+#define global_time scene_data_block.data.time // TIME
+#define global_previous_frame false // PREVIOUS_FRAME
 #include "../six_way_inc.glsl"
 #include "../float_color_dither_inc.glsl"
 

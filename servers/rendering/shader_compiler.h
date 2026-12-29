@@ -105,6 +105,7 @@ public:
 		bool uses_global_textures = false;
 		bool uses_fragment_time = false;
 		bool uses_vertex_time = false;
+		bool uses_vertex_previous_frame = false; // PREVIOUS_FRAME.
 		bool uses_screen_texture_mipmaps = false;
 		bool uses_screen_texture = false;
 		bool uses_depth_texture = false;
@@ -167,6 +168,7 @@ private:
 	bool vertex_in_fragment = false; // vertex() is being written for the resolve's fragment stage
 	String function_prefix; // of the helper functions written then
 	StringName time_name;
+	StringName previous_frame_name;
 	StringName main_camera_name;
 	void _add_function_reads(const StringName &p_function, HashSet<StringName> &r_visited, HashSet<StringName> &r_reads) const;
 	HashSet<StringName> texture_functions;

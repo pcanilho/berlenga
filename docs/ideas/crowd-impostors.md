@@ -1,6 +1,6 @@
 # Animated impostors for far crowd figures
 
-Status: 28 Dec 2026, built (issue #1217); faster on the Mobile renderer of an RTX 4090, slower on its Forward+; no phone timed yet. The last LOD of an animated `MultiMesh` (mobile-animated-crowds.md).
+Status: 28 Dec 2026, built (issue #1217); timings on an RTX 4090 not settled; no phone timed yet. The last LOD of an animated `MultiMesh` (mobile-animated-crowds.md).
 
 ## Why
 
@@ -158,20 +158,24 @@ With cards from 32 pixels the camera's fall to 162,582.
 - The pictures of three clips are 8.9 MB, and take about 4 s to bake on four processor cores. The octagons are 57 percent
   figure: a card alone draws 1.75 pixels for each it keeps.
 
-## RTX 4090 (28 Dec 2026)
+## RTX 4090 (28 Dec 2026): not settled
 
-5,041 figures, nearest 40 pixels tall, frames held at 5.75 ms, so the card ran at a low clock: compare, don't quote.
+Two runs, both held at 5.75 ms a frame, so the card waited and lowered its clock, by another amount in each row. **Neither run
+gives a saving or a loss to quote**, on either renderer.
 
-| GPU, ms a frame | without | cards from 32 px |
-|---|---|---|
-| Mobile | 1.68 | 1.17 |
-| Forward+ | 1.46 | 1.86 |
+- 5,041 figures, nearest 40 pixels tall, without cards and with them from 32 pixels, GPU ms: Mobile 1.68 and 1.17, Forward+ 1.46
+  and 1.86. Clocks read once in ten seconds or so: Mobile 675 to 780 MHz without and 645 to 1,200 with; Forward+ 1,380 to 1,845 and
+  1,200 to 1,500.
+- 20,164 figures on Forward+, every pass timed: 1.85 without cards, 1.48 from 16 pixels, 1.17 from 32. The passes that no
+  crowd changes (depth pyramid, contact shadows, tone mapping) took 1.3 to 1.4 times as long at 16 and 1.5 to 1.7 at 32, so at one clock
+  the cards should save more than that. In both runs moving crowds lacked most of their sun shadow on Forward+
+  (shadow-caching.md, "crowds in one pass"), so the shadow pass there says nothing.
 
 `docs/bench/phone_crowds` there, Mobile, no shadows, figures 20 pixels tall: cards 0.20 ms, a 54-triangle mesh 0.26, the full
-mesh with its levels 0.67. At 10 pixels 0.15, 0.24 and 0.57.
+mesh with its levels 0.67. At 10 pixels 0.15, 0.24 and 0.57. Its clock moved too (435 to 1,545 MHz over the run).
 
-**On Forward+ cards cost time**, why is open: a run that times every pass (`--passes`) is asked for. Until then set
-`impostor` for crowds of games on Mobile, and measure on Forward+.
+`docs/bench/crowds/main.gd --impostor=off,16,32 --laps=6 --load=12` settles it: the sizes in turn in one launch, beside work
+that never changes, which keeps the clock up and shows whether it held.
 
 ## Open: from which size it pays
 

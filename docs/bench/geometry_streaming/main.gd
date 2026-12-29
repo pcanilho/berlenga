@@ -239,7 +239,7 @@ func _still(name: String) -> void:
 	for f in 6:
 		await get_tree().process_frame
 	counts = RenderingServer.get_perf_feature_counters()
-	print("GS_FEATURES %s paged_surfaces=%d held_back=%d tested=%d hidden=%d two_phase=%d" % [name, counts.paged_surfaces, counts.page_clusters_held_back, counts.page_clusters_tested, counts.page_clusters_hidden, counts.prepass_two_phase])
+	print("GS_FEATURES %s paged_surfaces=%d held_back=%d tested=%d hidden=%d small=%d ktris=%d two_phase=%d" % [name, counts.paged_surfaces, counts.page_clusters_held_back, counts.page_clusters_tested, counts.page_clusters_hidden, counts.page_clusters_small, counts.page_ktris_drawn, counts.prepass_two_phase])
 
 func _run() -> void:
 	for f in int(_arg("settle", "120")):

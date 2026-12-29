@@ -3250,15 +3250,13 @@ uniform vec4 rock_instance = vec4(0.0);
 instance uniform vec4 rock_tile_plane = vec4(0.0);
 
 varying vec3 v_world;
-varying vec4 v_custom;
-varying float v_scale;
-varying vec3 v_origin;
-varying vec2 v_slope;
-varying float v_random;
 varying vec3 v_lnrm; // the mesh's own normal (the stone's frame, as UV/UV2's position)
-varying vec3 v_ax;
-varying vec3 v_ay;
-varying vec3 v_az;
+// What a whole copy shares goes flat and packed (3 outputs a vertex instead of 8): the mesh stage of streamed stones
+// exports every one per vertex, and NVIDIA asks for as few per-vertex attributes there as can be ("Advanced API
+// Performance: Mesh Shaders"). fragment() unpacks it.
+varying flat vec4 v_copy; // INSTANCE_CUSTOM.x, .y and .w; metres per unit, negative where INSTANCE_CUSTOM gives none
+varying flat uvec3 v_axes; // the copy's axes in the world, as rk_pack_axis() packs them
+varying flat vec2 v_foot; // the copy's origin (x, z)
 
 // Glints of crystals smaller than the pixel, counted per cell of the pixel's footprint (Zirr and Kaplanyan 2016;
 // Deliot and Belcour 2023, reduced to one facet per cell, as snow_glint() does for ice): a cell holding n crystals
@@ -3411,19 +3409,30 @@ vec2 rk_crystal(vec3 p, uint s) {
 	return vec2(float(id >> 8u) / 16777216.0, sqrt(f2) - sqrt(f1));
 }
 
+// A direction as two 16-bit octahedral coordinates (Cigolle et al. 2014, "A Survey of Efficient Representations for
+// Independent Unit Vectors"): within 0.004 degrees.
+uint rk_pack_axis(vec3 v) {
+	vec2 o = v.xz / max(abs(v.x) + abs(v.y) + abs(v.z), 1e-20);
+	if (v.y < 0.0) {
+		o = (1.0 - abs(o.yx)) * vec2(o.x >= 0.0 ? 1.0 : -1.0, o.y >= 0.0 ? 1.0 : -1.0);
+	}
+	return packSnorm2x16(o);
+}
+
+vec3 rk_unpack_axis(uint p) {
+	vec2 o = unpackSnorm2x16(p);
+	vec3 v = vec3(o.x, 1.0 - abs(o.x) - abs(o.y), o.y);
+	float below = max(-v.y, 0.0);
+	return normalize(vec3(v.x + (v.x >= 0.0 ? -below : below), v.y, v.z + (v.z >= 0.0 ? -below : below)));
+}
+
 void vertex() {
 	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	v_custom = INSTANCE_CUSTOM.z > 0.0 ? INSTANCE_CUSTOM : rock_instance;
-	v_scale = v_custom.z > 0.0 ? v_custom.z : length(MODEL_MATRIX[0].xyz);
-	v_origin = MODEL_MATRIX[3].xyz;
+	vec4 custom = INSTANCE_CUSTOM.z > 0.0 ? INSTANCE_CUSTOM : rock_instance;
+	v_copy = vec4(custom.xyw, custom.z > 0.0 ? custom.z : -length(MODEL_MATRIX[0].xyz));
 	v_lnrm = NORMAL;
-	v_ax = normalize(MODEL_MATRIX[0].xyz);
-	v_ay = normalize(MODEL_MATRIX[1].xyz);
-	v_az = normalize(MODEL_MATRIX[2].xyz);
-	float packed = v_custom.w;
-	v_random = packed < 1.0 ? packed : mod(packed, 64.0) / 64.0;
-	float q = floor(packed / 64.0);
-	v_slope = packed >= 64.0 ? vec2(mod(q, 256.0), floor(q / 256.0)) / 255.0 * 4.0 - 2.0 : vec2(0.0);
+	v_axes = uvec3(rk_pack_axis(MODEL_MATRIX[0].xyz), rk_pack_axis(MODEL_MATRIX[1].xyz), rk_pack_axis(MODEL_MATRIX[2].xyz));
+	v_foot = MODEL_MATRIX[3].xz;
 }
 
 void fragment() {
@@ -3431,9 +3440,17 @@ void fragment() {
 	if (!IN_SHADOW_PASS && camera_cutout.w > 0.0 && camera_cutout_discard((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, INV_VIEW_MATRIX, PROJECTION_MATRIX, FRAGCOORD.xy)) {
 		discard;
 	}
+	// What vertex() packed for the whole copy.
+	bool copy_known = v_copy.w > 0.0; // INSTANCE_CUSTOM (or rock_instance) tells its ground
+	float copy_scale = abs(v_copy.w);
+	float copy_ground = v_copy.x;
+	float copy_film = v_copy.y;
+	float copy_random = v_copy.z < 1.0 ? v_copy.z : mod(v_copy.z, 64.0) / 64.0;
+	float copy_q = floor(v_copy.z / 64.0);
+	vec2 copy_slope = v_copy.z >= 64.0 ? vec2(mod(copy_q, 256.0), floor(copy_q / 256.0)) / 255.0 * 4.0 - 2.0 : vec2(0.0);
 	vec3 lp = vec3(UV.x, UV2.x, UV.y);
-	float seed = v_random * 61.7;
-	vec3 mp = lp * v_scale + seed; // metres along the stone
+	float seed = copy_random * 61.7;
+	vec3 mp = lp * copy_scale + seed; // metres along the stone
 	float cavity = COLOR.r;
 	float fresh = COLOR.g;
 	vec3 wn = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
@@ -3445,11 +3462,11 @@ void fragment() {
 	col *= 1.0 + instance_tint * ((rk_noise3(vec3(seed) + 7.1) - 0.5) * vec3(0.55, 0.12, -0.45) + (rk_noise3(vec3(seed) + 3.3) - 0.5) * 0.6);
 	// Beds lie across the short axis of a lying stone, the long one of an upright form, the b axis of a fin (COLOR.b).
 	float bed_q = COLOR.b > 0.75 ? lp.x : (COLOR.b > 0.25 ? lp.z : lp.y);
-	float bands = 0.5 + 0.5 * sin(6.2831853 * (bed_q * v_scale / band_spacing + 0.6 * rk_fbm3(mp * 0.8)));
+	float bands = 0.5 + 0.5 * sin(6.2831853 * (bed_q * copy_scale / band_spacing + 0.6 * rk_fbm3(mp * 0.8)));
 	col = mix(col, band_color, band_contrast * smoothstep(0.3, 0.9, bands));
 	// Mineral maps at the stone's real size, in octave steps from its family's typical size (UV2.y), the steps
 	// the close-up shapes are carved at (RockGenerator.get_marks_metres_per_unit), so relief and colour share one map.
-	float mpu_marks = UV2.y > 0.0 ? UV2.y * exp2(round(log2(max(v_scale, 1e-4) / UV2.y))) : v_scale;
+	float mpu_marks = UV2.y > 0.0 ? UV2.y * exp2(round(log2(max(copy_scale, 1e-4) / UV2.y))) : copy_scale;
 	if (lamina_map) {
 		// The laminae the geometry carved: harder ones (standing out) paler and better cemented.
 		vec3 mg = lp * mpu_marks;
@@ -3552,13 +3569,13 @@ void fragment() {
 	if (stone_scan && !cliff_match) {
 		// Triplanar in the stone's frame, sharpened weights, UDN normal blend (Golus 2017); the second scan on half
 		// the stones, so neighbours of one shape do not carry one texture.
-		bool second = fract(v_random * 7.31) > 0.5;
+		bool second = fract(copy_random * 7.31) > 0.5;
 		float sc = second ? stone_scan_scale_b : stone_scan_scale_a;
 		vec3 ln = normalize(v_lnrm);
 		vec3 tw = pow(abs(ln), vec3(4.0));
 		tw /= max(tw.x + tw.y + tw.z, 1e-4);
 		vec3 sg = sign(ln) + vec3(equal(sign(ln), vec3(0.0)));
-		vec3 sp = lp * v_scale + vec3(seed * 0.37, seed * 0.11, seed * 0.23);
+		vec3 sp = lp * copy_scale + vec3(seed * 0.37, seed * 0.11, seed * 0.23);
 		vec2 ux = sp.zy * sc * vec2(sg.x, 1.0);
 		vec2 uy = sp.xz * sc * vec2(sg.y, 1.0);
 		vec2 uz = sp.xy * sc * vec2(-sg.z, 1.0);
@@ -3577,7 +3594,7 @@ void fragment() {
 		}
 		col *= scan;
 		vec3 dl = vec3(0.0, nx.y, nx.x * sg.x) * tw.x + vec3(ny.x * sg.y, 0.0, ny.y) * tw.y + vec3(-nz.x * sg.z, nz.y, 0.0) * tw.z;
-		wn = normalize(wn + v_ax * dl.x + v_ay * dl.y + v_az * dl.z);
+		wn = normalize(wn + rk_unpack_axis(v_axes.x) * dl.x + rk_unpack_axis(v_axes.y) * dl.y + rk_unpack_axis(v_axes.z) * dl.z);
 	}
 	// Cleavage faces (a third of the feldspars) and glassy quartz are near mirrors, each at its own facet tilt: under a
 	// low sun a few of them flash (cleavage glints, the crystal-scale case of a discrete microfacet glint model).
@@ -3596,7 +3613,7 @@ void fragment() {
 
 	if (dot(facet, facet) > 0.0) {
 		// By the stone's own axes, as above (in a MultiMesh fragment()'s MODEL_MATRIX is the node's alone).
-		vec3 fw = normalize(v_ax * facet.x + v_ay * facet.y + v_az * facet.z) * length(facet);
+		vec3 fw = normalize(rk_unpack_axis(v_axes.x) * facet.x + rk_unpack_axis(v_axes.y) * facet.y + rk_unpack_axis(v_axes.z) * facet.z) * length(facet);
 		fw -= wn * dot(fw, wn);
 		wn = normalize(wn + fw);
 	}
@@ -3611,8 +3628,8 @@ void fragment() {
 	if (varnish > 0.0 && !varnish_wall) {
 		float age_v = smoothstep(0.35, 1.0, surface_age) * (1.0 - fresh);
 		float above_v = 1e3;
-		if (v_custom.z > 0.0) {
-			above_v = v_world.y - (v_custom.x + dot(v_slope, v_world.xz - v_origin.xz));
+		if (copy_known) {
+			above_v = v_world.y - (copy_ground + dot(copy_slope, v_world.xz - v_foot));
 			if (rock_tile_plane.y > 0.0) {
 				above_v = (dot(rock_tile_plane.xyz, v_world) + rock_tile_plane.w) / rock_tile_plane.y;
 			}
@@ -3628,7 +3645,7 @@ void fragment() {
 			// Thickest on the tops and in the curtains; a thinner brown film over the rest of an old face.
 			float black = clamp(0.6 + 0.4 * top_v + 0.9 * curtain + 0.3 * (n_v - 0.5), 0.0, 1.0);
 			// The iron-rich bottoms: faces turned down and the band near the soil (Dorn 2009: orange on the undersides).
-			float sc_v = max(v_scale, 0.1);
+			float sc_v = max(copy_scale, 0.1);
 			float bottom = clamp((1.0 - smoothstep(-0.6, 0.0, wn.y)) + (1.0 - smoothstep(0.03, 0.1 + 0.06 * sc_v, above_v)), 0.0, 1.0);
 			vec3 mn = vec3(0.026, 0.019, 0.013) * (0.8 + 0.4 * n_v);
 			vec3 fe = vec3(0.16, 0.07, 0.026) * (0.85 + 0.3 * n_v);
@@ -3665,18 +3682,18 @@ void fragment() {
 	float ground_cover = 0.0;
 	float ground_above = 1e6; // m over the ground under this point (none known: far over it)
 	vec3 ground_n = vec3(0.0, 1.0, 0.0);
-	if (v_custom.z > 0.0) {
+	if (copy_known) {
 		// The ground under this point: the plane through the stone's foot along the slope there (a tile's: its plane).
-		vec2 g_slope = v_slope;
-		float above = v_world.y - (v_custom.x + dot(v_slope, v_world.xz - v_origin.xz));
+		vec2 g_slope = copy_slope;
+		float above = v_world.y - (copy_ground + dot(copy_slope, v_world.xz - v_foot));
 		if (rock_tile_plane.y > 0.0) {
 			g_slope = -rock_tile_plane.xz / rock_tile_plane.y;
 			above = (dot(rock_tile_plane.xyz, v_world) + rock_tile_plane.w) / rock_tile_plane.y;
 		}
 		ground_above = above;
 		ground_n = normalize(vec3(-g_slope.x, 1.0, -g_slope.y));
-		float sc = small_linear ? max(v_scale, 0.002) : max(v_scale, 0.25);
-		float bk = small_linear && v_scale < 0.25 ? 2.0 * sc : sqrt(sc); // continuous at 0.25 (0.5 both ways)
+		float sc = small_linear ? max(copy_scale, 0.002) : max(copy_scale, 0.25);
+		float bk = small_linear && copy_scale < 0.25 ? 2.0 * sc : sqrt(sc); // continuous at 0.25 (0.5 both ways)
 		contact = 1.0 - smoothstep(0.0, contact_height * sc, above);
 		col = mix(col, contact_color, 0.6 * contact);
 		// Ground blending (CryEngine's terrain layer blend, UE runtime virtual texture blending, Far Cry 5): over a
@@ -3690,7 +3707,7 @@ void fragment() {
 			float band = ground_blend_height * bk;
 			// Debris banks up on the uphill side (sediment trapped against the stone).
 			float sl = length(g_slope);
-			float up = sl > 1e-3 ? dot(g_slope / sl, v_world.xz - v_origin.xz) / sc : 0.0;
+			float up = sl > 1e-3 ? dot(g_slope / sl, v_world.xz - v_foot) / sc : 0.0;
 			band *= 1.0 + 1.2 * clamp(up, 0.0, 1.0) * clamp(sl * 2.0, 0.0, 1.0);
 			float edge = above / band + 0.9 * (cavity - 0.6) + 0.9 * (rk_fbm3(mp * 2.3 + 11.0) - 0.5) - 0.35 * clamp(wn.y, 0.0, 1.0);
 			// A filled foot with a ragged top, and above it a thinning dust of the ground splashed and blown on.
@@ -3732,8 +3749,8 @@ void fragment() {
 	// orange and black ones (Rhizocarpon, Xanthoria, Lecidea are the common rock crusts).
 	// Aspect: how far the face turns to the pole (+1) or the sun (-1), on its horizontal part.
 	// Instance film, plus 2 on stones the sea reaches (RockField3D flags them for the shore zones below).
-	float at_sea = step(1.5, v_custom.y);
-	float film_in = v_custom.y - 2.0 * at_sea;
+	float at_sea = step(1.5, copy_film);
+	float film_in = copy_film - 2.0 * at_sea;
 	vec3 wh = vec3(wn.x, 0.0, wn.z);
 	float shade_side = aspect_strength * dot(wh, normalize(vec3(pole_direction.x, 0.0, pole_direction.z) + vec3(1e-5, 0.0, 0.0)));
 	float open_face = (1.0 - fresh) * smoothstep(0.4, 0.9, cavity) * (1.0 - film_in) * smoothstep(-0.3, 0.5, wn.y) * clamp(0.75 - 0.45 * shade_side, 0.2, 1.2);
@@ -3901,21 +3918,21 @@ void fragment() {
 		if (running * fm * steep > 0.0) {
 			// Lines across the face by the angle round the stone's vertical axis (a whole number of them round it,
 			// so no seam), not by a projection on the bumpy normal, which would scatter them into specks.
-			vec2 rel = v_world.xz - v_origin.xz;
-			float n_lines = max(1.0, floor(float(TAU) * 0.85 * max(v_scale, 0.05) / 0.13));
+			vec2 rel = v_world.xz - v_foot;
+			float n_lines = max(1.0, floor(float(TAU) * 0.85 * max(copy_scale, 0.05) / 0.13));
 			float sl = (atan(rel.y, rel.x) / float(TAU) + 0.5) * n_lines;
-			float cw = float(TAU) * 0.85 * max(v_scale, 0.05) / n_lines; // m between rivulet lines across the face
+			float cw = float(TAU) * 0.85 * max(copy_scale, 0.05) / n_lines; // m between rivulet lines across the face
 			float along = v_world.y;
 			float cid = floor(sl);
-			float h1 = fract(sin(cid * 127.1 + v_random * 311.7) * 43758.5453);
-			float h2 = fract(sin(cid * 269.5 + v_random * 183.3) * 43758.5453);
+			float h1 = fract(sin(cid * 127.1 + copy_random * 311.7) * 43758.5453);
+			float h2 = fract(sin(cid * 269.5 + copy_random * 183.3) * 43758.5453);
 			float present = step(h1, (0.2 + 0.7 * fm) * running * smoothstep(0.1, 0.3, flow));
 			float x0 = 0.35 + 0.3 * h2 + 0.14 * sin(along * 3.1 + h1 * 40.0) + 0.06 * sin(along * 8.3 + h2 * 13.0) + 0.03 * sin(along * 21.0 + h1 * 5.0);
 			float dx = (fract(sl) - x0) * cw;
 			// A band of standing water a centimetre or two wide where it starts, widening down the face as it gathers.
 			float width = 0.007 + 0.022 * fm;
 			// A rivulet breaks where the film thins (a dry rib, a grain) and starts again below.
-			float runs = smoothstep(0.32, 0.45, fract(sin(floor(along * 4.0 + h2 * 3.0) * 91.7 + cid * 17.3 + v_random * 7.1) * 43758.5453) + 0.3 * fm);
+			float runs = smoothstep(0.32, 0.45, fract(sin(floor(along * 4.0 + h2 * 3.0) * 91.7 + cid * 17.3 + copy_random * 7.1) * 43758.5453) + 0.3 * fm);
 			float core = runs * (1.0 - smoothstep(0.35 * width, width, abs(dx)));
 			float bead = 0.85 + 0.15 * smoothstep(0.75, 1.0, fract(along * 2.5 - TIME * (0.6 + 0.5 * h2) + h1 * 7.0));
 			float resolved_r = 1.0 - smoothstep(0.5 * width, 2.0 * width, footprint);
@@ -3983,8 +4000,8 @@ void fragment() {
 	// Crusts, moss, a water film, snow and the ground's dust cover them; the weathered rind dulls them.
 	float glint_ok = (1.0 - varnish_film) * (1.0 - lic) * (1.0 - moss) * (1.0 - sw) * (1.0 - smoothstep(0.05, 0.3, wet)) * (1.0 - ground_cover) * mix(0.35, 1.0, fresh) * (1.0 - resolved);
 	if (mineral_glints && glint_ok > 0.0) {
-		// Crystal size in metres on this stone (the marks' map is laid out at mpu_marks, the stone drawn at v_scale).
-		float gd = crystal_map ? 0.01 * v_scale / max(mpu_marks, 1e-4) : 2.0 * speck_size;
+		// Crystal size in metres on this stone (the marks' map is laid out at mpu_marks, the stone drawn at copy_scale).
+		float gd = crystal_map ? 0.01 * copy_scale / max(mpu_marks, 1e-4) : 2.0 * speck_size;
 		float gshare = crystal_map ? 0.45 : 0.12;
 		if (IN_PATH_TRACER) {
 			// Exact: the facet of the crystal each sample lands on (the path tracer's samples count the footprint's

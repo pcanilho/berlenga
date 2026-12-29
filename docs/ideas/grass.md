@@ -197,7 +197,12 @@ run has yet to confirm the cure). Now:
   tree. Each weighs a body by its own blades, so a lawn and a meadow hold different prints of it;
 - a map a steady current holds is sent once, and a field gives the globals back when it stops processing;
 - the globals reach only where there is a press (`RenderingServer.global_shader_parameter_set_region`), so a walker's
-  trail wakes the plants beside it and no others.
+  trail wakes the plants beside it and no others;
+- the plants and tiles whose kept shadows are drawn anew are those near a texel that changed (`BendMapMarks`, 1 m squares,
+  29 Dec), and no longer all within the rect round every change. Beside water that rect was the whole map in every frame: a
+  press on the edge of a map that moves is read from the opposite edge too. Walking the valley slope past its streams (700
+  frames): 120 plant cells a frame for 1,010, 33 squares of 1,131. `test_bend_map.h` moves and presses a map at random and
+  wants a mark wherever a filtered, repeated read differs. Counter: `plants_pressed_anew`. Not timed on a 4090.
 
 Bench `docs/bench/trample_walk`.
 
@@ -487,7 +492,15 @@ ground changed; a unit test (`test_sward_rules.h`) changes every property of Pla
 whatever changes the suitability. That test found that a field kept the ground heights of its first bake: blades stood at the
 old heights after the ground was baked again. They are read again after each bake now.
 
-PERF_FEATURES counts `grass_shade_grids` and `grass_shade_grids_kept`; and `grass_flood_maps` and `grass_flood_maps_dry` for
+**The shade comes from the workers too (29 Dec).** Walking the path traced slope about 11 tiles a frame begin a fill, and
+the undergrowth's shade was the part of it left on the main thread: 2.1% of its samples (4 cloud cores). Now
+`VegetationField3D::sward_grid_begin()` takes the nodes and the species there and `sward_grid_run()` does the points in the
+tile's own task. The fill takes the tile's kept ground along and puts it back when it ends. The crowns and root pits were
+behind a lock already; the undergrowth's burn, stand and sand grids have one now, held for a tile's grid. The tiles on their
+way are joined before the undergrowth, its canopy or its map leaves or is baked again. `tile_fill_test.gd` (case 6) compares a
+walk filled by the workers with one filled at once, and frees the undergrowth with tiles on their way. Not timed on a 4090.
+
+PERF_FEATURES counts `grass_shade_grids`, `grass_shade_grids_kept` and `grass_shade_grids_worker` (off the main thread); and `grass_flood_maps` and `grass_flood_maps_dry` for
 the flood marks ([water.md](water.md), "High-water marks").
 
 ### GPU grass per frame, checked again (6 Dec 2026)
@@ -862,7 +875,7 @@ Footprint in the path tracer (16 Dec): raster fades the fibre sheen, the mid-vei
 under a few pixels wide (fwidth(UV.x)); hit shaders have no screen derivatives (fwidth is about zero there), so the path
 tracer kept the full sheen at every distance and far grass came out brighter than raster (shadow thread: far +12%, far
 hill +23% with the shading-normal adaptation on). The blade's half width as drawn (its face plus the view-facing
-widening, times its scale) is now packed into the salt varying (the shader is at the 32-varying limit), and a path-traced
+widening, times its scale) is now packed into the salt varying (the shader was at the 32-varying limit; 31 on Apple's GPUs and 28 on Adreno's, so its floats share six vec4s since), and a path-traced
 hit takes fw = RAY_PATH_FOOTPRINT / blade width: the ray cone's width on the blade (Akenine-Moller et al. 2021),
 widened after a diffuse bounce, the same measure the terrain's bounce level of detail uses. Grass bench 480x270, sun in
 front, PT 4 spp against raster: with the adaptation on far hill +6.7% to -1.7%, far -0.1% to -3.3%; mid and near drop

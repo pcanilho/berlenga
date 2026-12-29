@@ -424,6 +424,7 @@ public:
 		bool uses_time = false;
 		bool uses_previous_vertex = false;
 		bool uses_vertex_time = false;
+		bool uses_vertex_previous_frame = false; // vertex() tells last frame's call apart: it may move without TIME.
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;
 		bool mesh_cull_safe = false; // Moves no vertex: the mesh shading path may cull its meshlets with their bounds.

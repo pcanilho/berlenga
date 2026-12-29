@@ -20,6 +20,7 @@
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
+#include "servers/rendering/storage/growing_range_pool.h"
 
 namespace RendererSceneRenderImplementation {
 
@@ -182,19 +183,24 @@ struct RTPersistentInstances {
 	LocalVector<RID> job_blas;
 	LocalVector<uint32_t> job_owner;
 	LocalVector<uint8_t> job_live;
+	LocalVector<uint32_t> job_counts; // Their copies, apart from the jobs: read for every one when the list changes.
 	uint32_t jobs_end = 0;
 	uint64_t job_relocation_serial = 0;
-	// The live ones as the record pass reads them, one after the other. They stay on the GPU until one is written, comes
+	// They stay on the GPU where they are here: only those written are sent again, and the live ones' places when one comes
 	// or goes (RenderRaytracing::_persistent_keep_jobs()); with partitioned TLASes all are queued every frame.
 	RID kept_job_buffer;
 	uint32_t kept_job_capacity = 0;
+	RID kept_place_buffer;
+	uint32_t kept_place_capacity = 0;
 	uint32_t kept_job_count = 0;
 	uint32_t kept_job_groups = 0; // Workgroups of the record pass.
 	uint32_t kept_job_records = 0;
 	uint64_t kept_job_set = 0; // Which jobs they are.
 	LocalVector<RID> kept_job_reads; // The MultiMesh buffers they read, each once in a row.
-	bool jobs_changed = true; // One of `jobs` was written since.
-	LocalVector<RenderRaytracing::MMRecordJob> kept_jobs_sent; // BERLENGA_CAGE_JOBS_VALIDATE: the GPU's copy.
+	LocalVector<uint32_t> changed_jobs; // Written since they were sent.
+	bool send_all_jobs = true;
+	LocalVector<RenderRaytracing::MMRecordJob> kept_jobs_sent; // BERLENGA_CAGE_JOBS_VALIDATE: the GPU's copies.
+	LocalVector<RenderRaytracing::MMRecordPlace> kept_places_sent;
 	// Tet cage jobs of the slots' animated cages (stage C4). They stay on the GPU (cage_job_buffer), where only the ones
 	// whose level changed or whose slot was written are sent again; what moves every frame (corner words, record offsets)
 	// is per run of them (CageRun). With partitioned TLASes RenderRaytracing::_persistent_queue_cage_jobs() queues them
@@ -341,7 +347,53 @@ struct RTPersistentInstances {
 	uint32_t part_records_capacity = 0;
 	uint64_t part_records_address = 0;
 	bool upload_all = true;
-	uint32_t garbage = 0; // TLAS entries and rows in ranges given up.
+	// Where a slot, row block or plant finds its ranges, one pool an array: a range given up is used again from the next
+	// build on, so a walk's plants that come and go keep the arrays as long as what lives in them.
+	enum Pool : uint32_t {
+		POOL_TLAS,
+		POOL_TRANSPARENT,
+		POOL_ROWS,
+		POOL_JOBS,
+		POOL_CAGE_JOBS,
+		POOL_CAGE_RUNS,
+		POOL_MERGED,
+		POOL_BLOCK_REFS,
+		POOL_PARTS,
+		POOL_PLACES,
+		POOL_MAX,
+	};
+	GrowingRangePool pools[POOL_MAX];
+	uint64_t entries_reused = 0; // This build, of the entries taken: in ranges given up, and past the arrays' ends.
+	uint64_t entries_added = 0;
+	uint32_t &pool_end(uint32_t p_pool) {
+		uint32_t *ends[POOL_MAX] = { &tlas_end, &transparent_end, &rows_end, &jobs_end, &cage_jobs_end, &cage_runs_end, &merged_end, &block_refs_end, &parts_end, &copy_places_end };
+		return *ends[p_pool];
+	}
+	// Once a build, before a slot is written.
+	void commit_pools() {
+		for (uint32_t i = 0; i < POOL_MAX; i++) {
+			pools[i].commit(pool_end(i));
+		}
+	}
+	// Entries of the arrays in no range, and all of them.
+	uint32_t get_garbage() const {
+		uint32_t count = 0;
+		for (const GrowingRangePool &pool : pools) {
+			count += pool.get_free();
+		}
+		return count;
+	}
+	uint32_t get_entries() const {
+		return tlas_end + transparent_end + rows_end + jobs_end + cage_jobs_end + cage_runs_end + merged_end + block_refs_end + parts_end + copy_places_end;
+	}
+	uint32_t take(Pool p_pool, uint32_t p_count) {
+		uint32_t &end = pool_end(p_pool);
+		const uint32_t before = end;
+		const uint32_t begin = pools[p_pool].take(p_count, end);
+		entries_added += end - before;
+		entries_reused += p_count - (end - before);
+		return begin;
+	}
 	uint32_t active_transparent = 0; // Persistent transparent entries with a BLAS.
 
 	HashMap<uint32_t, LocalVector<RenderRaytracing::RTEmissiveCandidate>> emissive; // By rt_index; row-relative geometry_idx.
@@ -494,9 +546,8 @@ struct RTPersistentInstances {
 		block.key = p_key;
 		block.live = true;
 		block.used = build;
-		block.begin = rows_end;
 		block.count = p_rows.size();
-		rows_end += block.count;
+		block.begin = take(POOL_ROWS, block.count);
 		rows.resize(rows_end);
 		motion.resize(rows_end);
 		material_slots.resize(rows_end);
@@ -537,7 +588,7 @@ struct RTPersistentInstances {
 				mesh_storage->mesh_buffer_drop_hold(rid);
 			}
 		}
-		garbage += block.count;
+		pools[POOL_ROWS].give(block.begin, block.count);
 		block = RowBlock();
 		free_row_blocks.push_back(p_index);
 	}
@@ -579,7 +630,7 @@ struct RTPersistentInstances {
 		if (part_records_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(part_records_buffer);
 		}
-		for (const RID &buffer : { cage_job_buffer, cage_group_buffer, kept_job_buffer }) {
+		for (const RID &buffer : { cage_job_buffer, cage_group_buffer, kept_job_buffer, kept_place_buffer }) {
 			if (buffer.is_valid()) {
 				RD::get_singleton()->free_rid(buffer);
 			}
@@ -667,10 +718,9 @@ struct RTPersistentInstances {
 		if (index == UINT32_MAX) {
 			index = plants.size();
 			MergedPlant plant;
-			plant.tlas = tlas_end++;
-			plant.row = rows_end;
+			plant.tlas = take(POOL_TLAS, 1);
 			plant.capacity = p_parts.size();
-			rows_end += plant.capacity;
+			plant.row = take(POOL_ROWS, plant.capacity);
 			plants.push_back(plant);
 			tlas.resize(tlas_end);
 			tlas_owner.resize(tlas_end);
@@ -680,7 +730,7 @@ struct RTPersistentInstances {
 			rows.resize(rows_end);
 			motion.resize(rows_end);
 			material_slots.resize(rows_end);
-			for (uint32_t i = plant.row; i < rows_end; i++) {
+			for (uint32_t i = plant.row; i < plant.row + plant.capacity; i++) {
 				rows[i] = RT_GeometryData();
 				motion[i] = -1;
 				material_slots[i] = UINT32_MAX;
@@ -994,14 +1044,26 @@ struct RTPersistentInstances {
 		drop_slot_buffers(p_rt_index); // No TLAS entry reads its rows now.
 	}
 
-	// Gives the slot's ranges up; their entries are disabled and count as garbage until the next reset.
+	// The GPU's jobs in a range given up go: the run they name may be another slot's next.
+	void forget_sent_cage_jobs(Range p_range) {
+		p_range.count = p_range.capacity;
+		cage_job_ranges.push_back(p_range);
+	}
+
+	// Gives the slot's ranges up, its entries disabled.
 	void free_slot(uint32_t p_rt_index) {
 		if (p_rt_index >= slots.size() || !(flags[p_rt_index] & SLOT_STATIC)) {
 			return;
 		}
 		disable_slot(p_rt_index);
 		Slot &slot = slots[p_rt_index];
-		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.cage_runs.capacity + slot.merged.capacity + slot.blocks.capacity + slot.parts.capacity + slot.places.capacity;
+		if (slot.cage_jobs.capacity > 0) {
+			forget_sent_cage_jobs(slot.cage_jobs);
+		}
+		Range *ranges[POOL_MAX] = { &slot.tlas, &slot.transparent, &slot.rows, &slot.jobs, &slot.cage_jobs, &slot.cage_runs, &slot.merged, &slot.blocks, &slot.parts, &slot.places };
+		for (uint32_t i = 0; i < POOL_MAX; i++) {
+			pools[i].give(ranges[i]->begin, ranges[i]->capacity);
+		}
 		if (slot.emissive) {
 			emissive.erase(p_rt_index);
 		}
@@ -1029,6 +1091,7 @@ struct RTPersistentInstances {
 		job_blas.clear();
 		job_owner.clear();
 		job_live.clear();
+		job_counts.clear();
 		cage_jobs.clear();
 		cage_infos.clear();
 		cage_job_by_key.clear();
@@ -1039,7 +1102,8 @@ struct RTPersistentInstances {
 		cage_keys.clear();
 		cage_scales.clear();
 		cage_jobs_upload_all = true;
-		jobs_changed = true;
+		changed_jobs.clear();
+		send_all_jobs = true;
 		merged.clear();
 		part_merges.clear();
 		free_part_merges.clear();
@@ -1064,7 +1128,9 @@ struct RTPersistentInstances {
 		changed_tlas.clear();
 		changed_transparent.clear();
 		changed_all = true;
-		garbage = 0;
+		for (GrowingRangePool &pool : pools) {
+			pool.clear();
+		}
 		active_transparent = 0;
 		enabled = 0;
 		enabled_instances = 0;
@@ -1075,17 +1141,16 @@ struct RTPersistentInstances {
 		lost_blas.clear();
 	}
 
-	// Allocates p_count entries at the end of a persistent region, or keeps r_range when they fit.
-	static bool place(Range &r_range, uint32_t p_count, uint32_t &r_end, uint32_t &r_garbage) {
-		if (p_count <= r_range.capacity && r_range.capacity > 0) {
+	// Gives r_range p_count entries: its own when they fit, else others.
+	bool place(Range &r_range, uint32_t p_count, Pool p_pool) {
+		if (p_count <= r_range.capacity) {
 			r_range.count = p_count;
 			return false;
 		}
-		r_garbage += r_range.capacity;
-		r_range.begin = r_end;
+		pools[p_pool].give(r_range.begin, r_range.capacity);
+		r_range.begin = take(p_pool, p_count);
 		r_range.capacity = p_count;
 		r_range.count = p_count;
-		r_end += p_count;
 		return true;
 	}
 };

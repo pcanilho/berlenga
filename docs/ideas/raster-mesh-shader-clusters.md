@@ -181,3 +181,17 @@ plants, 47 terrain VT, 48-49 single-pass cascades, 50 grass shadow LOD).
 Lavapipe after the fixes: shadow 0 px, occlusion 0 px (also with `--flip`), opaque 1 px at 1/255 (rounding).
 Full precheck passes (815 variants, spirv-val, smoke). Next: the raster page fetch (the mesh stage reads streamed
 pages through BDA, [geometry-streaming-pool.md](geometry-streaming-pool.md)).
+
+## What a vertex carries (28 Dec)
+
+On the 4090 (slot 15, streamed rock on against off, the valley floor in raster) the same clusters cost 1.7 ms more in the
+depth prepass and 9 ms more in the colour pass. What the colour pass adds per vertex is its outputs. NVIDIA asks to keep
+them few, to pack them, and to let the pixel shader fetch what it can
+([Advanced API Performance: Mesh Shaders](https://developer.nvidia.com/blog/advanced-api-performance-mesh-shaders/)).
+
+A rock vertex carried about 55 numbers in 20 outputs: 29 of the engine's (position, normal, colour, two UVs, tangent,
+binormal, two screen positions, the instance) and 26 of the rock material's, 20 of those the same for the whole stone.
+
+- Rocks: the shared 20 go flat and packed as 9 (`v_copy`, `v_axes`, `v_foot` in `rock_generator.cpp`), 10 outputs to 5. The
+  pictures differ by 1/255 at most. Not timed on a card yet.
+- Not done: the current screen position could come from `gl_FragCoord`, and the binormal from normal, tangent and a sign.

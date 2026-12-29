@@ -324,6 +324,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_depth_texture = gen_code.uses_depth_texture || uses_scene_depth;
 	uses_normal_texture = gen_code.uses_normal_roughness_texture;
 	uses_vertex_time = gen_code.uses_vertex_time;
+	uses_vertex_previous_frame = gen_code.uses_vertex_previous_frame;
 	uses_fragment_time = gen_code.uses_fragment_time;
 	set_shadow_inputs(gen_code, code, !mesh_cull_safe, (uses_discard && !discard_only_camera_cutout) || uses_alpha_clip || uses_alpha);
 	if (declares_displacement_max) {
@@ -1737,22 +1738,27 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			// advanced group (enabled with TAA's motion vectors) compiles 20 variants for each of a landscape's 200
 			// or so materials on its first drawn frame; skipping the unused half saves about 0.5 GB there.
 			// The default material's SDF depth ubershader stays: SDFGI asks for it by name.
+			// The shader baker still takes them: an exported game runs on a GPU.
+			auto leave_out = [this](int p_variant) {
+				shader.set_variant_enabled(p_variant, false);
+				shader.set_variant_baked_if_disabled(p_variant);
+			};
 			for (int i = 0; i < ShaderVersion::SHADER_VERSION_COLOR_PASS; i++) {
 				if (i != ShaderVersion::SHADER_VERSION_DEPTH_PASS_WITH_SDF) {
-					shader.set_variant_enabled(ShaderVersion::SHADER_VERSION_COLOR_PASS + i, false);
+					leave_out(ShaderVersion::SHADER_VERSION_COLOR_PASS + i);
 				}
 			}
 			for (int i = 0; i < SHADER_COLOR_PASS_FLAG_COUNT; i++) {
 				if (i & SHADER_COLOR_PASS_FLAG_UBERSHADER) {
-					shader.set_variant_enabled(ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + i, false);
+					leave_out(ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + i);
 				}
 			}
-			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER, false);
+			leave_out(SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER);
 			for (int m = 0; m < 3; m++) {
-				shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_MOTION + m * 2 + 1, false);
+				leave_out(SHADER_VERSION_DEPTH_PASS_MOTION + m * 2 + 1);
 			}
-			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS + 1, false);
-			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS_MOTION + 1, false);
+			leave_out(SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS + 1);
+			leave_out(SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS_MOTION + 1);
 		}
 
 		if (RendererCompositorRD::get_singleton()->is_xr_enabled()) {

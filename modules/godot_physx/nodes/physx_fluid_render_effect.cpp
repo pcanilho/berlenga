@@ -708,7 +708,7 @@ void PhysXFluidRenderEffect::attach_world(World3D *p_world) {
 	rs->instance_set_ignore_culling(instance, true);
 	// Hidden until its textures are hooked up (see _update_proxy): until then
 	// they read as Godot's placeholder, a checkerboard over the whole screen.
-	rs->instance_set_visible(instance, false);
+	rs->instance_set_visible(instance, proxies_shown); // True only with them hooked up, by another world's liquid.
 	proxies[p_world->get_instance_id()] = instance;
 }
 
@@ -1037,6 +1037,7 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 	if (frame.x <= 0 || frame.y <= 0 || !color.is_valid() || !depth.is_valid()) {
 		return;
 	}
+	rd->capture_timestamp("Particle Fluid");
 	// Nearest fluid's look.
 	const Transform3D cam = scene->get_cam_transform();
 	{
@@ -1127,6 +1128,7 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 	}
 	_dispatch(rd, PASS_COMPOSITE, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, smooth_a), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, thick_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, surf_a), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, surf_b), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 5, Vector<RID>({ point_sampler, depth })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, foam_depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 7, foam_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 8, liquid_depth), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 9, depth_u) }, fx, fy, nullptr, 0);
 	_write(rd, buffers, depth);
+	rd->capture_timestamp(">Particle Fluid end");
 	// Retired targets the proxy can no longer be reading.
 	for (uint32_t i = 0; i < retired.size();) {
 		if (rd->get_frames_drawn() > retired[i].frame + 4) {

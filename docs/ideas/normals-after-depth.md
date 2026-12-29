@@ -10,6 +10,33 @@ when it was drawn. On a valley floor (RTX 4090, 1920x1080, 27 Dec) that pass tak
 17.0 ms with it, with the ground already read from its pages. The colour pass, which runs far more shader for the visible
 pixels only, takes 12.5 ms.
 
+## Measured (RTX 4090, 1920x1080, 28 Dec, with ambient occlusion and nothing else that reads normals)
+
+| view | normals with the depth | depth + normals after it |
+|---|---|---|
+| valley floor | 17.1 ms | 3.0 + 12.4 |
+| valley slope | 7.5 | 1.8 + 6.0 to 6.5 |
+| meadow | 5.0 | 2.0 + 4.8 |
+
+Large pixels gain, dense plants lose, and in all three most of the time is still the materials' second run for one reader.
+
+## Ambient occlusion alone draws no normals
+
+Setting: `rendering/forward_clustered/ssao_normals_from_depth` (on). Where nothing but ambient occlusion reads the normals, they are
+rebuilt from the finished depth, as Mobile has done all along (`ss_normal_from_depth.glsl`): each axis takes the neighbour
+whose depth is nearer, so an edge keeps its own side. The 12.4, 6 and 4.8 ms above go. Half-size occlusion up to Medium quality
+reads a quarter of the pixels, and only those are rebuilt.
+
+- Unity's URP offers the same choice for its ambient occlusion:
+  [Source: Depth](https://docs.unity3d.com/Manual/urp/ssao-renderer-feature-reference.html), with no normals pass. Intel's
+  [XeGTAO](https://github.com/GameTechDev/XeGTAO) ships a generator from depth and advises drawn normals where there are any;
+  a deferred renderer has them for nothing, this one does not.
+- The occlusion follows the geometry, not the normal maps.
+- The visible-record filter needs triangle IDs. The depth pass writes them there, beside the depth, and no material runs.
+- Reflections, indirect lighting, SDFGI, VoxelGI, ray-traced global illumination, a compositor effect or a material that reads
+  the normal buffer need more than that. Any of them has the normals drawn as below, and the occlusion reads those.
+- `ssao_normals_from_depth` in the performance report.
+
 ## What is done elsewhere
 
 - A depth pass first, then the materials with the depth test set to equal, is what engines do for the lighting itself:
@@ -35,11 +62,10 @@ which the colour pass already relies on.
 ## Cost
 
 The vertices of opaque geometry run one more time. Dense plants with small triangles pay that, large pixels gain.
-Expected on the valley floor, an estimate until timed: 14 ms down to about 5.
+See the table above.
 
 ## Checks
 
-- `docs/bench/normals_after_depth`: the normal buffer and the picture, both ways, must match (leaves in a culled MultiMesh
+- `docs/bench/normals_after_depth` (`--ssao` for the occlusion alone, with no normals drawn): the normal buffer and the picture, both ways, must match (leaves in a culled MultiMesh
   bent by a vertex shader, hashed alpha, opaque prepass, crossfade, normal map). In the Precheck, plain and with MSAA.
-- `normals_after_depth` in the performance report, and in `tools/perf_reach.json` for the valley with ambient occlusion and
-  the raster meadow.
+- `normals_after_depth` in the performance report.

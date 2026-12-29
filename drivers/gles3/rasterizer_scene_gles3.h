@@ -857,11 +857,17 @@ protected:
 	} sky_globals;
 
 	struct Sky {
-		// Screen Buffers
-		GLuint half_res_pass = 0;
-		GLuint half_res_framebuffer = 0;
-		GLuint quarter_res_pass = 0;
-		GLuint quarter_res_framebuffer = 0;
+		// What the passes at a half and a quarter of the resolution draw (use_half_res_pass, use_quarter_res_pass), for the
+		// screen and for the radiance cubemap. Made when a sky shader asks for them.
+		struct PassTexture {
+			GLuint texture = 0;
+			Size2i size;
+		};
+		PassTexture half_res_pass;
+		PassTexture quarter_res_pass;
+		PassTexture radiance_half_res_pass;
+		PassTexture radiance_quarter_res_pass;
+		GLuint pass_framebuffer = 0;
 		Size2i screen_size = Size2i(0, 0);
 
 		// Radiance Cubemap
@@ -900,6 +906,12 @@ protected:
 	void _update_sky_radiance(RID p_env, const Projection &p_projection, const Transform3D &p_transform, float p_sky_energy_multiplier);
 	void _draw_sky(RID p_env, const Projection &p_projection, const Transform3D &p_transform, float p_sky_energy_multiplier, float p_luminance_multiplier, bool p_use_multiview, bool p_flip_y, bool p_apply_color_adjustments_in_post);
 	void _free_sky_data(Sky *p_sky);
+	void _free_sky_passes(Sky *p_sky);
+	void _update_sky_pass_texture(Sky::PassTexture &r_pass, const Size2i &p_size, bool p_cubemap);
+	void _bind_sky_pass_textures(const Sky *p_sky, bool p_cubemap, bool p_half, bool p_quarter);
+	void _draw_sky_passes(RID p_env, const Projection &p_projection, const Transform3D &p_transform, const Size2i &p_screen_size, bool p_flip_y);
+	Projection _get_sky_projection(RID p_env, const Projection &p_projection, bool p_flip_y) const;
+	Basis _get_sky_orientation(RID p_env, const Transform3D &p_transform) const;
 
 	// Needed for a single argument calls (material and uv2).
 	PagedArrayPool<RenderGeometryInstance *> cull_argument_pool;

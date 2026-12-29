@@ -102,3 +102,23 @@ missed the baked file without an error (they compile it themselves, so only the 
 - `NO_SUBGROUP_ARITHMETIC`: `ShaderRD::device_define()` keeps such a line out of what is baked.
 - The weather sky's table was compiled in only on GPUs without compute derivatives. Now the project setting alone decides.
 - `--record-shaders` on a computer used the computer's project settings: `--record-shaders-for ios` uses the phone's.
+
+## The same text as a Mac editor's (29 Dec)
+
+Linux and Mac editors of one commit (841fbf9286) exported `docs/bench/mobile_loading` with its recorded list for iOS, the Macs
+(GitHub's, Intel) with Xcode's Metal compiler hidden. v0.1.2's universal editor did the same on Apple silicon. Before the fixes
+below 218 of 957 stages had the same text, now all 924 that both packs hold (a smaller test build, without the PhysX fluids), and their containers byte for byte. Found:
+
+- **`__restrict`.** glslang is patched to leave the `restrict` decoration of buffers out where it is built for Apple's
+  platforms ([godot#115893](https://github.com/godotengine/godot/issues/115893): M1-class GPUs hang with MSAA). A Linux or
+  Windows build of it still writes the decoration, so the shader container now removes it before the MSL is written.
+- **Variants this editor's GPU can't run.** An Intel Mac has no buffer device addresses, so its bakes lacked the batched instance
+  state and the culling of mesh parts, which iPhones ask for. `ShaderRD::set_variant_baked_if_disabled()` names such variants.
+  A software GPU likewise turned off Forward+'s ubershader variants, and one missing variant costs its whole group.
+- **Shaders over the GPU's limit of varyings** (31 on Apple's) fail in a Mac editor and on the phone alike; a Linux editor bakes
+  them unseen. `BERLENGA_MAX_SHADER_VARYINGS=31` shows them on any computer.
+
+Forward+, on Vulkan, had the same kind of gap: groups that a view turns on at run time (prepass motion vectors, triangle IDs)
+were not baked. `enable_features()` turns on those that the project's settings can ask for. Not baked yet: `blend_oit`, the
+path tracer's capture and mesh shading. A test scene with ambient occlusion and GSR 2, exported and run on software Vulkan
+with the ubershaders a GPU uses, compiled 176 variants at its first launch before, 6 after, those of an editor-only preview.

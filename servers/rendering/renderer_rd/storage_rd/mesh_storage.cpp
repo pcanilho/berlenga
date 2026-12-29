@@ -46,6 +46,7 @@
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/settled_reads_test.h"
 #include "servers/rendering/renderer_viewport.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/storage/cluster_order.h"
@@ -1917,6 +1918,9 @@ bool MeshStorage::_cluster_build_read(ClusterBuild *p_build) {
 }
 
 void MeshStorage::_cluster_build_read_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part) {
+	if (!singleton) {
+		return; // Landed while the engine quits.
+	}
 	for (ClusterBuild *build : singleton->cluster_build_queue) {
 		if (build->id != p_id) {
 			continue;
@@ -3350,7 +3354,7 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 
 void MeshStorage::_foliage_readback_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part) {
 	MeshStorage *self = singleton;
-	FoliageReadback *r = self->foliage_readbacks.getptr(p_id);
+	FoliageReadback *r = self ? self->foliage_readbacks.getptr(p_id) : nullptr;
 	if (!r) {
 		return;
 	}
@@ -4476,6 +4480,7 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	multimesh->custom_data_offset_cache = multimesh->color_offset_cache + (p_use_colors ? 4 : 0);
 	multimesh->stride_cache = multimesh->custom_data_offset_cache + (p_use_custom_data ? 4 : 0);
 	multimesh->buffer_set = false;
+	multimesh->buffer_pending = false;
 
 	multimesh->indirect = p_use_indirect;
 	multimesh->command_buffer = RID();
@@ -4490,7 +4495,19 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	multimesh->motion_vectors_last_change = -1;
 	multimesh->motion_vectors_enabled = false;
 
-	if (multimesh->instances) {
+	// Its buffer is made when the records come, or before the next frame draws: with motion vectors on, the records need
+	// one of twice the size (_multimesh_enable_motion_vectors()), and the one made here was thrown away at once.
+	multimesh->buffer_pending = multimesh->instances > 0;
+	if (multimesh->buffer_pending) {
+		multimesh_pending_buffers.push_back(p_multimesh);
+	}
+
+	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+}
+
+void MeshStorage::_multimesh_make_buffer(MultiMesh *multimesh) {
+	if (multimesh->buffer_pending) {
+		multimesh->buffer_pending = false;
 		uint32_t buffer_size = multimesh->instances * multimesh->stride_cache * sizeof(float);
 		// Device addresses: ray tracing reads records through them, and the batched Instance State pass
 		// (InstanceStateRD) reaches every MultiMesh in one dispatch.
@@ -4504,8 +4521,16 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 		RD::get_singleton()->set_resource_name(multimesh->buffer, "MultiMesh records");
 		RD::get_singleton()->buffer_clear(multimesh->buffer, 0, buffer_size);
 	}
+}
 
-	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+void MeshStorage::_multimesh_make_pending_buffers() {
+	for (const RID &rid : multimesh_pending_buffers) {
+		MultiMesh *multimesh = multimesh_owner.get_or_null(rid);
+		if (multimesh) {
+			_multimesh_make_buffer(multimesh);
+		}
+	}
+	multimesh_pending_buffers.clear();
 }
 
 /* MultiMesh instance state (docs/ideas/gpu-driven-plants.md) */
@@ -5331,6 +5356,13 @@ void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
 	}
 	RID new_buffer = RD::get_singleton()->storage_buffer_create(new_buffer_size, {}, 0, mm_mv_flags);
 	RD::get_singleton()->set_resource_name(new_buffer, "MultiMesh records");
+	if (multimesh->buffer_pending) {
+		multimesh->buffer_pending = false;
+		if (multimesh->data_cache.is_empty()) {
+			RD::get_singleton()->buffer_clear(new_buffer, 0, new_buffer_size);
+		}
+		perf_feature_add(PERF_MULTIMESH_BUFFERS_MADE_ONCE, 1);
+	}
 
 	if (multimesh->buffer_set && multimesh->data_cache.is_empty()) {
 		// If the buffer was set but there's no data cached in the CPU, we copy the buffer directly on the GPU.
@@ -5454,6 +5486,7 @@ void MeshStorage::_multimesh_make_local(MultiMesh *multimesh) const {
 				memcpy(w, r, buffer.size());
 			}
 		} else {
+			multimesh->blank_frame = RSG::rasterizer->get_frame_number();
 			memset(w, 0, buffer_size * sizeof(float));
 		}
 	}
@@ -5475,6 +5508,9 @@ void MeshStorage::_multimesh_update_motion_vectors_data_cache(MultiMesh *multime
 	}
 
 	uint32_t frame = RSG::rasterizer->get_frame_number();
+	if (multimesh->blank_frame == frame) {
+		return; // Its first records: a new grass tile has no place it comes from.
+	}
 	if (multimesh->motion_vectors_last_change != frame) {
 		multimesh->motion_vectors_previous_offset = multimesh->motion_vectors_current_offset;
 		multimesh->motion_vectors_current_offset = multimesh->instances - multimesh->motion_vectors_current_offset;
@@ -5860,7 +5896,10 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 		_multimesh_enable_motion_vectors(multimesh);
 	}
 
-	if (multimesh->motion_vectors_enabled) {
+	// Its first records did not move: turning to the other half would count as motion for two frames, in which the path
+	// tracer keeps no slot for a new cell of plants and writes a row for each of its copies.
+	const bool first_records = !multimesh->buffer_set && multimesh->data_cache.is_empty();
+	if (multimesh->motion_vectors_enabled && !first_records) {
 		uint32_t frame = RSG::rasterizer->get_frame_number();
 
 		if (multimesh->motion_vectors_last_change != frame) {
@@ -5870,13 +5909,14 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 		}
 	}
 
+	_multimesh_make_buffer(multimesh); // Unless motion vectors made one of twice the size.
 	{
 		const float *r = p_buffer.ptr();
 		RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r);
 		if (multimesh->motion_vectors_enabled && !used_motion_vectors) {
 			// Motion vectors were just enabled, and the other half of the buffer will be empty.
 			// Need to ensure that both halves are filled for correct operation.
-			RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_previous_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r);
+			RD::get_singleton()->buffer_update(multimesh->buffer, (multimesh->instances - multimesh->motion_vectors_current_offset) * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r);
 		}
 		multimesh->buffer_set = true;
 	}
@@ -5976,6 +6016,7 @@ RID MeshStorage::_multimesh_get_command_buffer_rd_rid(RID p_multimesh) const {
 RID MeshStorage::_multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, RID());
+	const_cast<MeshStorage *>(this)->_multimesh_make_buffer(multimesh);
 	return multimesh->buffer;
 }
 
@@ -6173,6 +6214,7 @@ void MeshStorage::_multimesh_on_rd_readback(const Vector<uint8_t> &p_data, RID p
 Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, Vector<float>());
+	const_cast<MeshStorage *>(this)->_multimesh_make_buffer(multimesh);
 	if (multimesh->buffer.is_null()) {
 		return Vector<float>();
 	} else {
@@ -6306,6 +6348,7 @@ void MeshStorage::_update_dirty_multimeshes() {
 
 			uint32_t total_dirty_regions = multimesh->data_cache_dirty_region_count + multimesh->previous_data_cache_dirty_region_count;
 			if (total_dirty_regions != 0) {
+				_multimesh_make_buffer(multimesh);
 				uint32_t data_cache_dirty_region_count = Math::division_round_up(multimesh->instances, (int)MULTIMESH_DIRTY_REGION_SIZE);
 				uint32_t visible_region_count = visible_instances == 0 ? 0 : Math::division_round_up(visible_instances, (uint32_t)MULTIMESH_DIRTY_REGION_SIZE);
 

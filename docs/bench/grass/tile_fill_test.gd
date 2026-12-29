@@ -10,7 +10,8 @@ extends SceneTree
 #    as in a field that never has any on their way.
 # 5. A map baked again on the way leaves the same blades; a field, its map or its canopy freed with tiles on their way does no harm.
 # 6. Under an undergrowth's shade a tile keeps what it knows of the ground: filled again, it has the blades a new field
-#    gives it, also after the undergrowth's rules, its density or the ground have changed.
+#    gives it, also after the undergrowth's rules, its density or the ground have changed. Its shade comes from the workers:
+#    the same blades as filled at once, and no harm when the undergrowth is freed on the way.
 # Prints PASS/FAIL lines and quits.
 
 const SETTLE_MOST := 120
@@ -248,7 +249,34 @@ func undergrowth() -> void:
 		check("undergrowth, %s changed: tiles that knew their ground" % what, n.x > 40 and n.y == (n.x if keeps else 0), n)
 		last = again
 	g.free()
+
+	# The shade worked out on the workers, as the camera walks, and the undergrowth freed with tiles on their way.
+	cam.position = STOPS[0]
+	var a := make_field(true)
+	a.undergrowth_field = a.get_path_to(under)
+	var at_once: Array = await walk(a)
+	a.free()
+	cam.position = STOPS[0]
+	var b := make_field(false)
+	b.undergrowth_field = b.get_path_to(under)
+	var grids: int = RenderingServer.get_perf_feature_counters()["grass_shade_grids_worker"]
+	var workers: Array = await walk(b)
+	grids = RenderingServer.get_perf_feature_counters()["grass_shade_grids_worker"] - grids
+	var wrong := 0
+	var seen := 0
+	for i in STOPS.size():
+		seen += at_once[i].tiles.size()
+		for k in at_once[i].tiles:
+			wrong += int(not workers[i].tiles.has(k) or workers[i].tiles[k] != at_once[i].tiles[k])
+	check("undergrowth, its shade from the workers: the blades of a field filled at once", wrong == 0 and seen > 200, [seen, wrong])
+	check("undergrowth, its shade from the workers: grids off the main thread", grids > 200, grids)
+	cam.position = Vector3(-90, 30, -60)
+	await process_frame
+	await process_frame
 	under.free()
+	await process_frame
+	check("undergrowth freed with tiles on their way", true, "")
+	b.free()
 	hills.height = 6.0
 	map.bake()
 

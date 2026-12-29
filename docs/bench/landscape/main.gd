@@ -11580,6 +11580,7 @@ func _load_shots() -> bool:
 	_log("shots: %d from %s; shot 1: %s" % [_shots.size(), path, str(_shots[0])])
 	print("LANDSCAPE_SHOT 1 of %d out=%s" % [_shots.size(), args.get("out", "")])
 	_apply_shot_sets(_shots[0])
+	_ground_written = _ground_settings() # the ground's shader is written after this, with them
 	return true
 
 
@@ -11617,6 +11618,27 @@ func _apply_mat_props() -> void:
 		_log("ground material: %s = %s" % [pn, str(landscape.material.get(pn))])
 
 
+# rendering/terrain/material/* is read when the ground's shader is written, so a shot that sets one has it written again
+# (and the shot after it, which puts it back). The first shot of each kind compiles: give it a warm-up shot of its own.
+var _ground_written := ""
+
+
+func _ground_settings() -> String:
+	var parts := PackedStringArray()
+	for sn in ["noise_from_table", "relief_scale_from_map"]:
+		parts.append("%s=%s" % [sn, str(ProjectSettings.get_setting("rendering/terrain/material/" + sn, true))])
+	return " ".join(parts)
+
+
+func _ground_follow_settings() -> void:
+	var wanted := _ground_settings()
+	if wanted == _ground_written or landscape == null or not landscape.material is TerrainMaterial3D:
+		return
+	_ground_written = wanted
+	landscape.material.update_shader()
+	print("GROUND_SHADER written again: %s" % wanted)
+
+
 func _more_shots() -> void:
 	for si in range(1, _shots.size()):
 		var t0 := Time.get_ticks_msec()
@@ -11626,6 +11648,7 @@ func _more_shots() -> void:
 		_log("shot %d of %d: %s" % [si + 1, _shots.size(), str(_shots[si])])
 		_apply_shot_sets(_shots[si])
 		_apply_mat_props()
+		_ground_follow_settings()
 		_shot_dlss(_shots[si])
 		await _shot_setup()
 		_log("shot %d set up in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
@@ -12202,7 +12225,7 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "rt_mm_job_frames_sent", "rt_cages_searched", "rt_budget_whole", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept",
+const PERF_TOTALS := ["rt_slot_resets", "rt_slot_entries_reused", "rt_slot_entries_added", "rt_mm_jobs_sent_total", "rt_mm_job_frames_sent", "rt_cages_searched", "rt_budget_whole", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept",
 		"ground_searches_worker", "ground_searches_kept", "ground_searches_update",
 		"ground_moves", "ground_moves_ahead", "ground_heights_ahead", "ground_heights_on_workers", "obstacle_cells_worker", "obstacle_cells_main", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
@@ -12215,7 +12238,7 @@ const PERF_TOTALS := ["rt_slot_resets", "rt_mm_job_frames_sent", "rt_cages_searc
 		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
 		"downloads_large", "downloads_reused",
 		"grass_current_reads",
-		"grass_shade_grids", "grass_shade_grids_kept", "grass_flood_maps", "grass_flood_maps_dry",
+		"grass_shade_grids", "grass_shade_grids_kept", "trunk_searches", "trunk_cells_asked", "trunk_cells_passed", "grass_flood_maps", "grass_flood_maps_dry",
 		"plant_kinds_looked", "plant_kinds_built",
 		"grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
 		"shadow_views_total", "shadow_cascades_total", "shadow_near_layers_total", "shadow_near_layers_kept_total", "shadow_far_layers_total", "shadow_far_layers_kept_total", "shadow_turns_total", "shadow_turns_masked_total", "shadow_kept_movers_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_due", "sky_frames_hidden_skipped", "buffer_reads", "buffer_reads_aside"]

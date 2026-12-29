@@ -386,6 +386,12 @@ bool RendererCanvasRenderRD::_precompile_canvas_pipelines_enabled() {
 			(RD::get_singleton()->get_device_type() != RenderingDeviceEnums::DEVICE_TYPE_CPU || OS::get_singleton()->has_environment("PIPELINE_CPU_UBERSHADERS"));
 }
 
+bool RendererCanvasRenderRD::is_shader_compiling(RID p_shader) {
+	RendererRD::MaterialStorage::ShaderType type = RendererRD::MaterialStorage::SHADER_TYPE_MAX;
+	RendererRD::MaterialStorage::ShaderData *data = RendererRD::MaterialStorage::get_singleton()->shader_get_data(p_shader, &type);
+	return data && type == RendererRD::MaterialStorage::SHADER_TYPE_2D && static_cast<CanvasShaderData *>(data)->pipeline_hash_map.is_compiling();
+}
+
 void RendererCanvasRenderRD::_precompile_note_key(const PipelineKey &p_key) {
 	PipelineKey key = p_key;
 	key.ubershader = 0;
@@ -455,7 +461,7 @@ RID RendererCanvasRenderRD::_get_pipeline_specialization_or_ubershader(CanvasSha
 				uint64_t asked_usec = 0;
 				uint64_t begun_usec = 0;
 				p_shader_data->pipeline_hash_map.get_compilation_times(r_pipeline_key.hash(), asked_usec, begun_usec);
-				print_line(vformat("PIPELINE_STALL %.1f ms (asked for %.1f ms before, begun %.1f ms after the wait) canvas variant %d framebuffer_format %d lighting %d shader '%s'", stall_usec / 1000.0, (int64_t(stall_t0) - int64_t(asked_usec)) / 1000.0, (int64_t(begun_usec) - int64_t(stall_t0)) / 1000.0, int(r_pipeline_key.variant), int64_t(r_pipeline_key.framebuffer_format_id), int(r_pipeline_key.shader_specialization.use_lighting), p_shader_data->path));
+				print_line(vformat("PIPELINE_STALL %.1f ms (asked for %.1f ms before, begun %.1f ms after the wait) canvas variant %d framebuffer_format %d lighting %d shader '%s' (%d chars) '%s'", stall_usec / 1000.0, (int64_t(stall_t0) - int64_t(asked_usec)) / 1000.0, (int64_t(begun_usec) - int64_t(stall_t0)) / 1000.0, int(r_pipeline_key.variant), int64_t(r_pipeline_key.framebuffer_format_id), int(r_pipeline_key.shader_specialization.use_lighting), p_shader_data->path, p_shader_data->code.length(), p_shader_data->code.substr(0, 120).replace("\n", " ").replace("\t", " ")));
 			}
 		}
 		if (pipeline.is_valid()) {

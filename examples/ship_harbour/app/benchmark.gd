@@ -7,7 +7,7 @@ extends Node
 signal progressed(share: float)
 
 ## Change it whenever the lap or the settings change: results compare only within one version.
-const VERSION := 3
+const VERSION := 4
 ## The 3D picture's height in pixels, whatever the screen has, so phones can be compared.
 const RENDER_LINES := 540
 const SETTLE_TIME := 3.0
@@ -66,27 +66,21 @@ static func _compiling() -> bool:
 
 ## Puts the ship at every stop until nothing is left to compile there, so the shaders are ready and the files read
 ## before it sets off. The breakable stops are worn afterwards: start the world over.
-func warm_up(world: Node3D) -> void:
+func warm_up(world: Node3D, temporal := false) -> void:
 	cancelled = false
 	_take_over(world)
 	var ship: Ship = world.ship
-	var route: Path3D = world.autopilot.route
 	world.autopilot.process_mode = Node.PROCESS_MODE_DISABLED
 	ship.freeze = true
 	var stops := get_tree().get_nodes_in_group("stops")
 	for i in stops.size():
 		var stop: Stop = stops[i]
-		var offset := route.curve.get_closest_offset(route.to_local(stop.global_position))
-		var at := route.to_global(route.curve.sample_baked(offset, true))
-		var ahead := route.to_global(route.curve.sample_baked(fposmod(offset + 1.0, route.curve.get_baked_length()), true))
-		at.y = ship.global_position.y
-		ahead.y = at.y
-		ship.look_at_from_position(at, ahead, Vector3.UP, true)
-		ship.reset_physics_interpolation()
+		place_at(world, stop)
 		var start := Time.get_ticks_msec()
 		var shoots: bool = stop == world.tower_stop
 		var until := start + int((WARM_UP_SHOT_TIME if shoots else WARM_UP_TIME) * 1000.0)
 		var soaked := false
+		var temporal_left := temporal
 		var frames := 0
 		while Time.get_ticks_msec() < until or frames < WARM_UP_FRAMES or not stop.awake:
 			await get_tree().process_frame
@@ -100,12 +94,32 @@ func warm_up(world: Node3D) -> void:
 				ship.fire_at(stop.global_position + Vector3(0, 2, 0))
 			if _compiling() and Time.get_ticks_msec() < start + int(WARM_UP_LIMIT * 1000.0):
 				until = Time.get_ticks_msec() + 200
+			elif temporal_left and Time.get_ticks_msec() >= until and frames >= WARM_UP_FRAMES and stop.awake:
+				# The temporal upscalers draw motion too, which takes shaders of its own.
+				temporal_left = false
+				UpscalerCheck.choose(get_viewport(), "GSR 2")
+				until = Time.get_ticks_msec() + 400
 			if cancelled:
 				break
+		if temporal:
+			UpscalerCheck.choose(get_viewport(), "GSR 1")
 		progressed.emit((i + 1.0) / stops.size())
 		if cancelled:
 			break
 	world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
+
+
+## The ship on its route beside a stop, facing along the route.
+func place_at(world: Node3D, stop: Stop) -> void:
+	var ship: Ship = world.ship
+	var route: Path3D = world.autopilot.route
+	var offset := route.curve.get_closest_offset(route.to_local(stop.global_position))
+	var at := route.to_global(route.curve.sample_baked(offset, true))
+	var ahead := route.to_global(route.curve.sample_baked(fposmod(offset + 1.0, route.curve.get_baked_length()), true))
+	at.y = ship.global_position.y
+	ahead.y = at.y
+	ship.look_at_from_position(at, ahead, Vector3.UP, true)
+	ship.reset_physics_interpolation()
 
 
 ## Whether the sea is still drawn with a shader it will replace: a second one, made for its settings, follows some

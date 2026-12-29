@@ -9415,12 +9415,21 @@ void PhysXWaterSurface3D::_update_underwater() {
 		_set_underwater_shown(false);
 		return;
 	}
-	_set_underwater_shown(true);
-
 	float h = _own_height(cp);
-	if (!Math::is_finite(h)) {
+	if (Math::is_finite(h)) {
+		// The reach holds the highest wave anywhere, 4 m at the least with wave_amplitude at 1; the water at the camera is
+		// far under it most of the time. Anyone wading, on a pier or in a boat had the full-screen fog and the surface's
+		// underside drawn, every pixel of which found it was over the water. The margin holds what these heights miss:
+		// they are a few frames old (more in high waves), and a body's wake may break right at the lens.
+		constexpr float MARGIN = 0.5f; // m
+		if (cp.y > h + MARGIN + 0.25f * surface_top_waves + (float)cam->get_near() * 2.0f) {
+			_set_underwater_shown(false);
+			return;
+		}
+	} else {
 		h = level;
 	}
+	_set_underwater_shown(true);
 	underwater_camera_below = cp.y < h;
 	for (Ref<ShaderMaterial> m : { underwater_fog_material, underwater_surface_material }) {
 		for (const StringName &name : underwater_shared_params) {

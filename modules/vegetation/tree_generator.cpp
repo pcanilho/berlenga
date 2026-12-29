@@ -25087,6 +25087,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			}
 			SurfaceTool::order_arrays_for_clusters(arrays, lods);
 			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, surface_flags);
+			if (near_build) {
+				near_surfaces.push_back(arrays);
+			}
 			if (s == 0 && glaze_mm > 0.0f) {
 				_glaze_build(b, glaze_ice);
 			}
@@ -29753,6 +29756,9 @@ void TreeGenerator::_glaze_surface(const Ref<ArrayMesh> &p_mesh, const Builder &
 	}
 	SurfaceTool::order_arrays_for_clusters(arrays, lods);
 	p_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, compress_vertices ? Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES : 0);
+	if (near_build) {
+		near_surfaces.push_back(arrays);
+	}
 	const int at = p_mesh->get_surface_count() - 1;
 	p_mesh->surface_set_name(at, "ice");
 	Ref<Material> mat;
@@ -30275,8 +30281,15 @@ void TreeGenerator::_near_task(void *p_self) {
 		self->skip_lods = true;
 	}
 	self->near_build = true;
+	self->near_surfaces.clear();
 	self->near_result = self->generate();
 	self->near_build = false;
+	if (self->near_result.is_valid() && self->near_result->get_surface_count() > 0) {
+		// The field asks how far the mesh sways in the frame it is first drawn: unprimed, that frame read the whole
+		// mesh back from the GPU, 35 to 120 ms.
+		PlantGenerator::prime_sway_front(self->near_result, self->near_surfaces);
+	}
+	self->near_surfaces.clear();
 	self->needle_sprays = saved_sprays;
 	self->skip_lods = saved_skip;
 	self->material_source.unref();
