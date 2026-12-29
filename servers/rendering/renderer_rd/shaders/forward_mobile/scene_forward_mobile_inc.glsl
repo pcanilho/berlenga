@@ -292,6 +292,11 @@ bool sc_bake_pass() {
 	return (sc_packed_3() & 2097152U) != 0;
 }
 
+// Drawn at half the size each way (render_mode half_resolution): the depth copy has four pixels to this one.
+bool sc_half_size() {
+	return (sc_packed_3() & 4194304U) != 0;
+}
+
 // A mesh part (draw_call.assembly).
 bool sc_assembly() {
 	return (sc_packed_3() & 1048576U) != 0;

@@ -1255,6 +1255,17 @@ vec2 multiview_combined_uv(vec3 p_vertex) {
 
 // SCENE_DEPTH: opaque scene depth at this fragment (pre-transparent depth copy).
 float scene_depth_fetch() {
+	if (sc_half_size()) {
+		// The depth this pixel is tested against (effects/half_size_blend.glsl, MODE_DEPTH).
+		highp vec2 uv = gl_FragCoord.xy * scene_data_block.data.screen_pixel_size;
+#ifdef USE_MULTIVIEW
+		highp vec4 d = textureGather(multiviewSampler(depth_buffer, SAMPLER_NEAREST_CLAMP), multiview_uv(uv));
+#else
+		highp vec4 d = textureGather(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), multiview_uv(uv));
+#endif
+		ivec2 p = ivec2(gl_FragCoord.xy);
+		return ((p.x + p.y) & 1) == 0 ? max(max(d.x, d.y), max(d.z, d.w)) : min(min(d.x, d.y), min(d.z, d.w));
+	}
 #ifdef USE_MULTIVIEW
 	return texelFetch(multiviewSampler(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec3(ivec2(gl_FragCoord.xy), ViewIndex), 0).r;
 #else

@@ -4761,6 +4761,9 @@
 			If [code]true[/code], [code]FRONT_FACING[/code] follows the mesh winding on instances with a negative scale (or seen through a mirrored camera), in both the rasterizer and the path tracer. If [code]false[/code], it follows the on-screen winding, which flips the normals of double-sided and front-culled materials on mirrored instances.
 			[b]Note:[/b] This setting is only read on startup. Only supported by the Forward+ renderer.
 		</member>
+		<member name="rendering/shading/half_resolution/enabled" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Mobile renderer draws the blended surfaces that ask for it ([member BaseMaterial3D.half_resolution], [member SmokeMaterial3D.half_resolution], or [code]render_mode half_resolution[/code] in a shader) at half the pixels each way. Nothing changes in frames without such a surface. Turn it off to compare the picture and the cost; it can be changed while the project runs.
+		</member>
 		<member name="rendering/shading/region_gates" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer compiles an effect of a spatial shader out of a draw none of the effect's regions reaches (see [method RenderingServer.shader_set_region_gate]). The picture is the same; turn it off to compare the cost.
 		</member>
