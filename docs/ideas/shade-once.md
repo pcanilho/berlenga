@@ -98,7 +98,19 @@ Cloud (lavapipe, 1170x540, ms of the sea alone, off and on):
 The first pass is 11 to 22 ms of that. On a phone it is two trips of 40 bytes a
 pixel through memory, about 50 MB for a screen of water.
 
-Phones: not timed yet. The row is in [mobile-phone-checks.md](mobile-phone-checks.md).
+Phones (29 Dec, ship demo at half width and height, mean of a whole lap in ms, two laps each): **no gain, so it is not
+merged.**
+
+| Phone | On: first pass + shading | Off |
+| --- | --- | --- |
+| Galaxy A35 (Mali-G68) | 38.6 + 136.3 = 174.9, 44.3 + 117.0 = 161.3 | 157.8, 140.2 |
+| Galaxy S25 (Adreno 830) | 9.7 + 8.5 = 18.2, 9.5 + 10.2 = 19.6 | 17.2, 17.6 |
+
+The S25's GPU was partly idle and may have changed its clock between laps, so read its line as "no gain shown". The shading
+did get cheaper, on the S25 by nearly half, but the first pass costs as much as that saves. Why is open. Arm's compiler
+counts 62 cycles a vertex for the sea, 50,000 vertices are then about 1 ms on the A35, and 50 MB of memory traffic a few
+more, far from 40. Three laps of the phone lab split the pass: a quarter of its pixels, none of them, and the ordinary sea at
+a quarter of the pixels.
 
 ## Checks
 
