@@ -1577,6 +1577,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	BENCH_ENGINE="--rendering-method mobile" run_suite particles_upscaler PARTUPSCALE docs/bench/particles_upscaler 1
 	# A hidden node's liquid isn't drawn, nor do its passes run (29 Dec).
 	BENCH_ENGINE="--rendering-method mobile" run_suite hidden_fluid HIDDENFLUID docs/bench/hidden_fluid 1
+	# Coarser maps of the light gas blocks, and a fire's light with dual paraboloid shadows, keep the picture (29 Dec).
+	BERLENGA_LAVAPIPE_FP16=1 BENCH_ENGINE="--rendering-method mobile --fixed-fps 30" run_suite gas_light_maps GASMAPS docs/bench/gas_light_maps 1
 	# Blended surfaces at half resolution against the picture with every pixel shaded, and no pass without them (29 Dec).
 	BENCH_ENGINE="--rendering-method mobile" run_suite half_resolution HALFRES docs/bench/half_resolution 1
 	# Hair lit once per strand point against hair lit at every pixel, under each kind of light (29 Dec).
