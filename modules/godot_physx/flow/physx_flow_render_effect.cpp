@@ -347,19 +347,14 @@ PhysXFlowRenderEffect::~PhysXFlowRenderEffect() {
 	godot_physx_run_on_render_thread([this]() {
 		RenderingDevice *rd = RenderingServer::get_singleton() ? RenderingServer::get_singleton()->get_rendering_device() : nullptr;
 		if (rd != nullptr) {
-			if (copy_pipeline.is_valid()) {
-				rd->free_rid(copy_pipeline);
-			}
 			for (const KeyValue<int64_t, RID> &kv : write_back_pipelines) {
 				rd->free_rid(kv.value);
 			}
 			for (const KeyValue<int64_t, RID> &kv : low_blend_pipelines) {
 				rd->free_rid(kv.value);
 			}
-			if (low_start_pipeline.is_valid()) {
-				rd->free_rid(low_start_pipeline);
-			}
-			for (RID r : { copy_shader, copy_sampler, write_back_shader, work, low_start_shader, low_blend_shader, low_depth, low_gas, low_behind }) {
+			// The other pipelines and the shaders are FlowPipelinesRD's.
+			for (RID r : { copy_sampler, work, low_depth, low_gas, low_behind }) {
 				if (r.is_valid()) {
 					rd->free_rid(r);
 				}
@@ -370,6 +365,13 @@ PhysXFlowRenderEffect::~PhysXFlowRenderEffect() {
 	});
 }
 
+void PhysXFlowRenderEffect::list_passes(LocalVector<FlowPipelinesRD::Pass> &r_passes) {
+	r_passes.push_back({ COPY_SHADER, "copy" });
+	r_passes.push_back({ WRITE_BACK_SHADER, "write back", false });
+	r_passes.push_back({ LOW_START_SHADER, "low resolution start" });
+	r_passes.push_back({ LOW_BLEND_SHADER, "low resolution blend", false });
+}
+
 bool PhysXFlowRenderEffect::_ensure_copy_pipeline(RenderingDevice *p_rd) {
 	if (copy_pipeline.is_valid()) {
 		return true;
@@ -377,24 +379,16 @@ bool PhysXFlowRenderEffect::_ensure_copy_pipeline(RenderingDevice *p_rd) {
 	if (copy_failed) {
 		return false;
 	}
-	Ref<RDShaderFile> file;
-	file.instantiate();
-	if (file->parse_versions_from_text(COPY_SHADER) != OK) {
-		copy_failed = true;
-		ERR_FAIL_V_MSG(false, "PhysXFlowRenderEffect: copy shader failed to compile.");
+	FlowPipelinesRD::Made copy;
+	FlowPipelinesRD::Made write_back;
+	copy_failed = !FlowPipelinesRD::from_glsl(p_rd, { COPY_SHADER, "copy" }, copy) || !FlowPipelinesRD::from_glsl(p_rd, { WRITE_BACK_SHADER, "write back", false }, write_back);
+	if (copy_failed) {
+		return false;
 	}
-	copy_shader = p_rd->shader_create_from_spirv(file->get_spirv_stages());
-	if (copy_shader.is_valid()) {
-		copy_pipeline = p_rd->compute_pipeline_create(copy_shader);
-	}
-	Ref<RDShaderFile> write_file;
-	write_file.instantiate();
-	if (write_file->parse_versions_from_text(WRITE_BACK_SHADER) == OK) {
-		write_back_shader = p_rd->shader_create_from_spirv(write_file->get_spirv_stages());
-	}
+	copy_shader = copy.shader;
+	copy_pipeline = copy.pipeline;
+	write_back_shader = write_back.shader;
 	copy_sampler = p_rd->sampler_create(RD::SamplerState());
-	copy_failed = !copy_pipeline.is_valid() || !write_back_shader.is_valid();
-	ERR_FAIL_COND_V_MSG(copy_failed, false, "PhysXFlowRenderEffect: copy shaders failed to compile.");
 	return true;
 }
 
@@ -450,21 +444,15 @@ bool PhysXFlowRenderEffect::_ensure_low(RenderingDevice *p_rd, const Size2i &p_s
 		return false;
 	}
 	if (!low_start_pipeline.is_valid()) {
-		Ref<RDShaderFile> start_file;
-		start_file.instantiate();
-		if (start_file->parse_versions_from_text(LOW_START_SHADER) == OK) {
-			low_start_shader = p_rd->shader_create_from_spirv(start_file->get_spirv_stages());
+		FlowPipelinesRD::Made start;
+		FlowPipelinesRD::Made blend;
+		low_failed = !FlowPipelinesRD::from_glsl(p_rd, { LOW_START_SHADER, "low resolution start" }, start) || !FlowPipelinesRD::from_glsl(p_rd, { LOW_BLEND_SHADER, "low resolution blend", false }, blend);
+		if (low_failed) {
+			return false;
 		}
-		Ref<RDShaderFile> blend_file;
-		blend_file.instantiate();
-		if (blend_file->parse_versions_from_text(LOW_BLEND_SHADER) == OK) {
-			low_blend_shader = p_rd->shader_create_from_spirv(blend_file->get_spirv_stages());
-		}
-		if (low_start_shader.is_valid()) {
-			low_start_pipeline = p_rd->compute_pipeline_create(low_start_shader);
-		}
-		low_failed = !low_start_pipeline.is_valid() || !low_blend_shader.is_valid();
-		ERR_FAIL_COND_V_MSG(low_failed, false, "PhysXFlowRenderEffect: the low resolution shaders failed to compile.");
+		low_start_shader = start.shader;
+		low_start_pipeline = start.pipeline;
+		low_blend_shader = blend.shader;
 	}
 	if (low_size == p_size && low_gas.is_valid()) {
 		return true;

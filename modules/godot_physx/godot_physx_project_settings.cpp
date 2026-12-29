@@ -49,6 +49,7 @@ void GodotPhysXProjectSettings::register_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/streaming/statics_per_step", PROPERTY_HINT_RANGE, U"0,65536,1,or_greater"), 1024);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/simulation/max_depenetration_velocity", PROPERTY_HINT_RANGE, "0,100,0.1,suffix:m/s"), 0.0);
 	// Limits on every PhysXFlow3D grid (0: none). Phones: sized by memory traffic (docs/ideas/physx-mobile.md, "Phone sizes").
+	GLOBAL_DEF("physics/physx_3d/flow/background_pipelines", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/max_blocks_limit", PROPERTY_HINT_RANGE, "0,16384,1,or_greater"), 0);
 	GLOBAL_DEF("physics/physx_3d/flow/max_blocks_limit.mobile", 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/mobile_resolution_divisor", PROPERTY_HINT_RANGE, "1,4,1"), 2);
