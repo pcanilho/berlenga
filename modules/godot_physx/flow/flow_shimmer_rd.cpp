@@ -305,6 +305,10 @@ constexpr uint32_t PARAMS_WORDS = 16 + 16 + 4 + 40 + 4 + 4 + 4 + 4 + 4 + 4;
 
 } // namespace
 
+void FlowShimmerRD::list_passes(LocalVector<FlowPipelinesRD::Pass> &r_passes) {
+	r_passes.push_back({ SHIMMER_SHADER, "heat shimmer" });
+}
+
 bool FlowShimmerRD::_ensure(RenderingDevice *p_rd) {
 	if (pipeline.is_valid()) {
 		return true;
@@ -313,17 +317,12 @@ bool FlowShimmerRD::_ensure(RenderingDevice *p_rd) {
 		return false;
 	}
 	failed = true;
-	Ref<RDShaderFile> file;
-	file.instantiate();
-	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(SHIMMER_SHADER) != OK, false, "PhysXFlow3D: heat shimmer shader failed to compile.");
-	Ref<RDShaderSPIRV> spirv = file->get_spirv();
-	ERR_FAIL_COND_V(spirv.is_null(), false);
-	const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);
-	ERR_FAIL_COND_V_MSG(!err.is_empty(), false, "PhysXFlow3D: heat shimmer shader: " + err);
-	shader = p_rd->shader_create_from_spirv(file->get_spirv_stages());
-	ERR_FAIL_COND_V(!shader.is_valid(), false);
-	pipeline = p_rd->compute_pipeline_create(shader);
-	ERR_FAIL_COND_V(!pipeline.is_valid(), false);
+	FlowPipelinesRD::Made made;
+	if (!FlowPipelinesRD::from_glsl(p_rd, { SHIMMER_SHADER, "heat shimmer" }, made)) {
+		return false;
+	}
+	shader = made.shader;
+	pipeline = made.pipeline;
 	RD::SamplerState linear;
 	linear.mag_filter = RD::SAMPLER_FILTER_LINEAR;
 	linear.min_filter = RD::SAMPLER_FILTER_LINEAR;
@@ -455,7 +454,9 @@ void FlowShimmerRD::free(RenderingDevice *p_rd) {
 	if (p_rd == nullptr) {
 		return;
 	}
-	for (RID *r : { &pipeline, &shader, &params_buffer, &linear_sampler, &point_sampler, &source_copy }) {
+	pipeline = RID(); // FlowPipelinesRD's, as its shader is.
+	shader = RID();
+	for (RID *r : { &params_buffer, &linear_sampler, &point_sampler, &source_copy }) {
 		if (r->is_valid()) {
 			p_rd->free_rid(*r);
 			*r = RID();

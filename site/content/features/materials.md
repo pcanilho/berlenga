@@ -55,9 +55,11 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 - Textures filter like raster (ray cones, anisotropic).
 - Even, tinted glass shadows.
 - `sun_visibility(world_position)` in spatial shaders returns the sun's shadow and cloud shadow at any point, as a 0 to 1 colour (raster, Forward+ and Mobile).
+- `render_mode sun_and_sky_in_vertex` in spatial shaders: on Mobile, `vertex()` takes the sun's light with its shadow (`vertex_sun_light()`) and the sky's (`vertex_sky_light()`, `vertex_sky_reflection()`), for thin or dense surfaces that need no light per pixel.
 - `sun_direction()` in spatial shaders gives the sun's world-space direction, and the fragment output `SUN_SHADOW` multiplies the sun's shadow (raster, Forward+ and Mobile).
 - `GROUND_BOUNCE` and `GROUND_SUN` in `fragment()` give a surface the light the ground round it reflects: the ground's albedo and share of the view, and the sun's share on it. `SKY_VISIBILITY` hides the sky's ambient light alone and leaves global illumination, lightmaps and probes as they are (raster, Forward+ and Mobile).
 - `OPAQUE_PREPASS_THRESHOLD` in `fragment()` picks which fragments of a `depth_prepass_alpha` material write depth (default 0.99), in all three renderers.
+- `DITHER_COORD` in `fragment()`: `FRAGCOORD.xy` for dither patterns. In a shadow pass it counts the light's own texels, so the pattern stays in place when a caster comes to rest or the cascades move (raster, Forward+ and Mobile).
 - Back-face normals in `vertex()`; `IN_SHADOW_PASS` in custom shaders; `SPECULAR_NORMAL` output, a separate normal for the specular lobe under path tracing.
 - `RAY_FOOTPRINT` in spatial shaders: under path tracing, reads the ray cone's width at the hit, to filter detail smaller than a pixel.
 - `ANISOTROPY` and `ANISOTROPY_FLOW` from custom shaders are path traced as anisotropic GGX.

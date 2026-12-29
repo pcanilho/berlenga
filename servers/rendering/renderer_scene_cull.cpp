@@ -4504,14 +4504,16 @@ bool RendererSceneCull::_lamp_shadow_begin(Instance *p_instance, RID p_shadow_at
 	job.moving_signature = 0;
 	job.animated_material_found = false;
 	job.mesh_instances.clear();
-	const real_t z_near = MIN(0.025f, job.radius);
+	const real_t z_near = MIN(RendererLightStorage::LAMP_SHADOW_NEAR, job.radius);
 	real_t texel_per_uv;
 	if (cube) {
 		job.projection.set_perspective(90, 1, z_near, job.radius);
+		job.shadow_projection = job.projection;
 		texel_per_uv = 4.0; // The cube is drawn at half the atlas slot: a face's 2 tangent units over half as many texels.
 	} else {
 		const real_t angle = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SPOT_ANGLE);
 		job.projection.set_perspective(angle * 2.0, 1.0, z_near, job.radius);
+		job.shadow_projection.set_perspective(angle * 2.0, 1.0, RSG::light_storage->shadow_atlas_get_spot_near(p_shadow_atlas, job.radius), job.radius);
 		texel_per_uv = 2.0 * Math::tan(Math::deg_to_rad(angle));
 	}
 	job.rigid = _rigid_shadow_pass_begin(job.rigid_pass, p_instance, job.transform, p_shadow_atlas, texel_per_uv, z_near);
@@ -4615,7 +4617,7 @@ void RendererSceneCull::_update_lamp_shadows(Scenario *p_scenario, uint32_t p_vi
 		perf_feature_add(PERF_LAMP_LAYERS_TOTAL, job.faces);
 		perf_feature_add(PERF_LAMP_LAYERS_KEPT_TOTAL, static_redraw ? 0 : job.faces);
 		for (uint32_t j = 0; j < job.faces; j++) {
-			RSG::light_storage->light_instance_set_shadow_transform(light->instance, job.projection, _lamp_face_transform(job, j), job.radius, 0, j, 0);
+			RSG::light_storage->light_instance_set_shadow_transform(light->instance, job.shadow_projection, _lamp_face_transform(job, j), job.radius, 0, j, 0);
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[job.first_pass + j];
 			shadow_data.light = light->instance;
 			shadow_data.pass = j;
@@ -7833,6 +7835,11 @@ bool RendererSceneCull::free(RID p_rid) {
 				_update_dirty_instance(instance);
 			}
 		};
+		if (instance->update_item.in_list()) {
+			// A node's own materials are freed before its instance, and one that was never drawn since they were set does
+			// not track them yet, so nothing cleared them here.
+			instance->materials.fill(RID());
+		}
 		settle();
 
 		// Out of the visibility tree both ways: a parent keeps raw pointers to its dependencies, so an instance freed

@@ -78,6 +78,7 @@ protected:
 	float cloud_sky_data[8] = {};
 	static RID _cloud_sky_texture(float r_data[8]);
 	RID _update_cloud_sky();
+	bool _has_cloud_sky() const { return cloud_sky_data[4] > 0.5f; } // as of the last _update_cloud_sky()
 	RendererRD::FSR *fsr = nullptr;
 	RendererRD::GSR *gsr = nullptr;
 	RendererRD::VRS *vrs = nullptr;
@@ -98,6 +99,7 @@ protected:
 	bool glow_bicubic_upscale = false;
 
 	bool use_physical_light_units = false;
+	uint64_t view_settings_held_frame = UINT64_MAX; // The last frame a view drew with old settings, whose new ones still compile.
 
 	////////////////////////////////
 

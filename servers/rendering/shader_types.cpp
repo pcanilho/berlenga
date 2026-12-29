@@ -274,6 +274,9 @@ ShaderTypes::ShaderTypes() {
 	// (path tracer). Reuse it for several choices by rescaling (Pharr et al. 2024, eq. 6).
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["STOCHASTIC_RANDOM"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["FRAGCOORD"] = constt(ShaderLanguage::TYPE_VEC4);
+	// What a dither goes by: FRAGCOORD.xy, and in a shadow pass the light's own texel, which stays in place when the caster
+	// goes between the shadow atlas and a kept layer (FRAGCOORD is the target's pixel there, so its dots would shift).
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["DITHER_COORD"] = constt(ShaderLanguage::TYPE_VEC2);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["FRONT_FACING"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["NORMAL"] = ShaderLanguage::TYPE_VEC3;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["TANGENT"] = ShaderLanguage::TYPE_VEC3;
@@ -481,6 +484,22 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].functions["light"].stage_functions["relief_sun_direction"] = func;
 	}
 
+	{
+		// The sun's and the sky's light at a point, for a material that lights itself in vertex() (render mode
+		// sun_and_sky_in_vertex): the Mobile renderer. Zero in the others, which keep the light in the fragment stage.
+		ShaderLanguage::StageFunctionInfo func;
+		func.skip_function = "fragment";
+		func.return_type = ShaderLanguage::TYPE_VEC3;
+		shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].stage_functions["vertex_sun_direction"] = func;
+		func.arguments.push_back(ShaderLanguage::StageFunctionInfo::Argument("world_position", ShaderLanguage::TYPE_VEC3));
+		shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].stage_functions["vertex_sun_light"] = func;
+		func.arguments.push_back(ShaderLanguage::StageFunctionInfo::Argument("normal", ShaderLanguage::TYPE_VEC3));
+		shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].stage_functions["vertex_sky_light"] = func;
+		func.arguments.write[1].name = "direction";
+		func.arguments.push_back(ShaderLanguage::StageFunctionInfo::Argument("roughness", ShaderLanguage::TYPE_FLOAT));
+		shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].stage_functions["vertex_sky_reflection"] = func;
+	}
+
 	// spatial render modes
 	{
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("blend"), "mix", "add", "sub", "mul", "premul_alpha", "oit" });
@@ -527,6 +546,8 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_opacity_albedo") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_thin_caster") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("thin_shadow_caster") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("half_resolution") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("sun_and_sky_in_vertex") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_blas"), { "auto", "refit", "rebuild" } });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("read") });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("write") });

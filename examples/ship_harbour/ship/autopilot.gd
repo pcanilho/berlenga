@@ -33,6 +33,14 @@ func is_sailing() -> bool:
 	return _clock >= _player_until
 
 
+## Forgets where the ship was, after it was put somewhere else.
+func start_over() -> void:
+	_mark = Vector3.INF
+	_mark_age = 0.0
+	_astern_left = 0.0
+	_player_until = _clock
+
+
 func _physics_process(delta: float) -> void:
 	_clock += delta
 	ship.throttle = cruise

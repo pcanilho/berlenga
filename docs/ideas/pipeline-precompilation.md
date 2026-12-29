@@ -449,6 +449,23 @@ Built: `ShaderReplacement` (scene/resources), used by `ShaderMaterial.set_shader
 Until then the old shader draws, and `get_rendering_not_ready_reasons()` says so, so stills and loading screens wait.
 Movie writing switches at once: each of its frames has to show what was asked for in it.
 
+**Dropped while it compiles** (28 Dec). Freeing a shader waits for its compiles. When a change was asked for again before
+the last one was ready, the main thread freed the half-made shader and waited: 2 to 3 s in the ship demo on an iPhone,
+where the sea's constants changed on the way. Now `ShaderReplacement` keeps itself from `start()` until its shaders are
+compiled, wanted or not, and only then lets go of them. A dropped shader's compile runs to its end in the background, as
+it did before. It asks for no pipelines, unless it was dropped after they were asked for.
+
+**The sky's tables** (28 Dec). A truly cold first start on the 4090 stood still for 4.7 and 2.1 s in the canvas renderer: the
+first drawing of something offscreen waited for a pipeline that had been compiling for 7 and 3.5 s. In software, with
+`PIPELINE_STALL_LOG=1`, the long one is the weather's sky visibility table (8.6 s of the 8.7), a canvas shader of 41,500
+characters that `WeatherMap3D` draws into a texture. That these are the 4090's two is a guess from the renderer, the format
+and the moment; the log now prints the shader's first line, so the next cold start names them.
+- `WeatherMap3D` asks for the four tables' shaders through `ShaderReplacement` (Unreal's rule above: hold the new thing back
+  until its pipelines are there). The sky has a way to draw without each table and uses it until then.
+- "Ready" now covers canvas shaders too: `RendererCanvasRenderRD::is_shader_compiling()`.
+- The two sky visibility textures share one shader, which compiled twice.
+- A weather that stands still (paused, or its process mode off) takes no table up until it runs again.
+
 Nothing stands in for the new shader's materials while it compiles: a hidden material on it was tried first, and the
 pass that updates materials waited for the compile, the very freeze this is for (5.1 of 5.8 s in the test).
 
@@ -676,3 +693,63 @@ screen ending at the first "ready". Longest wait of a draw for its pipeline in t
 
 The still is the same to the byte with and without SSAO, and in Mobile. With TAA it differs less than two runs of the same
 build do. The 31.5 s case has not been timed again on the 4090 yet.
+
+## Reading a shader's text (28 Dec)
+
+A first start of the valley on the 4090 spent 12.7 s in `shader_set_code` and 12.2 s in `shader_set_code_rt`, 101 calls
+each, on the main thread: about 120 ms per call. This part runs on every start, cold or warm, because no cache holds the
+text's parse. (31 of the calls were one ground shader being written again and again, fixed separately.) A sampling
+profile of the 430,000 character ground shader showed where the time went, and none of it was the language itself:
+
+- Each identifier was built one character at a time, then compared with every keyword in turn. Now it is cut out in one
+  piece and looked up in a hash table.
+- The parser peeks and steps back, and read most tokens twice or more. The last four tokens are kept.
+- Each function call compared its name with all built-in overloads, twice. The first overload now comes from a hash table,
+  and a name that isn't built in skips the search.
+
+Samples in the text compiler, 25 compiles, twice each: 1,068 before, 554 after. Checked by damaging real shaders in 1,500
+seeded ways: every message and line number is the same as before. The compiled shaders of the crowds scene and the ground
+have the same cache keys (303 files). What is left is mostly string building in `_dump_node_code`, and the second
+compile for the `RT` text, which also runs when nothing is path traced, because each surface asks for its result.
+
+## Settings changed while the game runs (29 Dec)
+
+Mobile only. MSAA, a first compositor effect, glow, ambient occlusion or another 3D scale change the framebuffers a view
+draws into, and with them the pipeline of every surface. The first frame after such a change waited for all of them.
+
+The usual answer is to have a pipeline before it is drawn with: Unreal's PSO precaching skips or delays a draw whose
+pipeline still compiles, Unity's graphics state collections warm a recorded list up behind a loading screen. Here the
+whole view waits, not single draws: it keeps the settings it has until the new ones' pipelines are there.
+
+- `RenderForwardMobile` holds what a view drew with last (`Drawn`) against what its settings ask for (`needs_with()`), both
+  as `GlobalPipelineData`, the same description that precompilation works from.
+- What is missing is compiled at low priority, the surfaces in view first, then those of the rest of the world
+  (`_view_pipelines_ready()`). The view switches when all in view is ready, and up to 3 s later while the rest compiles: a
+  turn of the camera would else show it.
+- New effects are left out meanwhile. A compositor effect is not called, and
+  `RenderingServer.get_rendering_not_ready_reasons()` reports pipelines compiling.
+- MSAA and the scaling mode decide the view's textures, so `RendererViewport` keeps the old buffers and tries again each
+  frame (`RenderSceneBuffers::is_ready_for()`).
+- A setting taken back before it was ready is never drawn.
+- Switched at once, as before: a viewport drawn once, a run with a fixed frame rate (`--fixed-fps`, `--write-movie`), a
+  view whose first frame this is, and a change of size.
+
+One miss came up on the way: MSAA with a resolved depth buffer and no shading rate image (depth of field, a material that
+reads the depth) has a framebuffer format of its own, which was never precompiled (`PIPELINE_VRS_NONE_DEPTH_RESOLVE`).
+
+Checked with docs/bench/settings_no_freeze on lavapipe with a warm driver cache, 60 materials. Longest frame, in ms:
+
+| Change | Before | After |
+|---|---|---|
+| MSAA | 6,070 | 236 |
+| A compositor effect | 6,632 | 296 |
+| Glow | 6,107 | 239 |
+| Ambient occlusion | 6,645 | 317 |
+| 3D scale 0.5 | not run | 239 |
+| MSAA, effect, glow and ambient occlusion at once | not run | 326 |
+
+The new setting shows after about 15 s here, against 9 to 11 s when the frame waited. The picture afterwards is the same to
+the pixel as in a launch that had the setting from its first frame. What is left is the effects' own few pipelines. Not
+timed on a phone yet.
+
+Forward+ still waits when MSAA changes (10 s in the same test). The other changes cost it nothing there.

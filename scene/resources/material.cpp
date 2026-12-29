@@ -2340,6 +2340,11 @@ void BaseMaterial3D::_update_shader() {
 	if (transparency == TRANSPARENCY_ALPHA_DEPTH_PRE_PASS) {
 		code += ", depth_prepass_alpha";
 	}
+	// (What the render mode takes: a blended surface that writes no depth or stencil.)
+	const bool blended = blend_mode == BLEND_MODE_ADD ? transparency == TRANSPARENCY_DISABLED || transparency == TRANSPARENCY_ALPHA : transparency == TRANSPARENCY_ALPHA && (blend_mode == BLEND_MODE_MIX || blend_mode == BLEND_MODE_PREMULT_ALPHA);
+	if (flags[FLAG_HALF_RESOLUTION] && blended && depth_draw_mode != DEPTH_DRAW_ALWAYS && stencil_mode == STENCIL_MODE_DISABLED && !flags[FLAG_USE_POINT_SIZE]) {
+		code += ", half_resolution";
+	}
 
 	// Although it's technically possible to do alpha antialiasing without using alpha hash or alpha scissor,
 	// it is restricted in the base material because it has no use, and abusing it with regular Alpha blending can
@@ -3439,7 +3444,7 @@ void fragment() {)";
 		const vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
 		float fade = clamp(smoothstep(distance_fade_min, distance_fade_max, fade_distance), 0.0, 1.0);
 		// Use a hard cap to prevent a few stray pixels from remaining when past the fade-out distance.
-		if (fade < 0.001 || fade < fract(magic.z * fract(dot(FRAGCOORD.xy, magic.xy)))) {
+		if (fade < 0.001 || fade < fract(magic.z * fract(dot(DITHER_COORD, magic.xy)))) {
 			discard;
 		}
 	}
@@ -7896,6 +7901,7 @@ void BaseMaterial3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "depth_draw_mode", PROPERTY_HINT_ENUM, "Opaque Only,Always,Never"), "set_depth_draw_mode", "get_depth_draw_mode");
 	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "no_depth_test"), "set_flag", "get_flag", FLAG_DISABLE_DEPTH_TEST);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "depth_test", PROPERTY_HINT_ENUM, "Default,Inverted"), "set_depth_test", "get_depth_test");
+	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "half_resolution"), "set_flag", "get_flag", FLAG_HALF_RESOLUTION);
 
 	ADD_GROUP("Shading", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "shading_mode", PROPERTY_HINT_ENUM, "Unshaded,Per-Pixel,Per-Vertex"), "set_shading_mode", "get_shading_mode");
@@ -8254,6 +8260,7 @@ void BaseMaterial3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(FLAG_DISABLE_SPECULAR_OCCLUSION);
 	BIND_ENUM_CONSTANT(FLAG_USE_Z_CLIP_SCALE);
 	BIND_ENUM_CONSTANT(FLAG_USE_FOV_OVERRIDE);
+	BIND_ENUM_CONSTANT(FLAG_HALF_RESOLUTION);
 	BIND_ENUM_CONSTANT(FLAG_MAX);
 
 	BIND_ENUM_CONSTANT(DIFFUSE_BURLEY);

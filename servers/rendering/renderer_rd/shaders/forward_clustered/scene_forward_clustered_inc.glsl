@@ -244,6 +244,11 @@ bool sc_bake_pass() {
 	return ((sc_packed_1() >> 29) & 1U) != 0;
 }
 
+// A lamp's shadow whose casters are clamped to its near plane: what lies closer than 2.5 cm (LAMP_SHADOW_NEAR) goes here.
+bool sc_shadow_near_cut() {
+	return ((sc_packed_1() >> 30) & 1U) != 0;
+}
+
 // The camera cut-out cannot reach this draw: CAMERA_CUTOUT_REACH is false and its discard compiles out.
 bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;
@@ -326,15 +331,17 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_USE_VOXEL_GI (1 << 10)
 #define INSTANCE_FLAGS_PARTICLES (1 << 11)
 // Single-pass cascades: the cascade of an instance (bits 0-1, free since the stride left the flags), or for a GPU-culled
-// MultiMesh draw (bit 16, as particle trails only use those bits for particles) its records' cascades are in its list.
+// MultiMesh draw (bit 2) its records' cascades are in its list. Bit 2 also marks indirect MultiMeshes, which have no cull
+// list, so read it with one only. Bits 16-23 hold an animated MultiMesh's bone count, as a particle's trail.
 #define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 0
 #define INSTANCE_FLAGS_SHADOW_VIEW_MASK 3
-#define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 16)
+#define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 2)
 // A lone mesh drawn by its clusters for the visibility resolve (docs/ideas/software-raster.md): each cluster's draw
 // carries its first triangle as its first instance (multimesh_cull.glsl, MODE_CLUSTER_FILL), not an instance offset.
 // Bit 17, as particle trails only use bits 16-23 for MultiMeshes and particles.
 #define INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE (1 << 17)
-// A raster dice mesh's draw (never particles, as bit 16; 17 is PR 564's CLUSTER_TRIANGLE_BASE): DISPLACEMENT_SPACING from the scene's dice spacing.
+// A raster dice mesh's draw: DISPLACEMENT_SPACING from the scene's dice spacing. Lone meshes only, as bit 17: on particles and
+// MultiMeshes the bit belongs to the trail's or the bones' count, so read it with !sc_multimesh().
 #define INSTANCE_FLAGS_DICED (1 << 18)
 // draw_call.assembly_band_base of a MultiMesh copy's dice mesh draw (never a mesh part's): its instance is shared with
 // the undiced copies, so the draw says it.

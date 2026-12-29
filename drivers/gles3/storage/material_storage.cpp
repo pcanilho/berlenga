@@ -1349,6 +1349,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["VIEWPORT_SIZE"] = "scene_data_block.data.viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
+		actions.renames["DITHER_COORD"] = "gl_FragCoord.xy";
 		actions.renames["FRONT_FACING"] = "gl_FrontFacing";
 		actions.renames["NORMAL_MAP"] = "normal_map";
 		actions.renames["NORMAL_MAP_DEPTH"] = "normal_map_depth";
@@ -1405,6 +1406,10 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["sun_visibility"] = "sun_visibility";
 		actions.renames["sun_direction"] = "sun_direction";
 		actions.renames["relief_sun_direction"] = "relief_sun_direction";
+		actions.renames["vertex_sun_direction"] = "vertex_sun_direction";
+		actions.renames["vertex_sun_light"] = "vertex_sun_light";
+		actions.renames["vertex_sky_light"] = "vertex_sky_light";
+		actions.renames["vertex_sky_reflection"] = "vertex_sky_reflection";
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
 		actions.renames["GROUND_BOUNCE"] = "ground_bounce";
 		actions.renames["GROUND_SUN"] = "ground_sun";

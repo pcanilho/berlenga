@@ -247,6 +247,24 @@ bool sc_use_ssao() {
 	return (sc_packed_3() & 2U) != 0;
 }
 
+#ifdef SUN_AND_SKY_IN_VERTEX
+#define FIRST_DIRECTIONAL_LIGHT 1u // The material's vertex() has the first one's light (vertex_sun_light()).
+#else
+#define FIRST_DIRECTIONAL_LIGHT 0u
+#endif
+
+#ifdef SUN_AND_SKY_IN_VERTEX
+// Whether the material's vertex() takes the sky's light: not where a lightmap, SDFGI, a reflection probe or ambient
+// occlusion changes it at each pixel. Both stages must agree.
+bool sc_sky_in_vertex() {
+#ifdef USE_LIGHTMAP
+	return false;
+#else
+	return !sc_use_sdfgi() && !sc_use_ssao() && sc_reflection_probes(8) == 0u;
+#endif
+}
+#endif
+
 // Screen-space sun shadows (rendering/lights_and_shadows/mobile/screen_space_shadows), from the depth prepass.
 bool sc_use_screen_space_shadows() {
 	return (sc_packed_3() & 4U) != 0;
@@ -291,6 +309,22 @@ uint sc_instance_state_per() {
 bool sc_bake_pass() {
 	return (sc_packed_3() & 2097152U) != 0;
 }
+
+// Drawn at half the size each way (render_mode half_resolution): the depth copy has four pixels to this one.
+bool sc_half_size() {
+	return (sc_packed_3() & 4194304U) != 0;
+}
+
+// A lamp's shadow whose casters are clamped to its near plane: what lies closer than 2.5 cm (LAMP_SHADOW_NEAR) goes here.
+bool sc_shadow_near_cut() {
+	return (sc_packed_3() & 8388608U) != 0;
+}
+
+// No clouds over the scene: no directional light has a projector and there is no cloud sky map (cloud_sky_inc.glsl).
+bool sc_clouds_off() {
+	return (sc_packed_3() & 16777216U) != 0;
+}
+#define CLOUDS_OFF sc_clouds_off()
 
 // A mesh part (draw_call.assembly).
 bool sc_assembly() {

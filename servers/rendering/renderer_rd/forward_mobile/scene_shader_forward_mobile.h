@@ -175,7 +175,10 @@ public:
 				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
 				uint32_t assembly : 1; // A mesh part (draw_call.assembly).
 				uint32_t bake_pass : 1; // render_material()'s bake pass (IN_BAKE_PASS), which needs none of the material's code for the view.
-				uint32_t padding_3 : 10;
+				uint32_t half_size : 1; // Drawn at half the size each way (render_mode half_resolution): the depth copy has four pixels to this one.
+				uint32_t shadow_near_cut : 1; // A lamp's view with casters before its near plane (PipelineKey::clamp_depth): drops what LAMP_SHADOW_NEAR would.
+				uint32_t clouds_off : 1; // No directional light has a projector and there is no cloud sky map (cloud_sky_inc.glsl returns 1).
+				uint32_t padding_3 : 7;
 			};
 		};
 	};
@@ -244,6 +247,7 @@ public:
 			uint32_t render_pass = 0;
 			uint32_t wireframe = false;
 			uint32_t ubershader = false;
+			uint32_t clamp_depth = 0; // A lamp's shadow with casters before its near plane (RenderGeometryInstanceBase::shadow_view_has_near_casters()).
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_32(vertex_format_id);
@@ -257,7 +261,7 @@ public:
 				h = hash_murmur3_one_32(version, h);
 				h = hash_murmur3_one_32(render_pass, h);
 				h = hash_murmur3_one_32(wireframe, h);
-				h = hash_murmur3_one_32(ubershader, h);
+				h = hash_murmur3_one_32(ubershader | (clamp_depth << 1), h);
 				return hash_fmix32(h);
 			}
 		};
@@ -307,6 +311,7 @@ public:
 		bool uses_tangent = false;
 		bool writes_tangent = false;
 		bool uses_particle_trails = false;
+		bool half_resolution = false; // render_mode half_resolution, on a surface that can be drawn so (HalfSizeBlend).
 		bool thin_shadow_caster = false; // Its pixels are marked for the screen-space sun shadows (ScreenSpaceShadows).
 		bool uses_normal_map = false;
 		bool uses_bent_normal_map = false;
@@ -324,6 +329,7 @@ public:
 		bool uses_screen_texture_mipmaps = false;
 		bool uses_time = false;
 		bool uses_vertex_time = false;
+		bool uses_vertex_previous_frame = false; // vertex() tells last frame's call apart: it may move without TIME.
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;
 		bool uses_world_coordinates = false;

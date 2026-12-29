@@ -80,7 +80,11 @@
 #define RT_CAUSTICS_VOLUME_RES 256u
 #define RT_CAUSTICS_VOLUME_SLOT_UINTS (RT_CAUSTICS_VOLUME_RES * RT_CAUSTICS_VOLUME_RES * 4u)
 #define RT_CAUSTICS_VOLUME_BASE RT_CAUSTICS_UINTS
-#define RT_CAUSTICS_VOLUME_UINTS (RT_CAUSTICS_VOLUME_BASE + 3u * RT_CAUSTICS_VOLUME_SLOT_UINTS) // must match RT_CAUSTICS_VOLUME_UINTS (render_raytracing.h)
+// The medium the camera is in (rendering/pathtracing/camera_medium_once, rt_camera_medium_sample()), three slots as the
+// maps, 4 uints a slot: which samples of the near plane found air, which a medium, that medium's code and scattering.
+#define RT_CAUSTICS_CAMERA_BASE (RT_CAUSTICS_VOLUME_BASE + 3u * RT_CAUSTICS_VOLUME_SLOT_UINTS)
+#define RT_CAUSTICS_CAMERA_SAMPLES 9u // 3 x 3 over the near plane
+#define RT_CAUSTICS_VOLUME_UINTS (RT_CAUSTICS_CAMERA_BASE + 3u * 4u) // must match RT_CAUSTICS_VOLUME_UINTS (render_raytracing.h)
 #define RT_CAUSTICS_VOLUME_DEPTH 2.0 // metres below the surface (along the sun) the column map is taken at
 #define RT_CAUSTICS_VOLUME_FADE_START 3.0 // shafts fade to the plain sun from 3 to 8 map depths down, where the
 #define RT_CAUSTICS_VOLUME_FADE_END 8.0 // sun's disc has blurred the pattern (as the raster shafts and bed caustics)
@@ -97,7 +101,8 @@ rt_caustics;
 
 // RT_PARAM_CAUSTICS_STATE: 0 off, else 1 + the slot written this frame + 4 when last frame's is valid
 // + 8 times (the cascades in use - 1) + 32 with the column map (light shafts) + 64 with photons by need
-// + 128 with lookups by tile.
+// + 128 with lookups by tile + 256 with the camera's medium found once a frame
+// + 512 with the radiance cache under caustics.
 bool rt_caustics_enabled() {
 	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA)) {
 		return false;
@@ -129,6 +134,12 @@ bool rt_caustics_volume_enabled() {
 // under them keeps the plain sun, which is what the ratio of 1 from dry photons gave it.
 bool rt_caustics_by_need() {
 	return ((uint(get_rt_param(RT_PARAM_CAUSTICS_STATE)) - 1u) & 64u) != 0u;
+}
+
+// The camera's medium found once a frame (rendering/pathtracing/camera_medium_once), not by every pixel.
+bool rt_camera_medium_once() {
+	return rt_caustics_enabled() && ((uint(get_rt_param(RT_PARAM_CAUSTICS_STATE)) - 1u) & 256u) != 0u &&
+			uint(rt_caustics.data.length()) >= RT_CAUSTICS_VOLUME_UINTS;
 }
 
 // Lookups by tile (rendering/pathtracing/caustics_lookup_by_tile): most hits lie where no photon landed, and found that
@@ -457,6 +468,20 @@ float rt_caustics_ratio(vec3 p) {
 bool rt_caustics_covers(vec3 p) {
 	float ratio = rt_caustics_lookup(p);
 	return ratio >= 0.0 && ratio != 1.0;
+}
+
+// Whether the lines at p keep a path of p_flags from ending in the radiance cache. Not after a diffuse bounce or a
+// scattering event in water (rendering/pathtracing/radiance_cache_under_caustics): such a path gathers light from all round,
+// so what reaches the eye is the lines' mean over a footprint of at least half a cell, and that is what a cell holds.
+bool rt_caustics_bar_cache(vec3 p, uint p_flags) {
+	if (rt_ray_is_diffuse(p_flags) && ((uint(get_rt_param(RT_PARAM_CAUSTICS_STATE)) - 1u) & 512u) != 0u) {
+		return false;
+	}
+	const bool covered = rt_caustics_covers(p);
+	if (covered) {
+		rt_leaf_count(RT_LEAF_COUNT_CACHE_BARRED);
+	}
+	return covered;
 }
 
 

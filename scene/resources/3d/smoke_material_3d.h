@@ -39,12 +39,13 @@ class SmokeMaterial3D : public Material {
 	bool flipbook_loop = false;
 	bool frame_blending = true;
 	bool billboard = true;
+	bool half_resolution = false;
 	float soft_particles_distance = 0.0f;
 
 	// The shader per (billboard, soft particles).
 	static Mutex shader_mutex;
-	static RID shaders[4];
-	int _shader_index() const { return (billboard ? 1 : 0) | (soft_particles_distance > 0.0f ? 2 : 0); }
+	static RID shaders[8];
+	int _shader_index() const { return (billboard ? 1 : 0) | (soft_particles_distance > 0.0f ? 2 : 0) | (half_resolution ? 4 : 0); }
 	static void _update_shader(int p_index);
 	mutable int shader_set = -1;
 	void _set_param(const StringName &p_name, const Variant &p_value);
@@ -74,6 +75,8 @@ public:
 	bool get_frame_blending() const;
 	void set_billboard(bool p_enable);
 	bool get_billboard() const;
+	void set_half_resolution(bool p_enable);
+	bool get_half_resolution() const;
 	void set_soft_particles_distance(float p_distance);
 	float get_soft_particles_distance() const;
 

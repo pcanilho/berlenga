@@ -2210,7 +2210,7 @@ bool rt_rc_end_before_material_lookup(HitData h, uint flags) {
 	// Short segments look in smaller cells (rt_rc_cell_size_for()).
 	float reach = every ? max(gl_HitTEXT, payload_cone_width(payload, rt_cone_eye_width()) + rt_cone_spread_angle() * gl_HitTEXT) : gl_HitTEXT;
 	float cell = rt_rc_cell_size_for(h.hit_pos, reach);
-	if (bounces == 0u || (!every && bounces != 1u) || reach < 0.5 * cell || rt_caustics_covers(h.hit_pos)) {
+	if (bounces == 0u || (!every && bounces != 1u) || reach < 0.5 * cell || rt_caustics_bar_cache(h.hit_pos, flags)) {
 		return false;
 	}
 	rt_rc_pre_tried = true;
@@ -2251,6 +2251,7 @@ bool rt_rc_end_before_material(HitData h) {
 	if (!rt_orca_end_before_material(h, flags) && !rt_rc_end_before_material_lookup(h, flags)) {
 		return false;
 	}
+	rt_leaf_count(RT_LEAF_COUNT_CACHE_ENDS);
 	vec3 radiance, throughput;
 	rt_rc_end_unpack(radiance, throughput);
 	if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {

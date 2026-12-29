@@ -247,7 +247,7 @@ class PhysXHair3D : public Node3D {
 	bool built = false;
 	bool build_pending = false;
 
-	static Ref<Shader> render_shaders[2]; // Godot standard lighting, hair shading
+	static Ref<Shader> render_shaders[3]; // Godot standard lighting, hair shading, hair shading with light per strand point
 	static Ref<Shader> card_shaders[2];
 	static Ref<Shader> snow_shader;
 	// The strands' copy drawn only into the shadow maps (cast_hair_shadows).

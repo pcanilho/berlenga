@@ -444,7 +444,7 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	_ahead_finish();
 	const GroundHeightQuery q = _height_query();
 	LocalVector<float> next;
-	LocalVector<Vector2> next_relief;
+	LocalVector<Vector4> next_relief;
 	next.resize(p_n * p_n);
 	next_relief.resize(p_n * p_n);
 	const bool keep = ground_valid && ground_n == p_n;
@@ -465,11 +465,11 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 			const int sx = x + d.x;
 			const int sz = z + d.y;
 			float h;
-			Vector2 rl;
+			Vector4 rl;
 			uint8_t none = 0;
 			if (keep && sx >= 0 && sz >= 0 && sx < p_n && sz < p_n && !(keep_lack && ground_lack[sz * p_n + sx])) {
 				h = ground[sz * p_n + sx];
-				rl = keep_relief ? ground_relief[sz * p_n + sx] : Vector2();
+				rl = keep_relief ? ground_relief[sz * p_n + sx] : Vector4();
 				fresh[z * p_n + x] = 0;
 			} else {
 				fresh[z * p_n + x] = 1;
@@ -485,7 +485,7 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 				}
 				if (!Math::is_finite(h)) {
 					h = fallback;
-					rl = Vector2();
+					rl = Vector4();
 					none = 1;
 				}
 			}
@@ -687,8 +687,57 @@ void GroundSurface3D::_ground_changed() {
 		height_image->set_data(p_n, p_n, false, Image::FORMAT_RF, bytes);
 		height_texture->update(height_image);
 	}
+	_update_relief_scale();
 	_update_land_normals();
 	fine_mesh.ground_dirty = true;
+}
+
+// How far the landscape's reliefs may push the patch out at each lattice point (Landscape3D::_cliff_scale_limit and
+// _bank_scale_limit, read with the heights), for the patch's vertex stage (TerrainMaterial3D tm_cl_scale). Worked out there it
+// was eleven samples of the relief a vertex, in every pass, of the sixteen a vertex took.
+void GroundSurface3D::_update_relief_scale() {
+	const int n = ground_n;
+	if (!material.is_valid() || !material->is_class("TerrainMaterial3D") || (int)ground_relief.size() != n * n) {
+		return;
+	}
+	Vector<uint8_t> bytes;
+	bytes.resize(n * n * 4);
+	uint16_t *w = reinterpret_cast<uint16_t *>(bytes.ptrw());
+	const uint16_t none = Math::make_half_float(100.0f); // past any relief: nothing eased
+	for (int i = 0; i < n * n * 2; i++) {
+		w[i] = none;
+	}
+	for (int i = 0; i < n * n; i++) {
+		const Vector4 &r = ground_relief[i];
+		for (int k = 0; k < 2; k++) {
+			const float v = k == 0 ? r.z : r.w;
+			if (!(v > 0.0f)) {
+				continue;
+			}
+			const uint16_t half = Math::make_half_float(MIN(v, 100.0f)); // (positive halves order as their bits)
+			w[i * 2 + k] = half;
+			// A point beside it without that relief: the ground between the two takes this one's.
+			const int x = i % n;
+			const int z = i / n;
+			for (int j = MAX(z - 1, 0); j <= MIN(z + 1, n - 1); j++) {
+				for (int h = MAX(x - 1, 0); h <= MIN(x + 1, n - 1); h++) {
+					const Vector4 &b = ground_relief[j * n + h];
+					if (!((k == 0 ? b.z : b.w) > 0.0f)) {
+						uint16_t &to = w[(j * n + h) * 2 + k];
+						to = MIN(to, half);
+					}
+				}
+			}
+		}
+	}
+	if (relief_scale_image.is_null() || relief_scale_image->get_width() != n) {
+		relief_scale_image = Image::create_from_data(n, n, false, Image::FORMAT_RGH, bytes);
+		relief_scale_texture = ImageTexture::create_from_image(relief_scale_image);
+		globals_published = false;
+	} else {
+		relief_scale_image->set_data(n, n, false, Image::FORMAT_RGH, bytes);
+		relief_scale_texture->update(relief_scale_image);
+	}
 }
 
 // The landscape's ENO and central-difference normals (Landscape3D::_normal_at, _normal_central_at) at its grid nodes
@@ -5372,7 +5421,7 @@ void GroundSurface3D::_look_ahead(const Vector3 &p_at, float p_delta) {
 	if (!ahead_valid || ahead_origin != go || ahead_n != an || ahead_way != way || ahead_from != ground_origin) {
 		// What was foretold already and is wanted here too stays.
 		LocalVector<float> was_ground;
-		LocalVector<Vector2> was_relief;
+		LocalVector<Vector4> was_relief;
 		LocalVector<uint8_t> was_have;
 		const int was_n = ahead_valid ? ahead_n : 0;
 		const Vector2i was = go - ahead_origin;
@@ -5670,6 +5719,9 @@ void GroundSurface3D::_publish() {
 	if (land_texture.is_null()) {
 		_update_land_normals();
 	}
+	if (relief_scale_texture.is_valid()) {
+		_set_global("ground_deform_relief_scale", relief_scale_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
+	}
 	_set_global("ground_deform_land_n", land_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 	_set_global("ground_deform_land_rect", land_rect, RSE::GLOBAL_VAR_TYPE_VEC4);
 	_publish_near();
@@ -5677,7 +5729,7 @@ void GroundSurface3D::_publish() {
 	// through every print and every step of the field.
 	static const StringName fields[] = {
 		"ground_deform_map", "ground_deform_height", "ground_deform_rect", "ground_deform_height_rect", "ground_deform_skirt",
-		"ground_deform_land_n", "ground_deform_land_rect", "ground_deform_near_map", "ground_deform_near_rect"
+		"ground_deform_land_n", "ground_deform_land_rect", "ground_deform_relief_scale", "ground_deform_near_map", "ground_deform_near_rect"
 	};
 	const Rect2 reach = patch_far ? Rect2() : r.grow(GLOBAL_REACH_MARGIN);
 	for (const StringName &name : fields) {

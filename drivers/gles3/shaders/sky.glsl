@@ -42,14 +42,14 @@ in vec2 uv_interp;
 
 uniform samplerCube radiance; //texunit:-2
 #ifdef USE_CUBEMAP_PASS
-uniform samplerCube half_res; //texunit:-2
-uniform samplerCube quarter_res; //texunit:-3
+uniform samplerCube half_res; //texunit:-3
+uniform samplerCube quarter_res; //texunit:-4
 #elif defined(USE_MULTIVIEW)
-uniform sampler2DArray half_res; //texunit:-2
-uniform sampler2DArray quarter_res; //texunit:-3
+uniform sampler2DArray half_res; //texunit:-3
+uniform sampler2DArray quarter_res; //texunit:-4
 #else
-uniform sampler2D half_res; //texunit:-2
-uniform sampler2D quarter_res; //texunit:-3
+uniform sampler2D half_res; //texunit:-3
+uniform sampler2D quarter_res; //texunit:-4
 #endif
 
 layout(std140) uniform GlobalShaderUniformData { //ubo:1
@@ -114,8 +114,7 @@ vec4 sky_quarter_res_table(vec2 p_uv) {
 	return vec4(0.0);
 }
 
-#GLOBALS
-
+// Before the sky shader's own functions, which may read them.
 #ifdef USE_CUBEMAP_PASS
 #define AT_CUBEMAP_PASS true
 #else
@@ -133,6 +132,8 @@ vec4 sky_quarter_res_table(vec2 p_uv) {
 #else
 #define AT_QUARTER_RES_PASS false
 #endif
+
+#GLOBALS
 
 #ifdef USE_MULTIVIEW
 layout(std140) uniform MultiviewData { // ubo:12
@@ -217,6 +218,7 @@ void main() {
 	cube_normal = normalize(cube_normal);
 
 	vec2 uv = gl_FragCoord.xy; // uv_interp * 0.5 + 0.5;
+	vec2 pass_uv = uv_interp * 0.5 + 0.5; // the same place in the half and quarter resolution passes
 
 	vec2 panorama_coords = vec2(atan2_approx(cube_normal.x, -cube_normal.z), acos_approx(cube_normal.y));
 
@@ -243,16 +245,16 @@ void main() {
 #else
 #ifdef USES_HALF_RES_COLOR
 #ifdef USE_MULTIVIEW
-	half_res_color = textureLod(half_res, vec3(uv, ViewIndex), 0.0);
+	half_res_color = textureLod(half_res, vec3(pass_uv, ViewIndex), 0.0);
 #else
-	half_res_color = textureLod(half_res, uv, 0.0);
+	half_res_color = textureLod(half_res, pass_uv, 0.0);
 #endif
 #endif
 #ifdef USES_QUARTER_RES_COLOR
 #ifdef USE_MULTIVIEW
-	quarter_res_color = textureLod(quarter_res, vec3(uv, ViewIndex), 0.0);
+	quarter_res_color = textureLod(quarter_res, vec3(pass_uv, ViewIndex), 0.0);
 #else
-	quarter_res_color = textureLod(quarter_res, uv, 0.0);
+	quarter_res_color = textureLod(quarter_res, pass_uv, 0.0);
 #endif
 #endif
 #endif
@@ -260,6 +262,15 @@ void main() {
 	{
 #CODE : SKY
 	}
+
+#if defined(USE_HALF_RES_PASS) || defined(USE_QUARTER_RES_PASS)
+	// A part of the sky, kept as the shader wrote it: the pass that reads it (HALF_RES_COLOR, QUARTER_RES_COLOR) applies the
+	// energy, the environment's fog and the tonemapping, once.
+#if !defined(DISABLE_FOG) && !defined(USE_CUBEMAP_PASS)
+	color = mix(color, custom_fog.rgb, custom_fog.a);
+#endif
+	frag_color = vec4(color, alpha);
+#else
 
 	// Convert to Linear for tonemapping so color matches scene shader better
 	color = srgb_to_linear(color);
@@ -292,4 +303,5 @@ void main() {
 #ifdef USE_DEBANDING
 	frag_color.rgb += interleaved_gradient_noise(gl_FragCoord.xy) * sky_energy_multiplier * luminance_multiplier;
 #endif
+#endif // !USE_HALF_RES_PASS && !USE_QUARTER_RES_PASS
 }

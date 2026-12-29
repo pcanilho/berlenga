@@ -9,10 +9,12 @@
 #   check.queue_free()
 #
 # Nothing quits, and no setting of the app stays changed. Each mode runs twice, the second time in reverse order, so that a
-# phone that warms up slows them alike. About 10 seconds for two modes at 60 fps, and the shaders' first compiling.
+# phone that warms up slows them alike. About 20 seconds for two modes in two scenes at 60 fps, and the shaders' first compiling.
 #
 # Then a still view of each mode, at a fixed size, against the same view at twice the size: how close it is soon after it
-# starts and once it has settled. A temporal upscaler that gets the right jitter ends well above bilinear scaling.
+# starts and once it has settled. A temporal upscaler that gets the right jitter ends well above bilinear scaling. Then a
+# panning view with things that move in it, each picture against the same frame at twice the size: a trail or a wrong motion
+# vector ends below bilinear scaling.
 extends Node
 
 ## Of main.gd's --mode. "off" is the full size.
@@ -20,24 +22,34 @@ var modes := PackedStringArray(["off", "metalfx"])
 var scale := 0.6
 ## Of the picture; zero takes the screen's.
 var size := Vector2i()
+## Also times each mode with main.gd's --heavy: on a fast phone the plain scene is so cheap that no upscaler can pay for itself.
+var heavy := true
+## A folder, such as "user://": the compared pictures are saved there as upscaling_<mode>_still.png and _pan.png.
+var save_to := ""
 ## Other arguments of main.gd, such as {"move": "walk"}.
 var arguments := {}
 
-## Mode to {gpu: ms a frame, fps, frames, upscaled: frames, parts: {pass: ms}}. A time the phone doesn't report is 0.
+## Mode, with ", heavy" after it in the heavy scene, to {gpu: ms a frame, fps, frames, upscaled: frames, parts: {pass: ms}}. A time the phone doesn't report is 0.
 var measured := {}
-## Mode to {early, late}: PSNR in dB against the view at twice the size.
+## Mode to {early, late, moving}: PSNR in dB against the view at twice the size.
 var pictures := {}
 
 const PICTURE_SIZE := Vector2i(960, 540)
 const EARLY_FRAME := 3
 const LATE_FRAMES := 60
+const WRONG_BELOW_BILINEAR := 6.0 # dB. No upscaler that works is that far off; a black picture has about 4.6 dB.
+const MOVING_FRAMES := 8 # Compared one by one, after LATE_FRAMES of the pan.
 
 const SETTLE_FRAMES := 30 # With no shader compiling, before the first time is read.
 const FRAME_LIMIT := 1200
 const WHOLE_FRAMES := 90 # For the whole frame, without the passes' own times, which cost a little to read.
 const PART_FRAMES := 30
 const LAG := 6 # Times arrive some frames late.
-const PARTS: PackedStringArray = ["Motion Vectors", "Camera Motion", "MetalFX Temporal", "GSR 2 Convert", "GSR 2 Upscale"]
+## MetalFX temporal starts with a slower version and compiles the fast one beside it (requiresSynchronousInitialization).
+const MAKING_SECONDS := 10.0
+## A held frame rate leaves the graphics chip idle, iOS then lowers its clock, and the same work takes more ms.
+const HELD_RATE := "display/window/frame_pacing/ios/steady_frame_rate"
+const PARTS: PackedStringArray = ["Motion Vectors", "Camera Motion", "MetalFX Temporal", "GSR 2 Convert", "GSR 2 Upscale", "GSR 1 Upscale"]
 
 
 func run() -> void:
@@ -46,8 +58,14 @@ func run() -> void:
 		size = DisplayServer.screen_get_size()
 	var order := modes.duplicate()
 	order.reverse()
-	for mode in modes + order:
-		await _run_mode(mode)
+	var held: Variant = ProjectSettings.get_setting(HELD_RATE)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, false)
+	for more: Dictionary in [{}, {"heavy": "true"}] if heavy else [{}]:
+		for mode in modes + order:
+			await _run_mode(mode, more)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, held)
 	for mode: String in measured:
 		var m: Dictionary = measured[mode]
 		m.gpu /= maxi(m.timed, 1)
@@ -65,16 +83,16 @@ func to_text() -> String:
 		text += "%-18s%8s%8.1f%10s\n" % [mode, _ms(m.gpu), m.fps, "%d%%" % roundi(100.0 * m.upscaled / maxi(m.frames, 1))]
 		for part: String in m.parts:
 			text += "  %-16s%8s\n" % [part, _ms(m.parts[part])]
-	if "metalfx" in modes and not _has_part("MetalFX Temporal"):
-		text += "No time for MetalFX Temporal: this phone doesn't report times by pass, or another upscaler took its place.\n"
-	text += "\nStill view, dB against twice the size\n%-18s%8s%8s\n" % ["", "early", "settled"]
+		if mode.begins_with("metalfx") and m.parts.has("GSR 2 Upscale"):
+			text += "  GSR 2 took MetalFX's place; the engine's log says why.\n"
+		elif mode.begins_with("metalfx") and not m.parts.has("MetalFX Temporal"):
+			text += "  No MetalFX among the %d passes read.\n" % m.passes
+	text += "\nPicture, dB against twice the size\n%-18s%8s%8s%8s\n" % ["", "early", "settled", "panning"]
 	for mode: String in pictures:
-		text += "%-18s%8.1f%8.1f\n" % [mode, pictures[mode].early, pictures[mode].late]
+		text += "%-18s%8.1f%8.1f%8.1f\n" % [mode, pictures[mode].early, pictures[mode].late, pictures[mode].moving]
+		if minf(pictures[mode].late - pictures.bilinear.late, pictures[mode].moving - pictures.bilinear.moving) < -WRONG_BELOW_BILINEAR:
+			text += "  WRONG PICTURE\n"
 	return text
-
-
-func _has_part(part: String) -> bool:
-	return measured.values().any(func(m: Dictionary) -> bool: return m.parts.has(part))
 
 
 func _ms(ms: float) -> String:
@@ -107,6 +125,7 @@ func _settle() -> void:
 func _compare_pictures() -> void:
 	pictures.clear()
 	var reference: Image
+	var moving_reference: Array[Image] = []
 	for mode: String in PackedStringArray(["reference", "bilinear"]) + modes:
 		var still_view := {"move": "still", "no-movers": "true"}
 		var viewport := _add_view(mode, PICTURE_SIZE, still_view) # Compiles the shaders.
@@ -120,10 +139,34 @@ func _compare_pictures() -> void:
 			await RenderingServer.frame_post_draw
 		var late := viewport.get_texture().get_image()
 		viewport.queue_free()
+		var moving := await _panning_pictures(mode)
+		if save_to:
+			late.save_png(save_to.path_join("upscaling_%s_still.png" % mode))
+			moving[-1].save_png(save_to.path_join("upscaling_%s_pan.png" % mode))
 		if mode == "reference":
 			reference = late
-		else:
-			pictures[mode] = {early = _psnr(early, reference), late = _psnr(late, reference)}
+			moving_reference = moving
+			continue
+		var moving_psnr := 0.0
+		for i in MOVING_FRAMES:
+			moving_psnr += _psnr(moving[i], moving_reference[i]) / MOVING_FRAMES
+		pictures[mode] = {early = _psnr(early, reference), late = _psnr(late, reference), moving = moving_psnr}
+
+
+## main.gd poses by its frame number, so the same frames of two modes show the same moment.
+func _panning_pictures(mode: String) -> Array[Image]:
+	var viewport := _add_view(mode, PICTURE_SIZE, {"move": "pan"}) # Compiles what moves.
+	await _settle()
+	viewport.queue_free()
+	viewport = _add_view(mode, PICTURE_SIZE, {"move": "pan"})
+	for i in LATE_FRAMES:
+		await RenderingServer.frame_post_draw
+	var images: Array[Image] = []
+	for i in MOVING_FRAMES:
+		await RenderingServer.frame_post_draw
+		images.append(viewport.get_texture().get_image())
+	viewport.queue_free()
+	return images
 
 
 func _psnr(picture: Image, reference: Image) -> float:
@@ -132,14 +175,18 @@ func _psnr(picture: Image, reference: Image) -> float:
 	return picture.compute_image_metrics(reference, false).peak_snr
 
 
-func _run_mode(mode: String) -> void:
-	var viewport := _add_view(mode, size, arguments)
+func _run_mode(mode: String, more: Dictionary) -> void:
+	var viewport := _add_view(mode, size, arguments.merged(more, true))
+	if more.has("heavy"):
+		mode += ", heavy"
 	var rid := viewport.get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(rid, true)
 	await _settle()
+	if mode.begins_with("metalfx") and RenderingServer.get_rendering_device().has_feature(RenderingDevice.SUPPORTS_METALFX_TEMPORAL):
+		await get_tree().create_timer(MAKING_SECONDS).timeout
 
 	if not measured.has(mode):
-		measured[mode] = {gpu = 0.0, timed = 0, fps = 0.0, usec = 0.0, frames = 0, upscaled = 0, parts = {}, part_frames = 0}
+		measured[mode] = {gpu = 0.0, timed = 0, fps = 0.0, usec = 0.0, frames = 0, upscaled = 0, parts = {}, part_frames = 0, passes = 0}
 	var m: Dictionary = measured[mode]
 	var upscaled := _upscaled()
 	var start := Time.get_ticks_usec()
@@ -171,6 +218,7 @@ func _upscaled() -> int:
 func _read_parts(m: Dictionary) -> void:
 	var device := RenderingServer.get_rendering_device()
 	m.part_frames += 1
+	m.passes = maxi(m.passes, device.get_captured_timestamps_count())
 	for i in device.get_captured_timestamps_count() - 1:
 		var part := device.get_captured_timestamp_name(i)
 		if part in PARTS:

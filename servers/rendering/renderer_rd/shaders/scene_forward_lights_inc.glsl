@@ -965,7 +965,8 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 
 			if (blocker_count > 0.0) {
 				//blockers found, do soft shadow
-				blocker_average /= blocker_count;
+				// As drawn from LAMP_SHADOW_NEAR, wherever this map starts.
+				blocker_average /= blocker_count * spot_lights.data[idx].shadow_near_scale;
 				float penumbra = (-z_norm + blocker_average) / (1.0 - blocker_average);
 				uv_size *= penumbra;
 
@@ -1006,7 +1007,7 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		vec3 shadow_uv = vec3(splane.xy * spot_lights.data[idx].atlas_rect.zw + spot_lights.data[idx].atlas_rect.xy, splane.z);
 		float shadow_z = textureLod(sampler2D(shadow_atlas, SAMPLER_LINEAR_CLAMP), shadow_uv.xy, 0.0).r;
 
-		shadow_z = shadow_z * 2.0 - 1.0;
+		shadow_z = shadow_z / spot_lights.data[idx].shadow_near_scale * 2.0 - 1.0;
 		float z_far = 1.0 / spot_lights.data[idx].inv_radius;
 		float z_near = 0.01;
 		shadow_z = 2.0 * z_near * z_far / (z_far + z_near - shadow_z * (z_far - z_near));

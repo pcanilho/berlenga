@@ -42,6 +42,10 @@ class MultiMeshInstance3D;
 class MeshInstance3D;
 class TerrainDataMap3D;
 
+namespace VegetationMotionBound {
+struct BendMapMarks;
+}
+
 // Grass blades around the camera (docs/ideas/grass.md), after Ghost of Tsushima (Wohllaib,
 // GDC 2021): blades on a jittered grid seeded by world position, clumps that share height,
 // lean and colour, a quadratic Bezier blade bent by the wind in the vertex shader, density
@@ -736,6 +740,8 @@ private:
 		float ground_y = 0.0f;
 		Transform3D to_local;
 		float width = 0.0f;
+		VegetationSwardGrid under; // The undergrowth, whose shade the fill puts in sward.
+		Vector3i under_key; // Its place in sward_kept.
 		LocalVector<float> sward;
 		LocalVector<float> wear;
 		bool rocks = false;
@@ -764,7 +770,8 @@ private:
 	static constexpr uint32_t SWARD_KEPT_MAX = 1 << 21;
 	HashMap<Vector3i, SwardKept> sward_kept;
 	uint32_t sward_kept_size = 0;
-	void _sward_shade(const Vector3i &p_key, const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade);
+	void _sward_begin(TileFill *p_job, const Vector3i &p_key, const Vector3 &p_origin, float p_step, int p_side);
+	void _sward_keep(TileFill *p_job);
 	uint64_t fill_clock = 0; // Counts updates.
 	TileFill *_fill_begin(TerrainDataMap3D *p_map);
 	TileFill *_begin_near(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map);
@@ -828,7 +835,7 @@ private:
 	void _motion_bound_step(double p_delta);
 	void _publish_wind();
 	void _motion_bump_tiles() const;
-	void _motion_bump_rect(const Rect2 &p_rect);
+	void _motion_bump_rect(const Rect2 &p_rect, const VegetationMotionBound::BendMapMarks &p_marks, float p_reach);
 
 protected:
 	void _notification(int p_what);

@@ -9,7 +9,7 @@ share: "ocean-swell.jpg"
 ## Light in water
 
 - **Water on phones** (no setting): water surfaces, rivers, waterfalls, wakes and floating bodies need no PhysX, so they build for Android, iOS, macOS and the web, and render with their reflections on the Mobile renderer.
-- **Shorter water shaders on phones** (`physics/physx_3d/water/settled_uniforms`, on by default on phones): water settings that keep still are constants of the shader from the first frame on, which also makes it shorter to compile, and a scene without weather has no rain or gusts in it. The same scene asks for the same shader on every run and machine, so shaders baked ahead fit. The first change of a setting shows after a short compile in the background.
+- **Shorter water shaders on phones** (`physics/physx_3d/water/settled_uniforms`, on by default on phones): water settings that keep still are constants of the shader from the first frame on, which also makes it shorter to compile, and a scene without weather has no rain or gusts in it. The same scene asks for the same shader on every run and machine, so shaders baked ahead fit. A loading screen can wait for the last one (`is_shader_ready()`). The first change of a setting shows after a short compile in the background.
 - **Water in VR** (no setting): the sea and lakes draw for both eyes in Forward+ and Mobile.
 - **Shadows on water** (always on): rivers, lakes and the sea take shadows from terrain, objects and clouds in raster, as they already do under path tracing, on the surface and inside the water, seen from above or below; path traced shadows pass through the water, so a shallow bed takes the depth's tint on the way down as well as up. The open sea's raster colour matches the path tracer's. At a low sun, waves shade their own lee sides (`wave_shadows`).
 - **Refraction** (`rendering/pathtracing/refraction`): water and glass blocks bend light by their IOR, with total internal reflection and depth tint; glTF `KHR_materials_volume`, `KHR_materials_ior`.
@@ -28,7 +28,7 @@ share: "ocean-swell.jpg"
 
   *Murky water: a green glow fills the deep end.*
 
-- **Caustics** (`rendering/pathtracing/caustics`, `caustics_by_need`, `caustics_own_pass`, `caustics_lookup_by_tile`; raster `caustics_enabled`, `foam_shade`; `physics/physx_3d/water/caustics_map_size`): sunlight lines under rippled water. In raster, sunlight focused by the waves moves over the bed under clear water, following the scene's sun, and foam shades the sand beneath it while gaps in the swash lace stay lit, as under path tracing.
+- **Caustics** (`rendering/pathtracing/caustics`, `caustics_by_need`, `caustics_own_pass`, `caustics_lookup_by_tile`, `camera_medium_once`, `radiance_cache_under_caustics`; raster `caustics_enabled`, `foam_shade`; `physics/physx_3d/water/caustics_map_size`): sunlight lines under rippled water. In raster, sunlight focused by the waves moves over the bed under clear water, following the scene's sun, and foam shades the sand beneath it while gaps in the swash lace stay lit, as under path tracing.
 
   ![A rippled pool, caustics off and on](media/caustics.jpg)
 

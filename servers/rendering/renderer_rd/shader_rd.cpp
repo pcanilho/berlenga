@@ -43,6 +43,7 @@
 #include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
+#include "servers/rendering/shader_project_list.h"
 
 #include <cstring>
 
@@ -611,6 +612,15 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 		static const bool compile_log = OS::get_singleton()->has_environment("SHADER_COMPILE_LOG");
 		const uint64_t log_t0 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
 		perf_feature_add(PERF_SHADER_VARIANTS_COMPILED, 1);
+		{
+			// Its own code, without the shader file's: what tells a sea from a wall in a list of scene shaders.
+			const Version *version = p_data.version;
+			int64_t code_size = version->uniforms.length() + version->vertex_globals.length() + version->fragment_globals.length() + version->compute_globals.length();
+			for (const KeyValue<StringName, CharString> &E : version->code_sections) {
+				code_size += E.value.length();
+			}
+			ShaderProjectList::add_compiled(name, p_data.group, p_data.sha1, code_size);
+		}
 		Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
 		Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers, raster_set_layouts);
 		const uint64_t log_t1 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
@@ -750,7 +760,7 @@ Vector<String> ShaderRD::version_build_variant_stage_sources(RID p_version, int 
 	CompileData compile_data;
 	compile_data.version = version;
 	compile_data.group = variant_to_group[p_variant];
-	Vector<String> sources = _build_variant_stage_sources(p_variant, compile_data);
+	Vector<String> sources = _build_variant_stage_sources(p_variant, compile_data, p_for_export); // The baker also takes some that are disabled here.
 	if (p_for_export) {
 		for (String &source : sources) {
 			source = _for_export(source);
@@ -1348,6 +1358,11 @@ void ShaderRD::set_variant_enabled(int p_variant, bool p_enabled) {
 bool ShaderRD::is_variant_enabled(int p_variant) const {
 	ERR_FAIL_INDEX_V(p_variant, variants_enabled.size(), false);
 	return variants_enabled[p_variant];
+}
+
+void ShaderRD::set_variant_baked_if_disabled(int p_variant) {
+	ERR_FAIL_INDEX(p_variant, variants_enabled.size());
+	disabled_variants_baked.insert(p_variant);
 }
 
 int64_t ShaderRD::get_variant_count() const {

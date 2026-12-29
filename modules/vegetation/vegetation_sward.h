@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "plant_species.h"
+
 #include "core/math/vector3.h"
 #include "core/object/object_id.h"
 #include "core/templates/local_vector.h"
@@ -37,4 +39,30 @@ struct VegetationSwardGround {
 	LocalVector<float> suits;
 
 	uint32_t size() const { return suits.size() + first.size(); }
+};
+
+class TerrainDataMap3D;
+class VegetationField3D;
+
+// What many VegetationField3D::sward_at() calls in a row share: the species that shade the sward or lay litter (read
+// again after the biome changes, so never kept past a frame) and, where site_read, the ground's fields at the point.
+struct VegetationSwardRead {
+	LocalVector<const PlantSpecies *> species;
+	PlantSpecies::Site site;
+	bool site_read = false;
+};
+
+// One grid of points for VegetationField3D::sward_grid_run().
+struct VegetationSwardGrid {
+	const VegetationField3D *field = nullptr; // Null: no undergrowth.
+	const VegetationField3D *canopy = nullptr; // Its canopy_field, unless it is the field itself.
+	const TerrainDataMap3D *map = nullptr; // Null: no shade anywhere.
+	VegetationSwardRead read;
+	LocalVector<Ref<PlantSpecies>> held; // The read's species.
+	uint64_t rules = 0;
+	Vector3 origin;
+	float step = 0.0f;
+	int side = 0;
+	VegetationSwardGround ground; // Keeps what does not change between two grids of the same points.
+	bool known = false; // Out: it was used, not made.
 };

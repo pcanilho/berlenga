@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
+#include "servers/rendering/renderer_rd/renderer_canvas_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/decal_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/light_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/scene_data_inc.glsl.gen.h"
@@ -1058,7 +1059,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	}
 
 	if (rb.is_valid() && using_scaling_pass) {
-		RD::get_singleton()->draw_command_begin_label(spatial_upscaler ? spatial_upscaler->get_label() : "3D Viewport Scaling");
+		const Span<char> scaling_label = spatial_upscaler ? spatial_upscaler->get_label() : Span<char>("3D Viewport Scaling");
+		RENDER_TIMESTAMP(scaling_label.ptr());
+		RD::get_singleton()->draw_command_begin_label(scaling_label);
 
 		if (spatial_upscaler) {
 			spatial_upscaler->ensure_context(rb);
@@ -1162,11 +1165,13 @@ void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_fr
 	// We don't support glow or auto exposure here, if they are needed, don't use subpasses!
 	// The problem is that we need to use the result so far and process them before we can
 	// apply this to our results.
-	if (can_use_effects && p_render_data->environment.is_valid() && environment_get_glow_enabled(p_render_data->environment)) {
+	// (A view that keeps its subpass until the pipelines without it are there shows the picture without them.)
+	const bool held = view_settings_held_frame == RSG::rasterizer->get_frame_number();
+	if (!held && can_use_effects && p_render_data->environment.is_valid() && environment_get_glow_enabled(p_render_data->environment)) {
 		ERR_FAIL_MSG("Glow is not supported when using subpasses.");
 	}
 
-	if (can_use_effects && RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
+	if (!held && can_use_effects && RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
 		ERR_FAIL_MSG("Auto Exposure is not supported when using subpasses.");
 	}
 
@@ -1965,6 +1970,8 @@ void RendererSceneRenderRD::_update_shader_replacements() {
 		const PendingReplacement &replacement = shader_replacements[i];
 		if (!replacement.callback.is_valid()) {
 			shader_replacements.remove_at_unordered(i); // Whoever asked is gone.
+		} else if (RendererCanvasRenderRD::is_shader_compiling(replacement.shader)) {
+			i++; // A canvas shader's pipelines: the scene renderers below only know their own.
 		} else if (replacement.mesh.is_valid() ? _shader_ready_for_mesh(replacement.shader, replacement.mesh, replacement.traced) : _shader_replacement_ready(replacement.shader, replacement.replaced_shader)) {
 			MessageQueue::get_main_singleton()->push_callable(replacement.callback);
 			shader_replacements.remove_at_unordered(i);
@@ -2218,7 +2225,7 @@ bool RendererSceneRenderRD::is_vrs_supported() const {
 
 BitField<RSE::RenderingNotReadyReason> RendererSceneRenderRD::get_not_ready_reasons() {
 	BitField<RSE::RenderingNotReadyReason> reasons = 0;
-	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0 || rendering_shader_replacements_pending.get() > 0) {
+	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0 || rendering_shader_replacements_pending.get() > 0 || (view_settings_held_frame != UINT64_MAX && view_settings_held_frame + 1 >= RSG::rasterizer->get_frame_number())) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
 	}
 	if (RendererRD::MeshStorage::get_singleton()->get_cluster_builds_pending() > 0) {

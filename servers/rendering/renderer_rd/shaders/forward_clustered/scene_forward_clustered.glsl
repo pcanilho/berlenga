@@ -956,7 +956,7 @@ void fragment_shader(in SceneData scene_data) {
 		uint record_fade = instance_index_interp >> 24u;
 		if (record_fade != 0u && !prepass_cut_done()) {
 			float share = float(record_fade & 0x7Fu) / 127.0;
-			float threshold = fract(52.9829189 * fract(dot(floor(FS_FRAG_COORD.xy), vec2(0.06711056, 0.00583715)))); // Jimenez 2014, interleaved gradient noise
+			float threshold = fract(52.9829189 * fract(dot(dither_pixel(FS_FRAG_COORD.xy, scene_data.dither_origin), vec2(0.06711056, 0.00583715)))); // Jimenez 2014, interleaved gradient noise
 			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
 				discard;
 			}
@@ -1029,7 +1029,7 @@ void fragment_shader(in SceneData scene_data) {
 		// Dithered visibility-range fade (Unreal's dithered LOD transition): the fading draw stays in the opaque passes
 		// and keeps a share of its pixels equal to its fade, chosen by interleaved gradient noise (Jimenez 2014) that
 		// moves each frame for the temporal resolve; the depth prepass and the colour pass agree pixel for pixel.
-		vec2 p = FS_FRAG_COORD.xy + 5.588238 * float(uint(scene_data.taa_frame_count) & 63U);
+		vec2 p = dither_pixel(FS_FRAG_COORD.xy, scene_data.dither_origin) + 0.5 + 5.588238 * float(uint(scene_data.taa_frame_count) & 63U);
 		float noise = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 		if (noise >= alpha_highp) {
 			discard;
@@ -3318,6 +3318,11 @@ void main() {
 #ifdef MODE_DUAL_PARABOLOID
 
 	if (dp_clip > 0.0) {
+		discard;
+	}
+#endif
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF)
+	if (sc_shadow_near_cut() && gl_FragCoord.w > 1.0 / 0.025) {
 		discard;
 	}
 #endif

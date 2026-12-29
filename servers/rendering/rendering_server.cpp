@@ -40,6 +40,7 @@
 #include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/shader_language.h"
+#include "servers/rendering/shader_project_list.h"
 #include "servers/rendering/shader_warnings.h"
 
 RenderingServer *RenderingServer::singleton = nullptr;
@@ -2266,6 +2267,10 @@ Dictionary RenderingServer::get_perf_feature_counters() const {
 	return perf_features_get();
 }
 
+TypedArray<Dictionary> RenderingServer::get_compiled_shaders() const {
+	return ShaderProjectList::get_compiled();
+}
+
 void RenderingServer::_bind_methods() {
 	BIND_CONSTANT(RSE::NO_INDEX_ARRAY);
 	BIND_CONSTANT(RSE::ARRAY_WEIGHTS_SIZE);
@@ -3698,6 +3703,7 @@ void RenderingServer::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("get_rendering_not_ready_reasons"), &RenderingServer::get_rendering_not_ready_reasons);
 	ClassDB::bind_method(D_METHOD("get_perf_feature_counters"), &RenderingServer::get_perf_feature_counters);
+	ClassDB::bind_method(D_METHOD("get_compiled_shaders"), &RenderingServer::get_compiled_shaders);
 	ClassDB::bind_method(D_METHOD("is_pathtracing_ready"), &RenderingServer::is_pathtracing_ready);
 	BIND_BITFIELD_FLAG(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
 	BIND_BITFIELD_FLAG(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION);
@@ -4081,6 +4087,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/gpu_driven/prepass_compute_raster", false);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_skip_cutout", true);
 	GLOBAL_DEF("rendering/forward_clustered/normals_after_depth", true);
+	// Ambient occlusion alone asks for no normals to be drawn: it rebuilds them from the depth (as Mobile always does).
+	GLOBAL_DEF("rendering/forward_clustered/ssao_normals_from_depth", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_lod_threshold_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), 0.25);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_foliage_coverage_error", PROPERTY_HINT_RANGE, "0,256,0.5,suffix:px²"), 16.0);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state", true);
@@ -4115,6 +4123,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/thin_shadow_share_by_throughput", true);
 	GLOBAL_DEF("rendering/pathtracing/thin_shadow_light_by_material", true);
 	GLOBAL_DEF("rendering/pathtracing/haze_ray_by_share", true);
+	GLOBAL_DEF("rendering/pathtracing/sun_clearance_map", true);
 	GLOBAL_DEF("rendering/pathtracing/specular_filtering", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/cheap_camera_hits", true);
@@ -4156,6 +4165,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/caustics_by_need", true);
 	GLOBAL_DEF("rendering/pathtracing/caustics_lookup_by_tile", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/caustics_own_pass", true);
+	GLOBAL_DEF("rendering/pathtracing/camera_medium_once", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_probe_light_path", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_free_flight_first", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/reflection_motion_after_paths", false);
@@ -4177,6 +4187,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/raytraced_gi/specular_occlusion", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/converged_ray_rate", PROPERTY_HINT_RANGE, "0.25,1,0.05"), 0.5);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
+	GLOBAL_DEF("rendering/pathtracing/radiance_cache_under_caustics", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_hit", false);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/radiance_cache_fine_levels", PROPERTY_HINT_RANGE, "0,4,1"), 3);
@@ -4198,6 +4209,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/textures/streaming/enabled", true);
 	// Visibility-range fades of opaque surfaces drawn dithered in the opaque passes (Forward+), not blended.
 	GLOBAL_DEF("rendering/visibility_range/dithered_fade", true);
+	GLOBAL_DEF("rendering/shading/half_resolution/enabled", true);
 	GLOBAL_DEF("rendering/shading/region_gates", true);
 	GLOBAL_DEF("rendering/shading/skip_empty_effect_maps", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);

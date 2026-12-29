@@ -24,6 +24,7 @@ USE_LIGHTMAP_CAPTURE = false
 USE_MULTIVIEW = false
 RENDER_SHADOWS = false
 RENDER_SHADOWS_LINEAR = false
+RENDER_SHADOWS_NEAR_CUT = false
 SHADOW_MODE_PCF_5 = false
 SHADOW_MODE_PCF_13 = false
 LIGHT_USE_PSSM2 = false
@@ -610,6 +611,23 @@ out highp vec4 clip_position;
 out highp vec4 prev_clip_position;
 #endif
 
+// The light a material works out in vertex() (sun_and_sky_in_vertex): the Mobile renderer's. Here the fragment stage has it.
+vec3 vertex_sun_direction() {
+	return vec3(0.0);
+}
+
+vec3 vertex_sun_light(vec3 p_world) {
+	return vec3(0.0);
+}
+
+vec3 vertex_sky_light(vec3 p_world, vec3 p_normal) {
+	return vec3(0.0);
+}
+
+vec3 vertex_sky_reflection(vec3 p_world, vec3 p_direction, float p_roughness) {
+	return vec3(0.0);
+}
+
 #GLOBALS
 
 /* clang-format on */
@@ -877,7 +895,10 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 #if defined(RENDER_SHADOWS) && !defined(RENDER_SHADOWS_LINEAR)
 	// This is an optimized version of normalize(vertex_interp) * scene_data_input.shadow_bias / length(vertex_interp).
 	float light_length_sq = dot(vertex_interp, vertex_interp);
-	vertex_interp += vertex_interp * scene_data_input.shadow_bias / light_length_sq;
+	// Not for what a spot light's near plane (2.5 cm) leaves out: moved past it, a lamp's own glass turned the light off.
+	if (projection_matrix[3][3] != 0.0 || vertex_interp.z < -0.025) {
+		vertex_interp += vertex_interp * scene_data_input.shadow_bias / light_length_sq;
+	}
 #endif
 #endif // RENDER_MOTION_VECTORS
 
@@ -2297,6 +2318,12 @@ vec4 textureArray_bicubic(sampler2DArray tex, vec3 uv, vec2 texture_size) {
 #endif // RENDER_MOTION_VECTORS
 
 void main() {
+#ifdef RENDER_SHADOWS_NEAR_CUT
+	// Depth is clamped to the light's near plane: what lies closer than 2.5 cm (LAMP_SHADOW_NEAR) goes here.
+	if (gl_FragCoord.w > 1.0 / 0.025) {
+		discard;
+	}
+#endif
 #ifndef RENDER_MOTION_VECTORS
 	//lay out everything, whatever is unused is optimized away anyway
 	vec3 vertex = vertex_interp;

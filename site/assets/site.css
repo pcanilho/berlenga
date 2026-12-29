@@ -832,3 +832,4 @@ details.a-rtab{border-top:1px solid var(--line);border-bottom:1px solid var(--li
 :root[data-theme="dark"] .how{background:#191b20}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .how{background:#191b20}}
 .op-base{margin:12px 0 0;font-size:16px;color:rgba(255,255,255,.78)}
+.a-stack{display:grid;gap:16px;align-content:start}

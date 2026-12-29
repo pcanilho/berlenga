@@ -324,6 +324,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_depth_texture = gen_code.uses_depth_texture || uses_scene_depth;
 	uses_normal_texture = gen_code.uses_normal_roughness_texture;
 	uses_vertex_time = gen_code.uses_vertex_time;
+	uses_vertex_previous_frame = gen_code.uses_vertex_previous_frame;
 	uses_fragment_time = gen_code.uses_fragment_time;
 	set_shadow_inputs(gen_code, code, !mesh_cull_safe, (uses_discard && !discard_only_camera_cutout) || uses_alpha_clip || uses_alpha);
 	if (declares_displacement_max) {
@@ -826,6 +827,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	raster_state.cull_mode = p_pipeline_key.cull_mode;
 	raster_state.front_face = p_pipeline_key.front_face;
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
+	raster_state.enable_depth_clamp = p_pipeline_key.clamp_depth;
 	// Berlenga: a draw that can discard shades at 1x1 under adaptive VRS (World of Warcraft 2024, NVIDIA Adaptive
 	// Shading 2019: a coarse pixel's discard drops all its pixels, and its coarser derivatives pick blurrier mips). The
 	// camera cut-out's discard compiles out where the cut cannot reach (CAMERA_CUTOUT_REACH false), and a page bake's
@@ -1737,22 +1739,27 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			// advanced group (enabled with TAA's motion vectors) compiles 20 variants for each of a landscape's 200
 			// or so materials on its first drawn frame; skipping the unused half saves about 0.5 GB there.
 			// The default material's SDF depth ubershader stays: SDFGI asks for it by name.
+			// The shader baker still takes them: an exported game runs on a GPU.
+			auto leave_out = [this](int p_variant) {
+				shader.set_variant_enabled(p_variant, false);
+				shader.set_variant_baked_if_disabled(p_variant);
+			};
 			for (int i = 0; i < ShaderVersion::SHADER_VERSION_COLOR_PASS; i++) {
 				if (i != ShaderVersion::SHADER_VERSION_DEPTH_PASS_WITH_SDF) {
-					shader.set_variant_enabled(ShaderVersion::SHADER_VERSION_COLOR_PASS + i, false);
+					leave_out(ShaderVersion::SHADER_VERSION_COLOR_PASS + i);
 				}
 			}
 			for (int i = 0; i < SHADER_COLOR_PASS_FLAG_COUNT; i++) {
 				if (i & SHADER_COLOR_PASS_FLAG_UBERSHADER) {
-					shader.set_variant_enabled(ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + i, false);
+					leave_out(ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + i);
 				}
 			}
-			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER, false);
+			leave_out(SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER);
 			for (int m = 0; m < 3; m++) {
-				shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_MOTION + m * 2 + 1, false);
+				leave_out(SHADER_VERSION_DEPTH_PASS_MOTION + m * 2 + 1);
 			}
-			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS + 1, false);
-			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS_MOTION + 1, false);
+			leave_out(SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS + 1);
+			leave_out(SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS_MOTION + 1);
 		}
 
 		if (RendererCompositorRD::get_singleton()->is_xr_enabled()) {
@@ -1858,6 +1865,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "FS_FRAG_COORD";
+		actions.renames["DITHER_COORD"] = "dither_coord(FS_FRAG_COORD.xy, scene_data.dither_origin)"; // The drawn view's (single-pass cascades).
 		actions.renames["FRONT_FACING"] = "gl_FrontFacing";
 		actions.renames["NORMAL_MAP"] = "normal_map";
 		actions.renames["NORMAL_MAP_DEPTH"] = "normal_map_depth";
@@ -1916,6 +1924,10 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["sun_visibility"] = "sun_visibility";
 		actions.renames["sun_direction"] = "sun_direction";
 		actions.renames["relief_sun_direction"] = "relief_sun_direction";
+		actions.renames["vertex_sun_direction"] = "vertex_sun_direction";
+		actions.renames["vertex_sun_light"] = "vertex_sun_light";
+		actions.renames["vertex_sky_light"] = "vertex_sky_light";
+		actions.renames["vertex_sky_reflection"] = "vertex_sky_reflection";
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
 		actions.renames["GROUND_BOUNCE"] = "ground_bounce";
 		actions.renames["GROUND_SUN"] = "ground_sun";
@@ -2087,6 +2099,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		resolve_actions.suppress_varying_io = true;
 		resolve_actions.emit_varying_resolve_macros = true;
 		resolve_actions.renames["FRAGCOORD"] = "vs_frag_coord";
+		resolve_actions.renames["DITHER_COORD"] = "vs_frag_coord.xy";
 		resolve_actions.renames["FRONT_FACING"] = "vs_front_facing";
 		visibility_resolve_compiler.initialize(resolve_actions);
 

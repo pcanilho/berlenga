@@ -1473,30 +1473,37 @@ void fragment() {
 			code += "#define GRASS_SHADOW_THIN\n"; // The cull thins the blades per cascade; the kept ones widen here.
 		}
 		code += R"(
-varying float v_t;
-varying float v_dry;
-varying float v_flush; // Regrowth on burnt ground (burn_flush_map).
-// Grazed down to a lawn (graze_map), with the bitten blade's height over its ungrazed height packed in (the shader is
-// at the 32 varying limit): v_graze + 2 * round(crop * 255); both are constant along a blade.
-varying float v_graze;
-varying float v_hay; // Cut hay lying in the meadow: days since mown; below 0 none.
-// A mown meadow (one varying: the shader is at the 32 limit): x the sward's leaf area left over this blade's ground
-// (1 uncut; the stubble less), y the cut stub's share of a stubble blade's height now, z how fresh the cut (1 just cut).
-varying vec3 v_cut;
-varying float v_fairy_dead; // A blade browned in a fairy ring's dead band.
-varying vec3 v_melt; // After the snow: x pale and matted, y snow mould, z days since the melt.
-varying vec2 v_wash; // Under the last flood's mark: x combed flat, y silted.
-varying float v_soft; // Distance softening, 0 near, 1 from 35 m.
-varying float v_wet;
-varying float v_frost;
-// Salt burn (8 bits) with the blade's half width as drawn packed in (the shader is at the 32 varying limit): the path
-// tracer has no screen derivatives, so the fragment filters the blade's detail and sheen by its ray footprint over this
-// width instead of fwidth(UV.x). Both are constant across a blade's width, so the integer part interpolates exactly.
-varying float v_salt;
-varying float v_snow; // under the snow surface: 1
-varying vec3 v_tint;
-varying float v_light;
-varying float v_trod; // Trodden flat on a worn path (its rest lean past any sward's own).
+// Six vec4s: with a varying each these would pass the 31 of Apple's GPUs and the 28 of Adreno's (the renderer takes 15).
+varying vec4 v_blade;
+#define v_t v_blade.x
+#define v_dry v_blade.y
+#define v_flush v_blade.z // Regrowth on burnt ground (burn_flush_map).
+// Grazed down to a lawn (graze_map), with the bitten blade's height over its ungrazed height packed in:
+// v_graze + 2 * round(crop * 255); both are constant along a blade.
+#define v_graze v_blade.w
+// A mown meadow: x the sward's leaf area left over this blade's ground (1 uncut; the stubble less), y the cut stub's share
+// of a stubble blade's height now, z how fresh the cut (1 just cut).
+varying vec4 v_cut_hay;
+#define v_cut v_cut_hay.xyz
+#define v_hay v_cut_hay.w // Cut hay lying in the meadow: days since mown; below 0 none.
+varying vec4 v_melt_salt;
+#define v_melt v_melt_salt.xyz // After the snow: x pale and matted, y snow mould, z days since the melt.
+// Salt burn (8 bits) with the blade's half width as drawn packed in: the path tracer has no screen derivatives, so the
+// fragment filters the blade's detail and sheen by its ray footprint over this width instead of fwidth(UV.x). Both are
+// constant across a blade's width, so the integer part interpolates exactly.
+#define v_salt v_melt_salt.w
+varying vec4 v_wash_soft;
+#define v_wash v_wash_soft.xy // Under the last flood's mark: x combed flat, y silted.
+#define v_soft v_wash_soft.z // Distance softening, 0 near, 1 from 35 m.
+#define v_fairy_dead v_wash_soft.w // A blade browned in a fairy ring's dead band.
+varying vec4 v_weather;
+#define v_wet v_weather.x
+#define v_frost v_weather.y
+#define v_snow v_weather.z // under the snow surface: 1
+#define v_trod v_weather.w // Trodden flat on a worn path (its rest lean past any sward's own).
+varying vec4 v_tint_light;
+#define v_tint v_tint_light.xyz
+#define v_light v_tint_light.w
 
 #define GRASS_HALF_MAX 0.1
 float grass_pack_salt_half(float salt, float half_w) {
@@ -4352,6 +4359,10 @@ GrassField3D::TileFill *GrassField3D::_fill_begin(TerrainDataMap3D *p_map) {
 
 void GrassField3D::_fill_run(void *p_job) {
 	TileFill *job = static_cast<TileFill *>(p_job);
+	if (job->under.field) {
+		job->under.field->sward_grid_run(job->under, job->sward);
+		perf_feature_add(PERF_GRASS_SHADE_GRIDS_WORKER, !Thread::is_main_thread());
+	}
 	if (job->ring) {
 		job->field->_fill_ring(*job);
 	} else {
@@ -4389,20 +4400,25 @@ bool GrassField3D::_fill_start(TileFill *p_job, bool p_at_once) {
 	perf_feature_add(PERF_GRASS_TILES, 1);
 	if (p_at_once || p_job->holed || p_job->fielded || p_job->excluded) {
 		_fill_run(p_job);
+		_sward_keep(p_job);
 		return true;
 	}
 	perf_feature_add(PERF_GRASS_TILES_WORKER, 1);
 	// Its nodes may leave the tree before it is done.
 	const Callable drop = callable_mp(this, &GrassField3D::_fill_drop);
-	const Node *read[] = { p_job->map, p_job->canopy, p_job->crowns };
+	const Node *read[] = { p_job->map, p_job->canopy, p_job->crowns, p_job->under.field, p_job->under.canopy, p_job->under.map };
 	for (const Node *n : read) {
 		if (n && !n->is_connected(SceneStringName(tree_exiting), drop)) {
 			const_cast<Node *>(n)->connect(SceneStringName(tree_exiting), drop);
 		}
 	}
-	// Nor may the map's data be replaced under it.
-	if (p_job->map && !p_job->map->is_connected(SNAME("bake_applying"), drop)) {
-		p_job->map->connect(SNAME("bake_applying"), drop);
+	// Nor may the maps' data be replaced under it.
+	const Node *maps[] = { p_job->map, p_job->under.map };
+	for (const Node *n : maps) {
+		if (n && !n->is_connected(SNAME("bake_applying"), drop)) {
+			const_cast<Node *>(n)->connect(SNAME("bake_applying"), drop);
+			const_cast<Node *>(n)->connect(SNAME("climate_applying"), drop);
+		}
 	}
 	p_job->due = fill_clock + FILL_DUE;
 	p_job->wanted = fill_clock;
@@ -4422,6 +4438,7 @@ void GrassField3D::_fill_end(TileFill *p_job) {
 	perf_feature_add(PERF_GRASS_TILES_WAITED, !WorkerThreadPool::get_singleton()->is_task_completed(p_job->task));
 	WorkerThreadPool::get_singleton()->wait_for_task_completion(p_job->task);
 	p_job->task = WorkerThreadPool::INVALID_TASK_ID;
+	_sward_keep(p_job);
 	fills.erase(p_job);
 }
 
@@ -4435,6 +4452,7 @@ void GrassField3D::_fill_sweep() {
 			continue;
 		}
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		_sward_keep(job);
 		memdelete(job);
 		fills.remove_at(i);
 	}
@@ -4449,14 +4467,29 @@ void GrassField3D::_fill_drop() {
 	fills.clear();
 }
 
-// What a near tile's fill needs from the main thread.
-// The undergrowth's shade on the sward (VegetationField3D::sward_grid()) over a tile; r_shade stays empty without an
-// undergrowth.
-void GrassField3D::_sward_shade(const Vector3i &p_key, const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade) {
+// The undergrowth's shade on the sward (VegetationField3D::sward_grid_run()) over a tile: what its fill needs from the
+// main thread, with what an earlier fill of the tile left of its ground. The fill takes that along and _sward_keep()
+// puts it back.
+void GrassField3D::_sward_begin(TileFill *p_job, const Vector3i &p_key, const Vector3 &p_origin, float p_step, int p_side) {
 	const VegetationField3D *under = _get_undergrowth();
 	if (!under) {
 		return;
 	}
+	under->sward_grid_begin(p_origin, p_step, p_side, p_job->under);
+	p_job->under_key = p_key;
+	if (SwardKept *kept = sward_kept.getptr(p_key)) {
+		sward_kept_size -= kept->ground.size();
+		p_job->under.ground = std::move(kept->ground);
+		sward_kept.erase(p_key);
+	}
+}
+
+void GrassField3D::_sward_keep(TileFill *p_job) {
+	if (!p_job->under.field) {
+		return;
+	}
+	perf_feature_add(PERF_GRASS_SHADE_GRIDS, 1);
+	perf_feature_add(PERF_GRASS_SHADE_GRIDS_KEPT, p_job->under.known);
 	if (sward_kept_size > SWARD_KEPT_MAX) {
 		LocalVector<uint64_t> uses;
 		for (const KeyValue<Vector3i, SwardKept> &kv : sward_kept) {
@@ -4475,15 +4508,14 @@ void GrassField3D::_sward_shade(const Vector3i &p_key, const Vector3 &p_origin, 
 			sward_kept.erase(k);
 		}
 	}
-	SwardKept &kept = sward_kept[p_key];
-	kept.used = fill_clock;
+	SwardKept &kept = sward_kept[p_job->under_key]; // Another fill of the tile may have left its own meanwhile.
 	sward_kept_size -= kept.ground.size();
-	const bool known = under->sward_grid(p_origin, p_step, p_side, r_shade, kept.ground);
+	kept.ground = std::move(p_job->under.ground);
+	kept.used = fill_clock;
 	sward_kept_size += kept.ground.size();
-	perf_feature_add(PERF_GRASS_SHADE_GRIDS, 1);
-	perf_feature_add(PERF_GRASS_SHADE_GRIDS_KEPT, known);
 }
 
+// What a near tile's fill needs from the main thread.
 GrassField3D::TileFill *GrassField3D::_begin_near(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map) {
 	TileFill *job = _fill_begin(p_map);
 	job->tile = p_tile;
@@ -4497,7 +4529,7 @@ GrassField3D::TileFill *GrassField3D::_begin_near(const Vector2i &p_tile, int p_
 	const Rect2 rect(x0, z0, tile_size, tile_size);
 	// The undergrowth's shade on the sward (bracken, bramble), on a 1 m grid: the blades thin out under their stands.
 	const int lg = int(Math::ceil(tile_size)) + 1;
-	_sward_shade(Vector3i(p_tile.x, p_tile.y, -1), Vector3(x0, 0.0f, z0), 1.0f, lg, job->sward);
+	_sward_begin(job, Vector3i(p_tile.x, p_tile.y, -1), Vector3(x0, 0.0f, z0), 1.0f, lg);
 	// Worn paths: the walkers a year each blade gets, on a fine grid, which thin the blades and shorten and lay over the
 	// ones left.
 	if (!path_grid.is_empty() && trample_resistance > 0.0f && path_grid.any_in(rect.grow(path_grid.max_reach))) {
@@ -5322,7 +5354,7 @@ GrassField3D::TileFill *GrassField3D::_begin_ring(const Vector3i &p_key, float p
 	const float sg_step = MAX(size / 32.0f, FILL_SUIT_STEP);
 	const int sg_n = int(Math::ceil(size / sg_step)) + 1;
 	if (p_map) {
-		_sward_shade(p_key, Vector3(rect.position.x, job->ground_y, rect.position.y), sg_step, sg_n, job->sward);
+		_sward_begin(job, p_key, Vector3(rect.position.x, job->ground_y, rect.position.y), sg_step, sg_n);
 	}
 	job->rocks = !obstacle_grid.is_empty();
 	if (job->rocks) {
@@ -9939,13 +9971,14 @@ void GrassField3D::_motion_bump_tiles() const {
 	}
 }
 
-void GrassField3D::_motion_bump_rect(const Rect2 &p_rect) {
+void GrassField3D::_motion_bump_rect(const Rect2 &p_rect, const VegetationMotionBound::BendMapMarks &p_marks, float p_reach) {
 	const auto meets = [&](GeometryInstance3D *p_gi) {
 		if (!p_gi || !p_gi->is_inside_tree()) {
 			return false;
 		}
 		const AABB box = p_gi->get_global_transform().xform(p_gi->get_aabb());
-		return Rect2(box.position.x, box.position.z, box.size.x, box.size.z).intersects(p_rect, true);
+		const Rect2 ground(box.position.x, box.position.z, box.size.x, box.size.z);
+		return ground.intersects(p_rect, true) && p_marks.meets(ground.grow(p_reach));
 	};
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
 		if (meets(kv.value.mmi)) {
@@ -9958,7 +9991,7 @@ void GrassField3D::_motion_bump_rect(const Rect2 &p_rect) {
 		}
 	}
 	if (is_inside_tree()) {
-		VegetationMotionBound::bump_pressable_in(get_tree(), p_rect);
+		VegetationMotionBound::bump_pressable_in(get_tree(), p_rect, &p_marks, p_reach);
 	}
 }
 
@@ -9986,9 +10019,11 @@ void GrassField3D::_trample_upload() {
 		// and every pressable plant (PlantGenerator's shader reads the same map). A bent blade reaches past its root
 		// by its height.
 		Rect2 dirty;
-		changed = VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty);
+		VegetationMotionBound::BendMapMarks marks;
+		changed = VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty, &marks);
 		if (changed) {
-			_motion_bump_rect(dirty.grow(MAX(blade_height.x, blade_height.y) * 1.2f));
+			const float reach = MAX(blade_height.x, blade_height.y) * 1.2f;
+			_motion_bump_rect(dirty.grow(MAX(reach, 0.5f * trample_size / res)), marks, reach); // The filter reads half a texel past a change.
 		}
 	}
 	// The texture is sent only when it differs: a steady current keeps the field active without changing it. A map that

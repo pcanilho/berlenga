@@ -574,6 +574,11 @@ What it found:
 - Compressed meshes (unorm16 positions) never took the page path, though pages hold their positions as floats.
 - With `release_mesh_buffers`, a copy falling back to full detail while its level loads took a cached BLAS that RD had
   freed with the released buffers: path tracing skipped that frame. The cache now checks the BLAS still exists.
+- (28 Dec) A tet cage's piece mesh of 4,096 triangles or more got clusters and pages like any mesh. No draw asks for it, so
+  `release_mesh_buffers` freed its buffers, and with them the cage's BLASes, once no kept instance had traced the cage for 60
+  frames; the cage itself stays for 120. In between, each BLAS compaction logged "Instance references a BLAS that is not valid" for
+  every tet (36,535 lines in the river valley), and an instance that
+  came back would trace a cage without its BLASes (read from the code; the bench's picture did not show it). The pieces get no clusters now.
 - Page-built levels ignored the page pool's pressure. They now coarsen with `quality_scale()`, as the raster's and the
   captured copies' cuts do.
 
@@ -657,6 +662,12 @@ floor (3,374) stayed above the 70% it takes for detail to come back. With 2 GB t
 detail, which VRAM / 24 holds below the 85% mark.
 
 Not timed on a 4090 yet. Copies wholly hidden still go through the traversal; only their clusters are rejected.
+
+What is left to draw is counted too (28 Dec): `page_ktris_drawn`, the thousands of triangles of the pieces the colour pass
+drew, and `page_clusters_small`, those of the pieces under 16 pixels across. A piece's circle is the measure, so it is a little
+generous. In the landscape bench, its valley floor cut down for the cloud (stones within 150 m, 960x540, a quarter of the
+pages still on their way): 9,297 pieces drawn of 15,523, 1.09 million triangles, 3,474 pieces under 16 pixels. Slot 15's
+floor drew 308,604 pieces of 366,904 on 2.07 million pixels; at the same 118 triangles each that is about 36 million.
 
 ## Displaced surfaces and the error budget (23 Dec)
 

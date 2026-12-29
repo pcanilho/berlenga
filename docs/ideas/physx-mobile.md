@@ -188,6 +188,24 @@ always, since the engine requires typed UAV loads), lets `FlowContextRD::device_
 On a GPU without them one warning names what is missing and the smoke is drawn as puffs moved on the CPU
 ([flow-stand-in-smoke.md](flow-stand-in-smoke.md)).
 
+Pipelines (29 Dec, issue 1312). A grid runs about 30 of Flow's shaders and 14 passes of ours. Each was compiled by the
+first step or drawing that used it, on the render thread, and nothing told a loading screen. Shipped engines list what
+an object will draw with when it loads, compile that on worker threads and have the loading screen wait: Unreal's
+[PSO precaching](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine) (why:
+[Game engines and shader stuttering](https://www.unrealengine.com/en-US/tech-blog/game-engines-and-shader-stuttering-unreal-engines-solution-to-the-problem),
+2025). Flow has no such list: it registers about a hundred shaders and picks as it steps, and one of them
+(`EmitterNanoVdbCS`, never used here) takes most of a minute to compile. So `FlowBackend::list_pipelines` runs a small
+grid for four steps on a context that only writes down which pipelines are asked for, on a worker thread and without
+the GPU; those and our own passes are then compiled on the worker threads (`FlowPipelinesRD`). The gas starts when all
+are there. The embers of a fire wait for their own particle shader, whose pipeline loading screens now wait for too,
+as for that of every other `GPUParticles3D`. A burst that ended meanwhile is played after.
+
+Cloud (software Vulkan, 960x540, Mobile): of 36 pipelines that frames waited for, none is left; all 43 are ready in 1.1
+to 1.5 s on four threads, the list takes 0.1 to 0.2 s of that; the longest frame behind a loading screen is 0.1 to 0.4 s
+(it was 5 s with the embers' shader). The first frame with gas, driver cache filled: 2.1 to 0.7 s, where the gas's usual
+frame is 0.6 s. With an empty driver cache it stays at 3 to 8 s here, because the software driver compiles a shader when
+it first runs, not when the pipeline is made; GPU drivers compile when it is made. Test: `docs/bench/flow_pipelines`.
+
 Not done: per-format shader variants (would let GPUs without typeless storage reads run Flow; Flow picks image
 formats at run time, so each shader would need several),
 and a run on a real phone.
@@ -289,6 +307,34 @@ resolutions), so the grid should save more than here. The profile lists the part
 Sources: Deakin and Knoll, "Accelerated Volume Rendering with Chebyshev Distance Maps", SIGGRAPH Asia 2019; lighting at a
 lower rate than density where it shows less: Mueller, "Smolder", SIGGRAPH 2026; the light grid: Schneider, "Nubis Cubed",
 SIGGRAPH Advances 2023, and Unreal's [heterogeneous volumes](https://dev.epicgames.com/documentation/en-us/unreal-engine/heterogeneous-volumes-in-unreal-engine).
+
+**Fewer map columns (29 Dec).** After the one march, the maps of the sun and sky light the gas blocks were the dearest gas
+pass at a fire on a tower: 56 to 63 ms on the cloud software GPU, against 7 for the march. They are made anew each time the gas steps,
+30 times a second on phones, so they also made frames uneven. Now:
+
+- A column skips the bricks without gas by the march's own distance map, as well as Flow's empty blocks.
+- A texel's four columns go down together, a slice at a time. One after the other, they kept every slice in an array of 128
+  numbers: Arm's compiler counted 512 bytes of memory a thread for it, now 96 (Mali G925).
+- `physics/physx_3d/flow/light_map_cells`: gas cells to a texel each way, 2 as before, 4 on phones. The gas's shadow is
+  a little softer.
+
+| Cloud software GPU, fire on a tower | "Gas light maps" |
+| --- | --- |
+| Before | 56 to 63 ms |
+| Skipping bricks, columns together, 2 cells | 47 to 52 ms |
+| 4 cells (phones) | 12 ms |
+
+With the gas frozen, 4 cells differ from 2 by 0.02 levels in the test's picture and no more than two pictures at 2 cells do
+in the harbour demo.
+
+**The fire's shadow (29 Dec).** `fire_light` is a lamp, and a lamp with something moving in its reach draws its shadow each
+frame: six cube faces, copied from their kept parts, then two passes into the atlas. `physics/physx_3d/flow/fire_light_shadows`
+picks a cube, dual paraboloid (Brabec, Annen and Seidel, "Shadow Mapping for Hemispherical and Omnidirectional Light
+Sources", 2002), the default on phones, or none. Dual paraboloid draws straight into the atlas in two passes: 31 to 20 ms of
+shadow passes on the cloud software GPU. It keeps nothing between frames, so it draws more (62 against 27 draws at the demo's
+fire). Large triangles near the fire bend; the demo's quay and tower don't show it.
+
+Neither is timed on a phone yet. Test: `docs/bench/gas_light_maps`.
 
 With `heat_shimmer` on, the gas is still drawn at the frame's resolution: hot air bends all of what is behind it.
 

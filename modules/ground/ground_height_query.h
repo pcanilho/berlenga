@@ -19,6 +19,7 @@
 #pragma once
 
 #include "core/math/vector3.h"
+#include "core/math/vector4.h"
 #include "core/string/node_path.h"
 
 class Node;
@@ -53,8 +54,9 @@ struct GroundHeightQuery {
 	bool is_thread_safe() const;
 	bool has_source() const { return deformer || data_map || generator || getter; }
 	// The ground height, NaN where nothing answers. r_relief: the drawn relief there, as relief_at gives it: its height,
-	// run-time edits included, and the cliffs' share (0: no ledge moves the ground there; the banks' slumps may).
-	float height(Vector3 p_position, Vector2 *r_relief = nullptr) const;
+	// run-time edits included, the cliffs' share (0: no ledge moves the ground there; the banks' slumps may), and what the
+	// cliffs' and the banks' scales are held to (WorldGround.relief_and_limits_at; 0 where they don't move it).
+	float height(Vector3 p_position, Vector4 *r_relief = nullptr) const;
 	// p_from: the node the path is relative to and whose world gives the ray space and y0.
 	static GroundHeightQuery make(const Node3D *p_from, const NodePath &p_source, uint32_t p_mask);
 };

@@ -46,6 +46,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_scheduler.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_sun_clearance.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/capture_bounds.glsl.gen.h"
@@ -721,7 +722,8 @@ enum {
 	// Then the column map for light shafts in the water (rendering/pathtracing/caustics_volume): three slots of
 	// VOLUME_RES x VOLUME_RES texels, 4 uints a texel (3 MiB, allocated with the rest so the setting can turn at run time).
 	RT_CAUSTICS_VOLUME_RES = 256,
-	RT_CAUSTICS_VOLUME_UINTS = RT_CAUSTICS_UINTS + 3 * RT_CAUSTICS_VOLUME_RES * RT_CAUSTICS_VOLUME_RES * 4,
+	// Last, the medium the camera is in, 4 uints a slot (rendering/pathtracing/camera_medium_once).
+	RT_CAUSTICS_VOLUME_UINTS = RT_CAUSTICS_UINTS + 3 * RT_CAUSTICS_VOLUME_RES * RT_CAUSTICS_VOLUME_RES * 4 + 3 * 4,
 	// Emissive surfaces sampled as lights (appended to the light grid buffer, header [9]): at
 	// most this many per frame, the strongest at the camera; the rest are found by bounce rays only.
 	RT_EMISSIVE_MAX = 1024,
@@ -1985,6 +1987,11 @@ struct RTViewportState {
 	// The first directional light with a shadow, for BERLENGA_PT_RAY_COST (render_raytracing_ray_cost.h).
 	Vector3 first_sun_direction; // towards it, zero without one
 	float first_sun_radius = 0.0f; // radians
+	bool sun_clearance_wanted = false; // rendering/pathtracing/sun_clearance_map: the haze's sun rays ask it this frame.
+	LocalVector<AABB> shadow_caster_boxes; // World boxes of this frame's instances (empty: casts none), with it wanted.
+	RTSunClearance sun_clearance;
+	RID sun_clearance_texture;
+	float sun_clearance_share = 0.0f; // Of the air it calls clear.
 	uint8_t first_sun_mask = 0;
 	bool rt_origin_valid = false;
 	Vector3 build_eye; // The camera of the last TLAS build (RTTlasBuilder::_expect_after_cut()).
@@ -2884,7 +2891,7 @@ private:
 	struct MMRecordJob {
 		float node[12] = {}; // Node transform, trace space, rows.
 		float sphere[4] = {}; // Surface bounding sphere in mesh space.
-		uint32_t record_first = 0;
+		uint32_t record_first = 0; // This frame's jobs, until the pass places them (MMRecordPlace).
 		uint32_t count = 0;
 		uint32_t mm_first = 0; // Float offset of its first record in the MultiMesh buffer.
 		uint32_t mm_stride = 0;
@@ -2895,14 +2902,20 @@ private:
 		uint32_t blas[2 * MM_RECORD_LEVELS] = {}; // Per level, the BLAS address words as a record holds them.
 		float switches[MM_RECORD_LEVELS] = {};
 		float cull_tan = 0.0f;
-		uint32_t first_group = 0; // Of the pass's one dispatch; both from _write_mm_records().
-		uint32_t mm_address[2] = {}; // Device address of its MultiMesh's record buffer.
+		uint32_t pad0 = 0;
+		uint32_t mm_address[2] = {}; // Device address of its MultiMesh's record buffer (_address_mm_record_job()).
 		// Partitioned records: its partition (RD::acceleration_structure_tlas_place_gpu_records()); global by default.
 		uint32_t partition = UINT32_MAX;
 		uint32_t tiny_mask_word = 0; // tiny_far_cull: the mask of a tiny copy, top 8 bits. 0: its copies keep theirs.
 		uint32_t pad[2] = {};
 	};
 	static_assert(sizeof(MMRecordJob) == 288, "Must match Job in multimesh_tlas_records.glsl.");
+	// A job's place in the pass's one dispatch, which finds a workgroup's job by first_group.
+	struct MMRecordPlace {
+		uint32_t first_group = 0;
+		uint32_t record_first = 0;
+		uint32_t job = 0;
+	};
 	struct MMRecordView {
 		float planes[16] = {}; // Cull band side planes, trace space: normal, distance.
 		float cull_eye[4] = {}; // Cull band camera, trace space; w: RT_CULL_BAND_MOVE.
@@ -2911,10 +2924,12 @@ private:
 	};
 	LocalVector<MMRecordJob> mm_record_jobs;
 	LocalVector<RID> mm_record_job_buffers; // Per job, its MultiMesh's record buffer.
-	static bool _place_mm_record_job(MMRecordJob &r_job, RID p_buffer, uint32_t &r_groups);
+	static bool _address_mm_record_job(MMRecordJob &r_job, RID p_buffer);
 	MMRecordView mm_record_view;
 	RID mm_record_job_buffer;
 	uint32_t mm_record_job_capacity = 0;
+	RID mm_record_place_buffer;
+	uint32_t mm_record_place_capacity = 0;
 	RID mm_record_view_buffer;
 	bool mm_gpu_records = false; // The pass is ready and the driver's records have a layout it writes.
 	struct MMRecordsShader {
@@ -3347,6 +3362,7 @@ private:
 	void _update_trace_origin(RTViewportState *p_state, const RenderDataRD *p_render_data);
 	void _update_cull_band(RTViewportState *p_state, const RenderDataRD *p_render_data);
 	void _update_tiny_cull(RTViewportState *p_state, const RenderDataRD *p_render_data);
+	void _update_sun_clearance(RTViewportState *p_state, const Vector3 &p_eye, float p_reach, float *r_params);
 	void _apply_tiny_far_cull(RTViewportState *p_state, RTPersistentInstances *p_persistent);
 
 	// Persistent instance slots (render_raytracing_persistent.h).
@@ -3355,6 +3371,7 @@ private:
 	void _persistent_finish(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list);
 	void _persistent_queue_jobs(RTPersistentInstances &p);
 	bool _persistent_keep_jobs(RTPersistentInstances &p);
+	void _persistent_check_kept_jobs(const RTPersistentInstances &p, bool p_read_back);
 	void _persistent_queue_cage_jobs(RTPersistentInstances &p);
 	void _persistent_run_kept_cages(RTPersistentInstances &p, bool p_view_moved);
 	void _persistent_send_kept_cages(RTPersistentInstances &p);

@@ -35,6 +35,9 @@ extends Node3D
 #                   shaped: mesh instances whose vertex() makes their shape, as terrain pieces' does: captured once and kept, while
 #                   some sway and are captured every frame. The shape changes, one moves, one hides and shows, the camera walks:
 #                   seven stills side by side.
+#                   stream: plots of tet-caged plants, of lumps written by the GPU record pass and of balls that merge, each of
+#                   another size, two of which leave and two come every frame, as on a walk: what one gives up in the slots'
+#                   arrays others take. A still halfway and one of the last frame, whose newest plots must have no motion (--motion).
 #   --patches=on|off  rest, walk, cut, views: rendering/pathtracing/grass_patches
 #   --keep=on|off   rest, walk, cut, views: the blades' colour, which a stain map rewritten in place changes on the way
 #                   without moving a blade, is kept with their captures and records (RT_KEEP_0), or worked out at each hit:
@@ -72,6 +75,7 @@ const CAGES_STILL := 220
 const REST_SHOTS := [20, 48, 72, 84, 104]
 const LODS_SHOTS := [15, 25, 35, 44, 49, 54, 64]
 const REST_BLADES := 1200
+const STREAM_SHOTS := [50, 100]
 const STAINS := [34, 58, 130] # Frames the map the blades take their colour from is rewritten in place at (--keep).
 const WALK_SHOTS := [20, 150]
 const NEAR_SHOTS := [40, 80, 120] # Before the walk, after it, and after the edit.
@@ -118,6 +122,8 @@ var edited_mesh := ArrayMesh.new()
 var shots: Array[Image] = []
 var rest_tiles: Array[MultiMeshInstance3D] = []
 var clear := 0
+var plots: Array[MultiMeshInstance3D] = []
+var plot_rng := RandomNumberGenerator.new()
 
 
 # The scenes on the rest tiles whose blades follow the camera.
@@ -126,7 +132,8 @@ func _follows_camera() -> bool:
 var cage_jobs_held := 0 # Over the frames: plant copies on animated cages in the slots, and of those the ones sent to the GPU.
 var cage_jobs_sent := 0
 # And of docs/ideas/settled-buffers.md: a scene that never takes one of its paths says nothing about it.
-var rested := { "rt_mm_jobs_kept": 0, "rt_mm_jobs_sent": 0, "rt_cages_captured": 0, "rt_cages_in_place": 0, "address_reads": 0, "address_reads_settled": 0 }
+const RUNNING := ["rt_mm_jobs_sent_total", "rt_slot_entries_reused", "rt_slot_resets"] # Counted over the run by the engine.
+var rested := { "rt_mm_jobs_kept": 0, "rt_mm_jobs_sent": 0, "rt_cages_captured": 0, "rt_cages_in_place": 0, "address_reads": 0, "address_reads_settled": 0, "rt_mm_jobs_sent_total": 0, "rt_slot_entries_reused": 0, "rt_slot_resets": 0 }
 var n := -1 # The scene's frame; -1 until path tracing is ready.
 
 
@@ -151,7 +158,7 @@ func _init() -> void:
 		elif a.begins_with("--gpu-records="): ProjectSettings.set_setting("rendering/pathtracing/gpu_tlas_records", a.substr(14) != "off")
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--compare="): compare = a.substr(10)
-	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene in ["cages", "bare", "near"])
+	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene in ["cages", "bare", "near", "stream"])
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", false)
 	ProjectSettings.set_setting("rendering/pathtracing/radiance_cache", false) # Not repeatable to the bit.
 	# The automatic choice switches to inline shadow rays, a new pipeline variant, some frames in: when depends on how long
@@ -168,7 +175,7 @@ func _init() -> void:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod_per_record", true)
 	if scene == "near":
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_triangle_budget", 60000) # 14 of its 60 plants.
-	if scene in ["cages", "bare", "near", "rest"] or _follows_camera():
+	if scene in ["cages", "bare", "near", "rest", "stream"] or _follows_camera():
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 1.0)
 	if scene == "rest" or _follows_camera():
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", 1) # Rests tiles in view.
@@ -228,6 +235,21 @@ func _ready() -> void:
 		sun.rotation_degrees = Vector3(-40, 30, 0)
 		camera.look_at_from_position(Vector3(-2.5, 1.8, 10), Vector3(-1, 0.8, 5))
 		_add_grove()
+		return
+	if scene == "stream":
+		sun.rotation_degrees = Vector3(-40, 30, 0)
+		camera.look_at_from_position(Vector3(-2.5, 2.4, 12), Vector3(-0.5, 0.6, 5))
+		_add_grove()
+		_add_bare()
+		var ball := SphereMesh.new()
+		ball.radius = 0.15
+		ball.height = 0.3
+		ball.radial_segments = 8
+		ball.rings = 4
+		_add(ball, _grid(6, 1.0, 0.2), StandardMaterial3D.new())
+		plot_rng.seed = 11
+		for i in 48:
+			_add_plot()
 		return
 	if scene == "parts":
 		sun.rotation_degrees = Vector3(-40, 30, 0)
@@ -350,6 +372,25 @@ void fragment() { ALBEDO = vec3(0.6, 0.4, 0.2) + custom.rgb; }"""
 	mat.shader = sh
 	_add(lump, _grid(16, -1.2, 0.2), mat)
 	RenderingServer.multimesh_set_rt_instanced((last as MultiMeshInstance3D).multimesh.get_rid(), true)
+
+
+# A plot of one of the three plants the scene began with, filled copy by copy.
+func _add_plot() -> void:
+	var kind := plot_rng.randi() % 3
+	var first := get_child(get_child_count() - 1)
+	for c in get_children():
+		if c is MultiMeshInstance3D and c.material_override == mats[kind]:
+			first = c
+			break
+	var list: Array[Transform3D] = []
+	var corner := Vector3(plot_rng.randf_range(-4, 3), [1.0, 0.15, 0.15][kind], plot_rng.randf_range(2, 9))
+	for i in plot_rng.randi_range(1, 14):
+		list.push_back(Transform3D(Basis(Vector3.UP, plot_rng.randf() * TAU), corner + Vector3(plot_rng.randf() * 1.5, 0, plot_rng.randf() * 1.5)))
+	_add((first as MultiMeshInstance3D).multimesh.mesh, list, mats[kind], kind == 0)
+	mats.pop_back()
+	if kind == 1:
+		RenderingServer.multimesh_set_rt_instanced((last as MultiMeshInstance3D).multimesh.get_rid(), true)
+	plots.push_back(last)
 
 
 # Another plant, whose cage lands while the first one's copies hold their slots (past the 1 m rest distance, or it takes none).
@@ -849,7 +890,7 @@ func _process(_delta: float) -> void:
 	cage_jobs_held += counts.get("rt_cage_jobs_kept", 0)
 	cage_jobs_sent += counts.get("rt_cage_jobs_sent", 0)
 	for k in rested:
-		rested[k] += counts.get(k, 0)
+		rested[k] = counts.get(k, 0) if k in RUNNING else rested[k] + counts.get(k, 0)
 	if scene == "moving":
 		_move(n)
 	if scene == "cages" and n == 25:
@@ -912,6 +953,14 @@ func _process(_delta: float) -> void:
 			shots.push_back(get_viewport().get_texture().get_image())
 			shots[-1].convert(Image.FORMAT_RGB8)
 		_walk_step()
+	if scene == "stream":
+		if n == STREAM_SHOTS[0]:
+			await RenderingServer.frame_post_draw
+			shots.push_back(get_viewport().get_texture().get_image())
+			shots[-1].convert(Image.FORMAT_RGB8)
+		for i in 2:
+			plots.pop_at(plot_rng.randi() % plots.size()).queue_free()
+			_add_plot()
 	if scene == "near":
 		if n in NEAR_SHOTS:
 			await RenderingServer.frame_post_draw
@@ -955,7 +1004,7 @@ func _process(_delta: float) -> void:
 			elif shots.size() == 3:
 				camera.position.z = PARTS_NEAR
 				mats[0].set_shader_parameter("col", EDITED)
-	if n == ({"cages": CAGES_STILL, "rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1, "cut": CUT_SHOTS[-1] + 1, "views": VIEWS_SHOT + 1, "near": NEAR_SHOTS[-1] + 1}.get(scene, 65)):
+	if n == ({"cages": CAGES_STILL, "rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1, "cut": CUT_SHOTS[-1] + 1, "views": VIEWS_SHOT + 1, "near": NEAR_SHOTS[-1] + 1, "stream": STREAM_SHOTS[-1]}.get(scene, 65)):
 		if velocity:
 			velocity.armed = true
 		await RenderingServer.frame_post_draw
@@ -963,6 +1012,8 @@ func _process(_delta: float) -> void:
 		image.convert(Image.FORMAT_RGB8)
 		if velocity:
 			shots = [image, velocity.image()]
+		elif scene == "stream":
+			shots.push_back(image)
 		if not shots.is_empty():
 			image = Image.create_empty(shots[0].get_width() * shots.size(), shots.map(func(i: Image) -> int: return i.get_height()).max(), false, Image.FORMAT_RGB8)
 			for i in shots.size():
@@ -970,12 +1021,26 @@ func _process(_delta: float) -> void:
 		if not out.is_empty():
 			image.save_png(out)
 		if not compare.is_empty():
-			print("PERSISTENT_MM %s differing_pixels=%d" % [scene, _differing(image, Image.load_from_file(compare))])
+			var other := Image.load_from_file(compare)
+			print("PERSISTENT_MM %s largest_step=%d" % [scene, _largest_step(image, other)])
+			print("PERSISTENT_MM %s differing_pixels=%d" % [scene, _differing(image, other)])
 		print("PERSISTENT_MM %s cage_jobs_held=%d sent=%d" % [scene, cage_jobs_held, cage_jobs_sent])
 		print("PERSISTENT_MM %s %s" % [scene, " ".join(rested.keys().map(func(k: String) -> String: return "%s=%d" % [k, rested[k]]))])
 		print("PERSISTENT_MM done")
 		get_tree().quit()
 
+
+# The largest difference of any channel, of 255.
+func _largest_step(a: Image, b: Image) -> int:
+	if b == null or a.get_size() != b.get_size():
+		return 255
+	b.convert(Image.FORMAT_RGB8)
+	var da := a.get_data()
+	var db := b.get_data()
+	var step := 0
+	for i in da.size():
+		step = maxi(step, absi(da[i] - db[i]))
+	return step
 
 func _differing(p_a: Image, p_b: Image) -> int:
 	if p_b == null or p_b.get_size() != p_a.get_size():

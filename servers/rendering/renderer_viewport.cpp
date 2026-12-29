@@ -225,14 +225,21 @@ void RendererViewport::_snap_dlss_render_size(int p_target_width, int p_target_h
 #endif
 }
 
-void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
+// Whether a change of settings may wait for its pipelines while the view shows the old ones. Not where the next picture is
+// kept, or has to be the same in every launch.
+bool RendererViewport::_viewport_keeps_drawing(const Viewport *p_viewport) {
+	return p_viewport->update_mode != RSE::VIEWPORT_UPDATE_ONCE && !Engine::get_singleton()->is_frame_rate_fixed();
+}
+
+void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport, bool p_held) {
 	if (p_viewport->render_buffers.is_valid()) {
 		if (p_viewport->size.width == 0 || p_viewport->size.height == 0) {
 			p_viewport->render_buffers.unref();
 		} else {
 			const float EPSILON = 0.0001;
-			float scaling_3d_scale = p_viewport->scaling_3d_scale;
-			RSE::ViewportScaling3DMode scaling_3d_mode = p_viewport->scaling_3d_mode;
+			const Viewport::Settings3D settings = p_held ? p_viewport->settings_3d_used : Viewport::Settings3D{ p_viewport->msaa_3d, p_viewport->scaling_3d_mode, p_viewport->scaling_3d_scale };
+			float scaling_3d_scale = settings.scaling_3d_scale;
+			RSE::ViewportScaling3DMode scaling_3d_mode = settings.scaling_3d_mode;
 			bool upscaler_available = p_viewport->fsr_enabled || p_viewport->dlss_enabled;
 			RSE::ViewportScaling3DType scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 
@@ -295,7 +302,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				WARN_PRINT_ONCE("MetalFX spatial upscaling is not supported by the current renderer or hardware. Falling back to FSR scaling.");
 			}
 
-			RSE::ViewportMSAA msaa_3d = p_viewport->msaa_3d;
+			RSE::ViewportMSAA msaa_3d = settings.msaa_3d;
 
 			// If MetalFX Temporal upscaling is supported, verify limits.
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) {
@@ -441,6 +448,13 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			rb_config.set_use_frame_generation(p_viewport->frame_generation);
 			rb_config.set_use_debanding(p_viewport->use_debanding);
 
+			if (!p_held && _viewport_keeps_drawing(p_viewport) && !p_viewport->render_buffers->is_ready_for(&rb_config)) {
+				p_viewport->settings_3d_held = true;
+				_configure_3d_render_buffers(p_viewport, true); // The rest of what changed, at once.
+				return;
+			}
+			p_viewport->settings_3d_held = p_held;
+			p_viewport->settings_3d_used = settings;
 			p_viewport->render_buffers->configure(&rb_config);
 		}
 	}
@@ -765,6 +779,12 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		p_viewport->render_buffers = RSG::scene->render_buffers_create();
 
 		_configure_3d_render_buffers(p_viewport);
+	}
+	if (can_draw_3d && p_viewport->render_buffers.is_valid()) {
+		p_viewport->render_buffers->set_keeps_drawing(_viewport_keeps_drawing(p_viewport));
+		if (p_viewport->settings_3d_held && (!_viewport_keeps_drawing(p_viewport) || p_viewport->render_buffers->is_settings_change_ready())) {
+			_configure_3d_render_buffers(p_viewport);
+		}
 	}
 
 	Color bgcolor = p_viewport->transparent_bg ? Color(0, 0, 0, 0) : RSG::texture_storage->get_default_clear_color();

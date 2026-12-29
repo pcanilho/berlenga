@@ -441,13 +441,14 @@ protected:
 	// When changing any of these enums, remember to change the corresponding enums in the shader files as well.
 	enum {
 		// Single-pass cascades: the instance's cascade (bits 0-1); a culled MultiMesh's records' cascades in its list
-		// (bit 16, which only particles use for their trail).
+		// (bit 2, MULTIMESH_INDIRECT's: those are never culled, so they have no list. Not a trail bit: an animated
+		// MultiMesh holds its bones' count there).
 		INSTANCE_DATA_FLAGS_SHADOW_VIEW_SHIFT = 0,
-		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 16,
+		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 2,
 		// A lone mesh's cluster draws carry their first triangle as their first instance (INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE).
 		INSTANCE_DATA_FLAG_CLUSTER_TRIANGLE_BASE = 1 << 17,
-		// A raster dice mesh's draw (DISPLACEMENT_SPACING from the scene's dice spacing). Never on particles, whose
-		// trail bits these share (as SHADOW_VIEW_FROM_CULL).
+		// A raster dice mesh's draw (DISPLACEMENT_SPACING from the scene's dice spacing). Lone meshes only: particles and
+		// animated MultiMeshes hold their trail's and bones' count in these bits, so the shader reads it on neither.
 		INSTANCE_DATA_FLAG_DICED = 1 << 18, // 17: CLUSTER_TRIANGLE_BASE (PR 564)
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,
@@ -698,6 +699,7 @@ protected:
 			// World units a texel of an orthographic pass (single-pass cascades: the finest), 0: a lamp's.
 			float texel = 0.0f;
 			bool shadow_records = false; // Single-pass lamps: and the records buffer (shadow_records_buffers) of that index.
+			bool near_casters = false; // Some lie before a lamp's near plane: RenderGeometryInstanceBase::shadow_view_has_near_casters().
 			// Grouped shadow copies (group_shadow_cache_copies): a lone copy into the atlas goes with the other atlas copies,
 			// and a pass drawn over such copies (single-pass cascades) after them.
 			bool copy_to_atlas = false;
@@ -749,6 +751,7 @@ protected:
 	// a costly vertex() each time: the ones the opaque scene hides whole are left out (RendererRD::VisibleDraws). One
 	// offset per element of the list, empty when nothing was asked.
 	LocalVector<uint32_t> visible_screen_readers;
+	bool _has_refraction_layers() const;
 	bool _request_visible_screen_readers();
 	void _draw_visible_screen_readers(RenderListParameters &r_params) const;
 	void _render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color, float p_frag_coord_scale = 1.0f);
@@ -939,6 +942,10 @@ protected:
 		RID raster_dice_args;
 		uint32_t raster_dice_args_offset = 0;
 		uint64_t raster_dice_frame = UINT64_MAX;
+		// Reads the screen as a sheet in the scene: another one behind it may show through (_render_refraction_second_layer()).
+		// What ignores the depth (depth_test_disabled: the fog over a camera under water, a full-screen overlay) lies over
+		// everything and is none: it shaded each of its pixels once more, into a copy that nothing reads there.
+		bool is_refraction_layer() const { return (flags & FLAG_USES_SCREEN_TEXTURE) && shader->depth_test != SceneShaderForwardClustered::ShaderData::DEPTH_TEST_DISABLED; }
 		bool is_raster_diced() const;
 		// A MultiMesh surface whose nearest copies are diced (RenderForwardClusteredPT::_prepare_raster_dicing): the
 		// other copies are drawn by ranges, the diced ones from their dice meshes. Valid while its frame is current.
@@ -1137,6 +1144,7 @@ protected:
 				uint32_t use_motion_vectors : 1;
 				uint32_t use_normal_and_roughness : 1;
 				uint32_t use_visibility_ids : 1; // with the normals and roughness, in the same pass
+				uint32_t use_depth_visibility_ids : 1; // with the depth alone
 				uint32_t use_lightmaps : 1;
 				uint32_t use_voxelgi : 1;
 				uint32_t use_sdfgi : 1;

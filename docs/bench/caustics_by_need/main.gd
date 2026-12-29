@@ -5,6 +5,7 @@
 #   --by-need=0       every photon every frame (rendering/pathtracing/caustics_by_need off)
 #   --own-pass=0      the photons sent inside the main trace (rendering/pathtracing/caustics_own_pass off)
 #   --by-tile=1       a lookup asks first whether a photon landed near it (caustics_lookup_by_tile, off by default)
+#   --camera-medium=0 every pixel asks which medium the camera is in (rendering/pathtracing/camera_medium_once off)
 #   --out=DIR         where the stills go
 #   --spp=N           path tracing samples (default 4)
 #   --shaders         the lawn is a ShaderMaterial, and a glass ball (ShaderMaterial, TRANSMISSION) and a refracting block
@@ -12,10 +13,11 @@
 #   --only=a,b        some of the shots: dry (no water within 300 m), edge (the pool's rim and the lawn), pool, moving (the
 #                     camera walks from the lawn to the pool, three stills on the way), cut (from the lawn straight to the
 #                     pool: 2 and 6 frames after), appears (the basin fills in view: 2, 18 and 40 frames after), sun
-#                     (the sun turns by 40 degrees over the pool: 2 and 20 frames after), far (the pond 90 m away)
+#                     (the sun turns by 40 degrees over the pool: 2 and 20 frames after), far (the pond 90 m away), lens (the
+#                     camera's medium: under water, its edge across the lens, 4 cm over it, and a dive in twelve steps)
 # BERLENGA_PT_LEAF_COUNT=N prints the photons sent and left out every N frames (RT_SUN_PHOTON_COUNT), and how many of the
 # surfaces they met reported before their material ran (RT_SUN_PHOTON_HIT_COUNT). RT_CAUSTICS_LOOKUP_COUNT: the maps looked
-# up at lit points, and how many of them one read answered.
+# up at lit points, and how many of them one read answered. RT_CAMERA_MEDIUM_COUNT: rays that ask for the camera's medium.
 extends Node3D
 
 var out := ""
@@ -38,6 +40,8 @@ func _ready() -> void:
 			ProjectSettings.set_setting("rendering/pathtracing/caustics_own_pass", a.substr(11) != "0")
 		elif a.begins_with("--by-tile="):
 			ProjectSettings.set_setting("rendering/pathtracing/caustics_lookup_by_tile", a.substr(10) != "0")
+		elif a.begins_with("--camera-medium="):
+			ProjectSettings.set_setting("rendering/pathtracing/camera_medium_once", a.substr(16) != "0")
 		elif a.begins_with("--out="):
 			out = a.substr(6)
 		elif a.begins_with("--spp="):
@@ -187,6 +191,10 @@ func _pool() -> void:
 	cam.look_at_from_position(Vector3(1.5, 5, 7), Vector3(0, -0.8, 0))
 
 
+func _lens(height: float) -> void:
+	cam.look_at_from_position(Vector3(1.5, height, 2.0), Vector3(-3.0, height, -2.0))
+
+
 func _wait(n: int) -> void:
 	for i in n:
 		await RenderingServer.frame_post_draw
@@ -256,4 +264,13 @@ func _run() -> void:
 		cam.look_at_from_position(Vector3(0, 12, -10), Vector3(0, -2, -100))
 		await _wait(24)
 		_still("far")
+	if _wanted("lens"):
+		for shot in [["under", -0.8], ["line", -0.05], ["over", -0.01]]:
+			_lens(shot[1])
+			await _wait(24)
+			_still("lens_" + shot[0])
+		for i in 12:
+			_lens(0.4 - i * 0.1)
+			await _wait(1)
+			_still("lens_dive_%d" % i)
 	get_tree().quit()

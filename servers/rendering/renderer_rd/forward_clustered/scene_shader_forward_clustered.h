@@ -208,6 +208,7 @@ public:
 				uint32_t motion_one_call : 1; // Nothing but time and the camera changed since last frame: PREVIOUS_VERTEX is certain to hold.
 				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
 				uint32_t bake_pass : 1; // render_material()'s bake pass (IN_BAKE_PASS), which needs none of the material's code for the view.
+				uint32_t shadow_near_cut : 1; // A lamp's view with casters before its near plane (PipelineKey::clamp_depth): drops what LAMP_SHADOW_NEAR would.
 			};
 		};
 
@@ -308,6 +309,7 @@ public:
 			uint32_t mesh_shading = 0; // 1: the variant with task and mesh stages (vertex_format_id INVALID_ID); 2: its page variant.
 			uint32_t own_depth = 0; // An opaque colour pass without a depth prepass before it: tests and writes depth itself.
 			uint32_t after_depth = 0; // Normals and roughness over a finished depth prepass: tests its depth for equality, writes none.
+			uint32_t clamp_depth = 0; // A lamp's shadow with casters before its near plane (RenderGeometryInstanceBase::shadow_view_has_near_casters()).
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_64(vertex_format_id);
@@ -323,7 +325,7 @@ public:
 				h = hash_murmur3_one_32(wireframe, h);
 				h = hash_murmur3_one_32(ubershader, h);
 				h = hash_murmur3_one_32(mesh_shading, h);
-				h = hash_murmur3_one_32(own_depth | (after_depth << 1), h);
+				h = hash_murmur3_one_32(own_depth | (after_depth << 1) | (clamp_depth << 2), h);
 				h = hash_murmur3_one_32(color_split, h);
 				return hash_fmix32(h);
 			}
@@ -424,6 +426,7 @@ public:
 		bool uses_time = false;
 		bool uses_previous_vertex = false;
 		bool uses_vertex_time = false;
+		bool uses_vertex_previous_frame = false; // vertex() tells last frame's call apart: it may move without TIME.
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;
 		bool mesh_cull_safe = false; // Moves no vertex: the mesh shading path may cull its meshlets with their bounds.

@@ -89,6 +89,7 @@ void WeatherMap3D::_free_cloud_sky_vis() {
 		}
 		sky_vis_materials[i].unref();
 	}
+	sky_vis_compile.unref();
 	sky_vis_baking = -1;
 	sky_vis_ready = -1;
 	Ref<WeatherSkyMaterial> sky = WeatherSkyMaterial::find_for(this);
@@ -113,15 +114,15 @@ void WeatherMap3D::_update_cloud_sky_vis() {
 		sky_vis_ready = sky_vis_baking;
 		sky_vis_baking = -1;
 	}
-	if (sky_vis_baking < 0 && (sky_vis_ready < 0 || sky_vis_timer >= cloud_shadow_interval)) {
+	if (sky_vis_baking < 0 && (sky_vis_ready < 0 || sky_vis_timer >= cloud_shadow_interval) &&
+			_table_material_ready(sky_vis_materials[0], sky_vis_compile, { SKY_VIS_HEAD, WeatherClouds::GLSL, SKY_VIS_BODY })) {
 		sky_vis_timer = 0.0;
 		const int k = sky_vis_ready == 0 ? 1 : 0;
 		if (!sky_vis_viewports[k]) {
-			Ref<Shader> shader;
-			shader.instantiate();
-			shader->set_code(String(SKY_VIS_HEAD) + String(WeatherClouds::GLSL) + String(SKY_VIS_BODY));
-			sky_vis_materials[k].instantiate();
-			sky_vis_materials[k]->set_shader(shader);
+			if (k > 0) {
+				sky_vis_materials[k].instantiate();
+				sky_vis_materials[k]->set_shader(sky_vis_materials[0]->get_shader());
+			}
 			_sky_param_names(sky_vis_materials[k], { "sv_" }, sky_vis_params);
 			SubViewport *vp = memnew(SubViewport);
 			vp->set_name(vformat("CloudSkyVis%d", k));

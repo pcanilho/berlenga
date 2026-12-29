@@ -27,6 +27,12 @@
 // slower rate, none late and the work fitting a faster one means that one. On top of Swappy's rules, a rate that failed soon
 // after it was tried is tried again later and later, until the work gets clearly lighter: another scene, judged afresh.
 //
+// The GPU's time can't say that a faster rate is out of reach: the system lowers the GPU's clock while a slower rate leaves it
+// idle, and the same work then measures longer, up to filling the frame it was given. (An iPhone 17 Pro Max took 1.2 to 2.6 ms
+// for one still scene, and an A19 11 to 30 ms between its highest and lowest state: developer.apple.com/forums/thread/853871.)
+// So where only the GPU's time speaks against the next faster rate, that rate is tried, and given up within half a second if
+// its frames are late.
+//
 // The display link's view calls frame_begin() and frame_end(); the Metal driver tells what it waited for, how long the GPU
 // was busy and when a frame reached the screen, from any thread.
 class SteadyFrameRate {
@@ -38,6 +44,8 @@ class SteadyFrameRate {
 	static constexpr double RETRY_MIN = 2.0;
 	static constexpr double RETRY_MAX = 60.0;
 	static constexpr double RETRY_SOON = 10.0;
+	static constexpr double TRY_MAX = 30.0; // Between tries of a rate that the GPU's measured time speaks against.
+	static constexpr double TRY_WINDOW = 0.5;
 	static constexpr double LIGHTER = 0.7;
 	static constexpr uint32_t MIN_FRAMES = 20;
 
@@ -59,6 +67,7 @@ class SteadyFrameRate {
 	double slowed_at = -RETRY_MAX;
 	double raised_at = -RETRY_MAX;
 	double retry_delay = RETRY_MIN;
+	bool trying = false; // The first window at a rate that was only tried.
 	double held_work = 0.0; // The most a window took at a slower rate that held, in this scene.
 
 	void _start_window(double p_at) {
@@ -113,6 +122,7 @@ public:
 		slowed_at = -RETRY_MAX;
 		raised_at = -RETRY_MAX;
 		held_work = 0.0;
+		trying = false;
 		return true;
 	}
 
@@ -137,7 +147,8 @@ public:
 		}
 		cpu_busy += MAX(p_now - begun - waited, 0.0);
 		frames++;
-		if (p_now - window_start < WINDOW) {
+		const bool failed_try = trying && p_now - window_start >= TRY_WINDOW && presented >= MIN_FRAMES && late * 4 > presented;
+		if (p_now - window_start < WINDOW && !failed_try) {
 			return false;
 		}
 		if (presented < MIN_FRAMES) {
@@ -146,8 +157,11 @@ public:
 			return false;
 		}
 
-		const double work = MAX(cpu_busy / frames, gpu_busy / presented) + WORK_MARGIN;
+		const double cpu_work = cpu_busy / frames + WORK_MARGIN;
+		const double work = MAX(cpu_work, gpu_busy / presented + WORK_MARGIN);
 		const uint32_t before = current;
+		const bool was_trying = trying;
+		trying = false;
 		if (current > 0 && late * 10 <= presented) {
 			// Only windows at a rate that holds are compared, never one that fails: its frames can measure longer than the same
 			// scene does at the slower rate after it, and the wait before the next try would start over each time.
@@ -162,19 +176,27 @@ public:
 		if (late * 10 > presented) {
 			if (current + 1 < rates.size()) {
 				current++;
-				while (current + 1 < rates.size() && 1.0 / rates[current] < work) {
+				// (A try that failed goes back to the rate that held, whatever its frames measured.)
+				while (!was_trying && current + 1 < rates.size() && 1.0 / rates[current] < work) {
 					current++;
 				}
 				retry_delay = p_now - raised_at < RETRY_SOON ? MIN(retry_delay * 2.0, RETRY_MAX) : RETRY_MIN;
 				slowed_at = p_now;
 			}
-		} else if (late == 0 && p_now - slowed_at >= retry_delay) {
-			for (uint32_t i = 0; i < current; i++) {
-				if (1.0 / rates[i] >= work) {
-					current = i;
-					raised_at = p_now;
-					break;
+		} else if (current > 0 && late * 50 <= presented) {
+			if (late == 0 && p_now - slowed_at >= retry_delay) {
+				for (uint32_t i = 0; i < current; i++) {
+					if (1.0 / rates[i] >= work) {
+						current = i;
+						raised_at = p_now;
+						break;
+					}
 				}
+			}
+			if (current == before && p_now - slowed_at >= MIN(retry_delay, TRY_MAX) && 1.0 / rates[current - 1] >= cpu_work) {
+				current--;
+				raised_at = p_now;
+				trying = true;
 			}
 		}
 

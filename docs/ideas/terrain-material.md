@@ -808,6 +808,38 @@ Looked at and left: projective displacement mapping (2025, arXiv 2502.02011) and
 march a height texture; these stones have none, and baking them (a 3D field cut by the ground's slope) would change them.
 With RockField3D's scree the shader's stones start only past `scree_blocks_distance`; without it they reach the camera.
 
+### Fewer searches and hashes (28 Dec 2026)
+
+A 4090 capture of the path-traced valley floor put about a tenth of the frame's shader samples in these stones, their
+hottest lines in the search and its hash. Three cuts, all of them reads that could not change the picture:
+
+- **Empty space under a height bound** (the idea of Tevs, Ihrke and Seidel 2008, maximum mipmaps, with one bound for the
+  whole layer). A chip stands at most 0.45 of the stones' height, so while the ray is above that (toward the sun: above it
+  by the penumbra) the chips' cells are neither searched nor read. They were most of the searches.
+- **The sun's march stops in full shadow.** Later samples can only darken.
+- **The colour takes the stone the normal read** at the same point instead of reading it again.
+
+`docs/bench/scree_march` runs the functions out of the module's source and counts, a pixel at 640 x 360:
+
+| view | searches | hashes | stones read |
+| --- | --- | --- | --- |
+| 2 m, 50 degrees | 14.4 to 8.5 | 737 to 530 | 104 to 73 |
+| 2 m, 15 degrees | 14.5 to 7.4 | 715 to 472 | 125 to 81 |
+| 8 m, 30 degrees | 7.6 to 5.1 | 410 to 316 | 47 to 34 |
+| 8 m, 10 degrees | 11.9 to 7.0 | 581 to 410 | 69 to 47 |
+| 40 m, 30 degrees | 1.6 to 1.5 | 119 to 109 | 2.8 to 2.5 |
+
+No hit moves by a pixel; at most 5 of 230,400 pixels differ by more than 8 of 255 (the linear guess after the bisection
+starts from the last step above the stones, which no longer knows the chips). In the engine (`slope.tscn` of that bench,
+a slope of scree, 640 x 360): 0 pixels by more than 8 of 255 in raster, 2 path traced. Not timed on a graphics card yet.
+
+With the random values and the cells to search read from tables (the next section), no hash is left and the searches fall as
+much: 16.6 to 9.9, 18.5 to 10.0, 8.3 to 5.6, 12.5 to 7.3 and 1.65 to 1.59 a pixel in the five views. `--hashed` counts without them.
+
+Built and dropped: keeping the corners of the warp's noise between samples took another quarter of the hashes, but a noise
+read from a table needs two texel reads and nothing kept. Kept for the gravel too, it saved 7 more hashes a pixel.
+Next, not built: leaping across an empty cell to its border instead of stepping through it.
+
 ## The ground's random values from a table (28 Dec 2026)
 
 **Why.** Nsight on the 4090's valley floor: a group of the ground's pixels runs about 32,000 instructions, and its largest
@@ -844,6 +876,20 @@ of the noise's cost. Unreal's Noise node offers its texture forms for the same r
   (37, 178), was searched for that; the often used (37, 239) repeats after 45. The stones after 256 cells on level ground
   (115 m) and never within 36.
 
+**Ten cells instead of 27.** The search for the stones nearest to a point (`tm_rd_near()`) read all 27 cells round it and sorted
+them, about six times a pixel. Most can never matter: a cell on the far side of the point's own is almost never among the
+nearest. Worley (1996) skips such cells by their distance, which makes a group of pixels wait for its slowest one. Colour
+quantisation has the other cure, a sorted list of candidates for each box of the grid, made beforehand (Heckbert 1982, locally
+sorted search). Since the stones' cells come from the table, there are only 512 x 256 different ones, so that is what we do:
+
+- For each octant of each cell, the ten cells whose points are nearest to the octant's middle, and how near the eleventh can
+  be. 8 MB, made once on all cores when the first ground material is built (half a second of work on one core).
+- A search reads 12 texels where it read 27, and 16 with the four points it keeps where that was 31.
+- Against all 27 cells, over a million random points: the nearest two are the same in 99.97 percent. Two still pictures of a
+  scree field differ in 0.004 and 0.05 percent of their pixels, slivers at a stone's foot.
+- Fewer cells were tried: with eight, 0.27 percent of the points find a wrong stone, with six 1.8.
+- Forward+ and the path tracer. Mobile keeps the 27 cells: 8 MB is much for a phone.
+
 **What stays hashed.** The noises the processor also works out must agree with it: the cliffs' relief
 (`tm_cl_noise`), terracettes and bare patches (`wc_vn`). Compatibility keeps every hash, it has no texture unit left.
 
@@ -863,31 +909,31 @@ full relief. And the beds above and below were worked out everywhere, though the
 base and joint block, cheap to get, bound the step and so the lip's height, and past it their noise is skipped. Over three
 million points that leaves 6.1 calls of nine, the offset within 1.1e-6 m, and 18% less time on the processor (375 ns a sample against 456).
 
-### Fewer searches and hashes (28 Dec 2026)
+## The near ground's relief limits from a map (28 Dec 2026)
 
-A 4090 capture of the path-traced valley floor put about a tenth of the frame's shader samples in these stones, their
-hottest lines in the search and its hash. Four cuts, all of them reads that could not change the picture:
+**Ask.** What else do the vertices of the ground round the player do on a cliff, in each pass that draws it?
 
-- **Empty space under a height bound** (the idea of Tevs, Ihrke and Seidel 2008, maximum mipmaps, with one bound for the
-  whole layer). A chip stands at most 0.45 of the stones' height, so while the ray is above that (toward the sun: above it
-  by the penumbra) the chips' cells are neither searched nor read. They were most of the searches.
-- **The sun's march stops in full shadow.** Later samples can only darken.
-- **The warp's noise corners are held** (`TmRdWarp`), as the points are: 24 hashes a sample, the same ones nearly always.
-- **The colour takes the stone the normal read** at the same point instead of reading it again.
+A vertex of GroundSurface3D's patch moves out by the landscape's own relief. Before it does, it asks how far it may move: where the
+relief falls fast with height the face would fold over itself, so its scale is eased (`tm_cl_scale()`, as
+`Landscape3D::_cliff_scale()`). That question is eleven samples of the relief along the slope. The move itself is one, and the
+vertex normal four more. So sixteen samples a vertex, in the depth prepass, in every shadow map and in the colour pass, for a value that
+depends on the place alone.
 
-`docs/bench/scree_march` runs the functions out of the module's source and counts, a pixel at 640 x 360:
+**Established.** Work that depends on the place alone is done once and kept: Unreal reads a landscape's height and normal in the vertex
+stage from textures the processor filled, and bakes what else is static into its runtime virtual textures. This engine does it for the
+patch's landscape normals (`ground_deform_land_n`).
 
-| view | searches | hashes | stones read |
-| --- | --- | --- | --- |
-| 2 m, 50 degrees | 14.4 to 8.5 | 737 to 403 | 104 to 73 |
-| 2 m, 15 degrees | 14.5 to 7.4 | 715 to 359 | 125 to 81 |
-| 8 m, 30 degrees | 7.6 to 5.1 | 410 to 229 | 47 to 34 |
-| 8 m, 10 degrees | 11.9 to 7.0 | 581 to 319 | 69 to 47 |
-| 40 m, 30 degrees | 1.6 to 1.5 | 119 to 82 | 2.8 to 2.5 |
+**What we do.** `rendering/terrain/material/relief_scale_from_map` (on, read when the ground shader is built).
 
-No hit moves by a pixel; at most 6 of 230,400 pixels differ by more than 8 of 255 (the linear guess after the bisection
-starts from the last step above the stones, which no longer knows the chips). In the engine (`slope.tscn` of that bench,
-a slope of scree, 640 x 360): 0 pixels by more than 8 of 255 in raster, 2 path traced. Not timed on a graphics card yet.
+- The landscape already works the limits out for each point of the near ground's lattice (`Landscape3D::_cliff_scale_limit()`, part of
+  the drawn ground's height there, on a worker before the player arrives). `WorldGround::relief_and_limits_at()` hands them on with
+  the height, and GroundSurface3D puts them in a map of its lattice, two half floats a point: `ground_deform_relief_scale`.
+- `tm_cl_scale()` reads that map, filtered. The points lie 0.25 m apart by default. The limit is a maximum over two metres each way,
+  so it changes slowly between them. A point without relief takes the lowest limit of its neighbours.
+- A path traced hit on the patch asked the same per pixel, and reads the map too.
+- The vertex normal is only worked out where a pass keeps more than depth.
 
-Tried and dropped: holding the gravel's noise corners for the normal's four taps the same way saved 7 of the 403 hashes
-at 2 m. Next, not built: leaping across an empty cell to its border instead of stepping through it.
+| Samples of the relief a vertex | Before | Now |
+| --- | --- | --- |
+| Colour pass | 16 | 5 |
+| Shadow maps, depth prepass | 16 | 1 |

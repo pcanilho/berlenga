@@ -47,17 +47,20 @@ bool RenderForwardMobile::_headset_motion_vectors(Ref<RenderSceneBuffersRD> p_re
 	return RendererRD::TextureStorage::get_singleton()->render_target_get_override_velocity(p_render_buffers->get_render_target()).is_valid();
 }
 
-bool RenderForwardMobile::_upscales_temporally(Ref<RenderSceneBuffersRD> p_render_buffers) {
-	if (p_render_buffers.is_null() || p_render_buffers->get_view_count() != 1) {
+bool RenderForwardMobile::_scaling_upscales_temporally(RSE::ViewportScaling3DMode p_mode, uint32_t p_view_count) {
+	if (p_view_count != 1) {
 		return false;
 	}
-	const RSE::ViewportScaling3DMode mode = p_render_buffers->get_scaling_3d_mode();
 #ifdef METAL_MFXTEMPORAL_ENABLED
-	if (mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) {
+	if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) {
 		return true;
 	}
 #endif
-	return mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR2;
+	return p_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR2;
+}
+
+bool RenderForwardMobile::_upscales_temporally(Ref<RenderSceneBuffersRD> p_render_buffers) {
+	return p_render_buffers.is_valid() && _scaling_upscales_temporally(p_render_buffers->get_scaling_3d_mode(), p_render_buffers->get_view_count());
 }
 
 RID RenderForwardMobile::RenderBufferDataForwardMobile::get_object_motion_fb() {
@@ -110,7 +113,7 @@ uint32_t RenderForwardMobile::_mark_moving(RenderListType p_render_list) {
 		// The previous transform is left as it was once nothing set it for a frame.
 		bool moves = inst->store_transform_cache && inst->prev_transform_dirty && inst->prev_transform_change_frame == frame;
 		moves = moves || (inst->base_flags & INSTANCE_DATA_FLAG_PARTICLES) || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS);
-		moves = moves || surf->shader->is_animated();
+		moves = moves || surf->shader->is_animated() || surf->shader->uses_vertex_previous_frame;
 		moves = moves || (inst->mesh_instance.is_valid() && mesh_storage->mesh_instance_surface_moved(inst->mesh_instance, surf->surface_index));
 		if (!moves && inst->data->base_type == RSE::INSTANCE_MULTIMESH) {
 			moves = mesh_storage->_multimesh_uses_motion_vectors_offsets(inst->data->base);
@@ -146,6 +149,8 @@ void RenderForwardMobile::_upscale_temporally(const RenderDataRD *p_render_data,
 	if (moving > 0) {
 		RENDER_TIMESTAMP("Motion Vectors");
 		rd->draw_command_begin_label("Motion Vectors");
+		// What drew since the opaque pass can have replaced a texture of the base set, such as Flow's volume shadow.
+		_update_render_base_uniform_set();
 		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, RID(), p_samplers);
 		RenderListParameters render_list_params(opaque.elements.ptr(), opaque.element_info.ptr(), opaque.elements.size(), p_reverse_cull, PASS_MODE_MOTION_VECTORS, rp_uniform_set, p_base_specialization);
 		render_list_params.only_moving = true;
