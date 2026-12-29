@@ -24,6 +24,7 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/os.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/main/viewport.h"
 #include "scene/resources/3d/world_3d.h"
@@ -3107,6 +3108,12 @@ void sky() {
 	if (cloud_debug_cost > 0.5 && !AT_HALF_RES_PASS && !AT_QUARTER_RES_PASS && !AT_CUBEMAP_PASS) {
 		COLOR = SCREEN_UV.y < 0.03 ? vec3(SCREEN_UV.x) : HALF_RES_COLOR.rgb;
 	}
+#ifdef COLOR_IS_SRGB
+	// The Compatibility renderer takes a sky's COLOR for sRGB. The light above is linear, and the passes read back are kept so.
+	if (!AT_HALF_RES_PASS && !AT_QUARTER_RES_PASS) {
+		COLOR = max(1.055 * pow(max(COLOR, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, vec3(0.0));
+	}
+#endif
 }
 )";
 
@@ -3367,6 +3374,9 @@ void WeatherSkyMaterial::_update_shader() {
 		}
 		if (cloud_merged_march) {
 			defines += "#define CLOUD_MERGED_MARCH\n";
+		}
+		if (OS::get_singleton()->get_current_rendering_method() == "gl_compatibility") {
+			defines += "#define COLOR_IS_SRGB\n";
 		}
 		if (atmosphere_model == ATMOSPHERE_SCATTERING) {
 			defines += "#define ATMO_SCATTERING\n";
