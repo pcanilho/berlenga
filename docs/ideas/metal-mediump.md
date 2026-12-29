@@ -27,8 +27,8 @@ Arithmetic operations of the fragment shaders, main on 29 December 2026:
 
 | | all | in 16 bits, before | now | `spirv-opt` |
 | --- | --- | --- | --- | --- |
-| GSR 1 | 116 | 0 | 95 | 95 |
-| GSR 2, upscale | 199 | 0 | 130 | 130 |
+| GSR 1 | 114 | 0 | 95 | 95 |
+| GSR 2, upscale | 197 | 0 | 118 | 118 |
 
 `spirv-val` accepts all of them.
 
@@ -46,6 +46,10 @@ Arithmetic operations of the fragment shaders, main on 29 December 2026:
 Whatever is marked now really runs in 16 bits on Apple's GPUs, as it already does on Android phones: over 65504 is infinity, and steps
 under a thousandth of the value are lost. GSR 2's dither was black on Android for that reason (`mobile-temporal-upscaling.md`, which also
 says how to test a shader for it in software).
+
+`BERLENGA_MEDIUMP_16=1` runs the same conversion on Vulkan in debug builds, so a computer's GPU or lavapipe shows the mistake. Compare a picture
+with it against one without. It reaches what the shader itself marks; the engine's lighting on lavapipe stays in 32 bits, as Mesa's
+compiler gets that variant wrong (`lavapipe_fp16_miscompile` in the Vulkan driver).
 
 ## Open
 

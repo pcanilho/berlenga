@@ -40,6 +40,7 @@
 #include "core/os/thread.h"
 #include "core/templates/fixed_vector.h"
 #include "core/templates/safe_refcount.h"
+#include "drivers/metal/spirv_relaxed_to_half.h"
 #include "drivers/vulkan/vulkan_hooks.h"
 #include "servers/rendering/rendering_server_enums.h"
 
@@ -7546,10 +7547,23 @@ bool RenderingDeviceDriverVulkan::_unpack_stage(const PackedStage &p_stage, Vect
 	const Vector<uint8_t> &code = compressed ? decompressed : p_stage.code;
 	if (!(p_stage.flags & RenderingShaderContainerVulkan::COMPRESSION_FLAG_SMOLV)) {
 		r_spirv = code;
-		return true;
+	} else {
+		r_spirv.resize(smolv::GetDecodedBufferSize(code.ptr(), code.size()));
+		if (r_spirv.is_empty() || !smolv::Decode(code.ptr(), code.size(), r_spirv.ptrw(), r_spirv.size())) {
+			return false;
+		}
 	}
-	r_spirv.resize(smolv::GetDecodedBufferSize(code.ptr(), code.size()));
-	return !r_spirv.is_empty() && smolv::Decode(code.ptr(), code.size(), r_spirv.ptrw(), r_spirv.size());
+#ifdef DEBUG_ENABLED
+	// BERLENGA_MEDIUMP_16=1 runs `mediump` in 16 bits, as phones do, on a GPU or a CPU driver that would use 32: a shader that
+	// needs more shows it without a phone.
+	static const bool mediump_16 = OS::get_singleton()->has_environment("BERLENGA_MEDIUMP_16");
+	LocalVector<uint32_t> half_spirv;
+	if (mediump_16 && SPIRVRelaxedToHalf::convert((const uint32_t *)r_spirv.ptr(), r_spirv.size() / sizeof(uint32_t), half_spirv)) {
+		r_spirv.resize(half_spirv.size() * sizeof(uint32_t));
+		memcpy(r_spirv.ptrw(), half_spirv.ptr(), r_spirv.size());
+	}
+#endif
+	return true;
 }
 
 bool RenderingDeviceDriverVulkan::_unpack_respv_stage(const PackedStage &p_stage, Vector<uint8_t> &r_spirv) const {
