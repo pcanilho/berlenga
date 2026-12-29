@@ -6,7 +6,7 @@ func _ready() -> void:
 	var check: Node = load("res://times.gd").new()
 	check.modes = PackedStringArray(["off", "fsr1", "gsr1", "gsr2"])
 	check.save_to = "user://"
-	check.heavy = false
+	check.heavy = true
 	add_child(check)
 	await check.run()
 	for line: String in check.to_text().split("\n"):
