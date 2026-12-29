@@ -2186,7 +2186,6 @@ void PhysXFlow3D::_update_fire(double p_delta) {
 	}
 	if (light_on && fire_light_node == nullptr) {
 		fire_light_node = memnew(OmniLight3D);
-		fire_light_node->set_shadow(true);
 		fire_light_node->set_param(Light3D::PARAM_SHADOW_BIAS, 0.05f);
 		// It stands in the flames, inside the smoke: at full strength its inverse-square near field lights the gas
 		// round it brighter than the flame's own glow and washes the tongues into an orange haze (first campfire
@@ -2198,6 +2197,14 @@ void PhysXFlow3D::_update_fire(double p_delta) {
 		fire_light_node->set_visible(light_on);
 	}
 	if (light_on) {
+		const int shadows = GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/fire_light_shadows");
+		const OmniLight3D::ShadowMode shadow_mode = shadows == 1 ? OmniLight3D::SHADOW_DUAL_PARABOLOID : OmniLight3D::SHADOW_CUBE;
+		if (fire_light_node->has_shadow() != (shadows > 0)) {
+			fire_light_node->set_shadow(shadows > 0);
+		}
+		if (fire_light_node->get_shadow_mode() != shadow_mode) {
+			fire_light_node->set_shadow_mode(shadow_mode);
+		}
 		// Flames stand about twice their base's width above it; the light sits in their brightest part.
 		fire_light_node->set_global_position(centre + Vector3(0.0f, 0.8f * diameter, 0.0f));
 		const float f = 1.5f / Math::sqrt(diameter);
