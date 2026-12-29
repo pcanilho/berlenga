@@ -31,6 +31,7 @@
 #pragma once
 
 #include "flow_backend.h"
+#include "flow_pipelines_rd.h"
 
 #include "core/math/basis.h"
 #include "core/math/projection.h"
@@ -221,6 +222,8 @@ private:
 	void _run_glow(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const LocalVector<RD::Uniform> &p_uniforms, GlowMap &r_glow);
 
 public:
+	// For FlowPipelinesRD::request().
+	static void list_passes(LocalVector<FlowPipelinesRD::Pass> &r_passes);
 	// After Flow composited into p_color (rgba16f, storage); p_depth is the
 	// scene depth it was drawn against.
 	// p_shadow_atlas: the frame's shadow atlas (RID() if there is none; lights

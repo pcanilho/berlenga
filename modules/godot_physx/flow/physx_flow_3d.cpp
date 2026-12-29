@@ -32,6 +32,7 @@
 
 #include "flow_backend.h"
 #include "flow_context_rd.h"
+#include "flow_pipelines_rd.h"
 #include "flow_puffs.h"
 #include "physx_flow_emitter_3d.h"
 #include "physx_flow_render_effect.h"
@@ -1697,11 +1698,15 @@ void PhysXFlow3D::_step(double p_delta) {
 	AABB emitter_bounds;
 	_gather_emitters(emitters, emitter_bounds);
 	if (released) {
-		if (emitters.is_empty()) {
+		if (emitters.is_empty() && !start_wanted) {
 			return; // no grid, and nothing that needs one
+		}
+		if (!FlowPipelinesRD::is_ready()) {
+			return; // no gas until its pipelines are there: made in the first step, they would hold the frame
 		}
 		// The first emitter since the grid was released (or the node entered the world): make it again.
 		released = false;
+		start_wanted = false;
 		idle_time = 0.0;
 		_start();
 		if (grid == nullptr) {
@@ -1932,6 +1937,12 @@ void PhysXFlow3D::_read_back() {
 	}
 }
 
+void PhysXFlow3D::prepare_pipelines() {
+	if (GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/simulation") != SIMULATION_PUFFS) {
+		FlowPipelinesRD::request();
+	}
+}
+
 void PhysXFlow3D::clear_gas() {
 	if (puffs != nullptr) {
 		puffs->clear();
@@ -2079,9 +2090,11 @@ Dictionary PhysXFlow3D::get_stats() const {
 	}
 	int shared_built = 0;
 	int shared_reused = 0;
-	FlowContextRD::get_shared_counts(shared_built, shared_reused);
+	int shared_late = 0;
+	FlowPipelinesRD::get_counts(shared_built, shared_reused, shared_late);
 	d["pipelines_built"] = shared_built;
 	d["pipelines_reused"] = shared_reused;
+	d["pipelines_late"] = shared_late;
 	d["idle"] = idle.is_set();
 	d["unseen"] = unseen;
 	d["steps"] = stat_steps;
@@ -2115,9 +2128,14 @@ void PhysXFlow3D::_notification(int p_what) {
 			hidden.set_to(!is_visible_in_tree());
 			// In a game the grid waits for its first emitter (idle_release); the editor makes it at once, so its
 			// warnings show.
-			if (idle_release > 0.0f && !Engine::get_singleton()->is_editor_hint()) {
+			if (GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/simulation") != SIMULATION_PUFFS) {
+				FlowPipelinesRD::request();
+			}
+			start_wanted = idle_release <= 0.0f || Engine::get_singleton()->is_editor_hint();
+			if (!start_wanted || !FlowPipelinesRD::is_ready()) {
 				released = true;
 			} else {
+				start_wanted = false;
 				_start();
 			}
 			set_process_internal(true);
@@ -2126,6 +2144,7 @@ void PhysXFlow3D::_notification(int p_what) {
 			set_process_internal(false);
 			_stop();
 			released = false;
+			start_wanted = false;
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			// Once per frame, as Flow is meant to be driven: its own fixed-rate
@@ -2300,10 +2319,21 @@ void fragment() {
 		ember_node->set_draw_pass_mesh(0, quad);
 		ember_node->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 		add_child(ember_node, false, INTERNAL_MODE_BACK);
+		ember_wait = 0.0;
+	}
+	if (ember_node && ember_wait >= 0.0) {
+		// Their shaders and pipelines are made on worker threads from here on. Sparks drawn before that would make the
+		// frame wait, so they join once nothing is being made, or after ten seconds where something always is.
+		ember_wait += p_delta;
+		const bool making = RS::get_singleton()->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT) > 0;
+		if (ember_wait > 10.0 || (++ember_wait_frames > 3 && !making)) {
+			ember_wait = -1.0;
+		}
 	}
 	if (ember_node) {
-		ember_node->set_emitting(embers_on);
-		ember_node->set_visible(embers_on || ember_node->is_emitting());
+		const bool shown = embers_on && ember_wait < 0.0;
+		ember_node->set_emitting(shown);
+		ember_node->set_visible(shown || ember_node->is_emitting());
 	}
 	if (embers_on) {
 		ember_node->set_global_position(centre);
@@ -2459,6 +2489,7 @@ void PhysXFlow3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("sample_smoke", "position"), &PhysXFlow3D::sample_smoke);
 	ClassDB::bind_method(D_METHOD("sample_temperature", "position"), &PhysXFlow3D::sample_temperature);
 	ClassDB::bind_method(D_METHOD("is_running"), &PhysXFlow3D::is_running);
+	ClassDB::bind_static_method("PhysXFlow3D", D_METHOD("prepare_pipelines"), &PhysXFlow3D::prepare_pipelines);
 	ClassDB::bind_method(D_METHOD("get_stats"), &PhysXFlow3D::get_stats);
 
 	ADD_GROUP("Simulation", "");
