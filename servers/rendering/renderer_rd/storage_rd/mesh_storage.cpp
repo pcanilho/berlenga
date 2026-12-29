@@ -1918,6 +1918,9 @@ bool MeshStorage::_cluster_build_read(ClusterBuild *p_build) {
 }
 
 void MeshStorage::_cluster_build_read_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part) {
+	if (!singleton) {
+		return; // Landed while the engine quits.
+	}
 	for (ClusterBuild *build : singleton->cluster_build_queue) {
 		if (build->id != p_id) {
 			continue;
@@ -3351,7 +3354,7 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 
 void MeshStorage::_foliage_readback_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part) {
 	MeshStorage *self = singleton;
-	FoliageReadback *r = self->foliage_readbacks.getptr(p_id);
+	FoliageReadback *r = self ? self->foliage_readbacks.getptr(p_id) : nullptr;
 	if (!r) {
 		return;
 	}

@@ -68,6 +68,7 @@ private:
 	HashMap<int, LocalVector<int>> group_to_variant_map;
 	Vector<bool> group_enabled;
 	HashSet<int> groups_left_out_of_bakes;
+	HashSet<int> disabled_variants_baked;
 
 	Vector<RD::PipelineImmutableSampler> immutable_samplers;
 	Vector<uint64_t> dynamic_buffers;
@@ -290,6 +291,9 @@ public:
 	// Enable/disable variants for things that you know won't be used at engine initialization time .
 	void set_variant_enabled(int p_variant, bool p_enabled);
 	bool is_variant_enabled(int p_variant) const;
+	// The shader baker takes a variant that is off because this editor's GPU can't run it: an exported game's GPU may.
+	void set_variant_baked_if_disabled(int p_variant);
+	bool is_variant_baked(int p_variant) const { return is_variant_enabled(p_variant) || disabled_variants_baked.has(p_variant); }
 	int64_t get_variant_count() const;
 	int get_variant_to_group(int p_variant) const;
 

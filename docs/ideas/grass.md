@@ -875,7 +875,7 @@ Footprint in the path tracer (16 Dec): raster fades the fibre sheen, the mid-vei
 under a few pixels wide (fwidth(UV.x)); hit shaders have no screen derivatives (fwidth is about zero there), so the path
 tracer kept the full sheen at every distance and far grass came out brighter than raster (shadow thread: far +12%, far
 hill +23% with the shading-normal adaptation on). The blade's half width as drawn (its face plus the view-facing
-widening, times its scale) is now packed into the salt varying (the shader is at the 32-varying limit), and a path-traced
+widening, times its scale) is now packed into the salt varying (the shader was at the 32-varying limit; 31 on Apple's GPUs and 28 on Adreno's, so its floats share six vec4s since), and a path-traced
 hit takes fw = RAY_PATH_FOOTPRINT / blade width: the ray cone's width on the blade (Akenine-Moller et al. 2021),
 widened after a diffuse bounce, the same measure the terrain's bounce level of detail uses. Grass bench 480x270, sun in
 front, PT 4 spp against raster: with the adaptation on far hill +6.7% to -1.7%, far -0.1% to -3.3%; mid and near drop

@@ -2071,7 +2071,7 @@ the "brown, stemmy" look that takes "probably several weeks" to recover in summe
 stubble of 7.5 to 10 cm shows the same in a milder form: pale yellow-green stubs, straw-tinged cut ends, the green
 leaves regrowing from the base over the following weeks.
 Built: the grass blade shader's mown branch (GrassField3D.hay_meadows) passes the cut stub's share of each stubble
-blade and how fresh the cut is (one vec3 varying with the leaf area left: the shader is at the 32-varying limit).
+blade and how fresh the cut is (one vec3 with the leaf area left).
 Below the cut the blade takes a yellow-green (its colour x (1.3, 1.15, 0.55), a fifth straw), the top tenth of the
 stub straw-tinged; full for five days, easing to 0.4 by day 21 (estimate); the regrowth above keeps its green, so
 the pale share falls as the blades grow back (by day 30 the meadow is green). The far ground's mown colour already
