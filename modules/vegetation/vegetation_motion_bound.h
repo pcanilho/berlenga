@@ -92,21 +92,7 @@ inline void bump(GeometryInstance3D *p_instance) {
 }
 
 // Every pressable plant whose box meets the ground rect (x, z).
-inline void bump_pressable_in(SceneTree *p_tree, const Rect2 &p_rect) {
-	if (!p_tree || p_rect.size.x <= 0.0f || p_rect.size.y <= 0.0f) {
-		return;
-	}
-	for (Node *n : p_tree->get_nodes_in_group(pressable_group())) {
-		GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(n);
-		if (!gi || !gi->is_inside_tree()) {
-			continue;
-		}
-		const AABB box = gi->get_global_transform().xform(gi->get_aabb());
-		if (Rect2(box.position.x, box.position.z, box.size.x, box.size.z).intersects(p_rect, true)) {
-			bump(gi);
-		}
-	}
-}
+void bump_pressable_in(SceneTree *p_tree, const Rect2 &p_rect);
 
 // Every swaying caster whose box meets one of the ground rects (x, z).
 void shape_changed_in(SceneTree *p_tree, const LocalVector<Rect2> &p_rects);

@@ -720,6 +720,7 @@ private:
 		uint32_t rd_readback_ticket = 0; // Bumped by every allocation and every readback issued.
 		bool rd_readback_in_flight = false;
 		bool rd_readback_again = false;
+		bool buffer_pending = false; // Has records, and no buffer yet (_multimesh_make_buffer()).
 		uint32_t stride_cache = 0;
 		uint32_t color_offset_cache = 0;
 		uint32_t custom_data_offset_cache = 0;
@@ -1995,6 +1996,9 @@ public:
 	virtual MultiMeshInterpolator *_multimesh_get_interpolator(RID p_multimesh) const override;
 
 	void _update_dirty_multimeshes();
+	LocalVector<RID> multimesh_pending_buffers;
+	void _multimesh_make_buffer(MultiMesh *multimesh);
+	void _multimesh_make_pending_buffers();
 	void _multimesh_get_motion_vectors_offsets(RID p_multimesh, uint32_t &r_current_offset, uint32_t &r_prev_offset);
 	bool _multimesh_uses_motion_vectors_offsets(RID p_multimesh);
 	bool _multimesh_uses_motion_vectors(RID p_multimesh);

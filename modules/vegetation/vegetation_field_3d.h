@@ -64,7 +64,11 @@ class VegetationField3D : public Node3D, public WorldPlantColorProvider {
 	float motion_bound_speed = -1.0f; // the speed the cached offsets hold for (stepped up to powers of 1.1)
 	float motion_bound_response = 1.0f; // and the wind response (VegetationMotionBound::wind_response())
 	HashMap<ObjectID, float> motion_offsets; // mesh -> get_bend_bounds() offset at motion_bound_speed
+	LocalVector<ObjectID> motion_bound_cells; // New, or with another scale: bounded in the next step.
+	bool motion_bound_all = false; // Every cell again: the wind's bound or the cells' meshes changed.
 	void _motion_bound_step(double p_delta);
+	void _motion_bound_cell(MultiMeshInstance3D *p_cell);
+	void _add_cell(MultiMeshInstance3D *p_cell);
 
 public:
 	// WorldPlantColorProvider: the placed plants over the ground, from the far map (their colour and cover).
