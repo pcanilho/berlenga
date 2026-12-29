@@ -26,6 +26,7 @@ pointing/emulate_touch_from_mouse=true
 3d/physics_engine="PhysX"
 common/physics_ticks_per_second=60
 common/physics_interpolation=true
+physx_3d/hair/strands_per_pixel_scale.mobile=0.25
 physx_3d/water/settled_uniforms=true
 
 [rendering]

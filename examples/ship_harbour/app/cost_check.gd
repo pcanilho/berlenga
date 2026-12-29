@@ -75,7 +75,7 @@ func _parts(stop: Stop) -> Dictionary:
 		"The stop itself": func(on: bool) -> void: (stop.content as Node3D).visible = on,
 		"Ship": func(on: bool) -> void: _world.ship.visible = on,
 	}
-	parts["Quays and walls"] = _show(_world.get_node("Harbour"), ["MeshInstance3D", "MultiMeshInstance3D"])
+	parts["Quays and walls"] = _show(_world.get_node("Harbour/Walls"), ["MeshInstance3D"]) # The sea is beside it.
 	var sun: DirectionalLight3D = _world.find_children("*", "DirectionalLight3D", true, false)[0]
 	parts["Shadows"] = func(on: bool) -> void: sun.shadow_enabled = on
 	var viewport := get_viewport()
