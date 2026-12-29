@@ -4210,6 +4210,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/textures/streaming/enabled", true);
 	// Visibility-range fades of opaque surfaces drawn dithered in the opaque passes (Forward+), not blended.
 	GLOBAL_DEF("rendering/visibility_range/dithered_fade", true);
+	GLOBAL_DEF("rendering/shading/half_resolution/enabled", true);
 	GLOBAL_DEF("rendering/shading/region_gates", true);
 	GLOBAL_DEF("rendering/shading/skip_empty_effect_maps", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);

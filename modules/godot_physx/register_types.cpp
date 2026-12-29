@@ -47,7 +47,7 @@
 #include "cloth/physx_skinned_cloth_3d.h"
 #include "cloth/skinned_cloth_solver.h"
 #ifdef GODOT_PHYSX_FLOW
-#include "flow/flow_context_rd.h"
+#include "flow/flow_pipelines_rd.h"
 #include "flow/flow_puffs.h"
 #include "flow/physx_building_fire_3d.h"
 #include "flow/physx_burnable_3d.h"
@@ -250,7 +250,7 @@ void uninitialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		PhysXClothBurn::free_shared();
 		FlowPuffs::free_shared();
 		if (RenderingServer::get_singleton() != nullptr) {
-			RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&FlowContextRD::free_shared_pipelines));
+			RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&FlowPipelinesRD::free_all));
 			RenderingServer::get_singleton()->sync();
 		}
 	}

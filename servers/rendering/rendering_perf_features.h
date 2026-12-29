@@ -307,6 +307,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_BLENDED_INSTANCES, // Instances with a blended surface in the last acceleration structure: 0 lets the path tracer leave their code out.
 	PERF_CULL_LEVEL_DRAWS, // Indirect draws of culled MultiMeshes that draw several levels of detail in a pass, one a level,
 	PERF_CULL_LEVEL_DRAWS_JOINED, // and those of them sent in one call with their MultiMesh's others.
+	PERF_HALF_RESOLUTION_ASKED, // Blended surfaces drawn whose shader asks for render_mode half_resolution (Mobile),
+	PERF_HALF_RESOLUTION_DRAWN, // and those drawn at half the pixels each way.
 	PERF_RATE_TILES, // Tiles of the picture that adaptive shading rates (rendering/vrs/mode) chose a rate for.
 	PERF_RATE_TILES_COARSE, // Of those, shaded at less than one fragment a pixel, but for the surfaces that keep full rate.
 	PERF_RATE_SHADED_PERCENT, // Fragments a hundred pixels ask for at those rates. The three are 0 where the device has none.
@@ -672,6 +674,8 @@ inline Dictionary perf_features_get() {
 		"rt_blended_instances",
 		"cull_level_draws",
 		"cull_level_draws_joined",
+		"half_resolution_asked",
+		"half_resolution_drawn",
 		"rate_tiles",
 		"rate_tiles_coarse",
 		"rate_shaded_percent",

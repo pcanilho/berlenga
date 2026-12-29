@@ -35,6 +35,9 @@
 		<member name="frame_blending" type="bool" setter="set_frame_blending" getter="get_frame_blending" default="true">
 			If [code]true[/code], blends each frame into the next, so slow particles animate smoothly. This doubles the texture reads.
 		</member>
+		<member name="half_resolution" type="bool" setter="set_half_resolution" getter="get_half_resolution" default="false">
+			If [code]true[/code], the smoke is drawn at half the pixels each way in the Mobile renderer, then laid over the picture with a depth-aware upscale. See [member BaseMaterial3D.half_resolution], also for what it can't be sorted with.
+		</member>
 		<member name="lightmap_a" type="Texture2D" setter="set_lightmap_a" getter="get_lightmap_a">
 			The light received from the right (red), the top (green) and the back (blue), and the opacity (alpha).
 		</member>

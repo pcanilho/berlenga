@@ -244,6 +244,11 @@ bool sc_bake_pass() {
 	return ((sc_packed_1() >> 29) & 1U) != 0;
 }
 
+// A lamp's shadow whose casters are clamped to its near plane: what lies closer than 2.5 cm (LAMP_SHADOW_NEAR) goes here.
+bool sc_shadow_near_cut() {
+	return ((sc_packed_1() >> 30) & 1U) != 0;
+}
+
 // The camera cut-out cannot reach this draw: CAMERA_CUTOUT_REACH is false and its discard compiles out.
 bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;

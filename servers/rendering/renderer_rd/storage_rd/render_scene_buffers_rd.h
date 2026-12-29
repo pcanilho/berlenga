@@ -71,6 +71,16 @@
 class RenderSceneBuffersRD : public RenderSceneBuffers {
 	GDCLASS(RenderSceneBuffersRD, RenderSceneBuffers);
 
+public:
+	// A change of settings whose pipelines the renderer prepares while it draws on with the old ones.
+	struct SettingsChange {
+		bool possible = false; // The renderer prepares changes, and has drawn this view.
+		bool wanted = false;
+		bool ready = false;
+		RSE::ViewportMSAA msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
+		RSE::ViewportScaling3DMode scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
+	};
+
 private:
 	bool upscaler_ready = false;
 	bool depth_reconstruct_requested = false;
@@ -102,6 +112,8 @@ private:
 	Size2i render_size = Size2i(0, 0);
 	Size2i prev_render_size = Size2i(0, 0);
 	bool dynamic_render_size_blocked = false;
+	SettingsChange settings_change;
+	bool keeps_drawing = false;
 	RSE::ViewportScaling3DMode scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
 	bool frame_generation = false;
 	float fsr_sharpness = 0.2f;
@@ -237,6 +249,12 @@ public:
 
 	void cleanup();
 	virtual void configure(const RenderSceneBuffersConfiguration *p_config) override;
+
+	SettingsChange &get_settings_change() { return settings_change; }
+	bool get_keeps_drawing() const { return keeps_drawing; }
+	virtual bool is_ready_for(const RenderSceneBuffersConfiguration *p_config) override;
+	virtual bool is_settings_change_ready() const override { return !settings_change.wanted || settings_change.ready; }
+	virtual void set_keeps_drawing(bool p_keeps_drawing) override { keeps_drawing = p_keeps_drawing; }
 	void configure_for_reflections(const Size2i p_reflection_size);
 	virtual void set_fsr_sharpness(float p_fsr_sharpness) override;
 	virtual void set_texture_mipmap_bias(float p_texture_mipmap_bias) override;

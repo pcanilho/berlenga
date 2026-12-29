@@ -24,6 +24,8 @@ var scale := 0.6
 var size := Vector2i()
 ## Also times each mode with main.gd's --heavy: on a fast phone the plain scene is so cheap that no upscaler can pay for itself.
 var heavy := true
+## A folder, such as "user://": the compared pictures are saved there as upscaling_<mode>_still.png and _pan.png.
+var save_to := ""
 ## Other arguments of main.gd, such as {"move": "walk"}.
 var arguments := {}
 
@@ -35,6 +37,7 @@ var pictures := {}
 const PICTURE_SIZE := Vector2i(960, 540)
 const EARLY_FRAME := 3
 const LATE_FRAMES := 60
+const WRONG_BELOW_BILINEAR := 6.0 # dB. No upscaler that works is that far off; a black picture has about 4.6 dB.
 const MOVING_FRAMES := 8 # Compared one by one, after LATE_FRAMES of the pan.
 
 const SETTLE_FRAMES := 30 # With no shader compiling, before the first time is read.
@@ -78,6 +81,8 @@ func to_text() -> String:
 	text += "\nPicture, dB against twice the size\n%-18s%8s%8s%8s\n" % ["", "early", "settled", "panning"]
 	for mode: String in pictures:
 		text += "%-18s%8.1f%8.1f%8.1f\n" % [mode, pictures[mode].early, pictures[mode].late, pictures[mode].moving]
+		if minf(pictures[mode].late - pictures.bilinear.late, pictures[mode].moving - pictures.bilinear.moving) < -WRONG_BELOW_BILINEAR:
+			text += "  WRONG PICTURE\n"
 	return text
 
 
@@ -126,6 +131,9 @@ func _compare_pictures() -> void:
 		var late := viewport.get_texture().get_image()
 		viewport.queue_free()
 		var moving := await _panning_pictures(mode)
+		if save_to:
+			late.save_png(save_to.path_join("upscaling_%s_still.png" % mode))
+			moving[-1].save_png(save_to.path_join("upscaling_%s_pan.png" % mode))
 		if mode == "reference":
 			reference = late
 			moving_reference = moving

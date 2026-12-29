@@ -47,17 +47,20 @@ bool RenderForwardMobile::_headset_motion_vectors(Ref<RenderSceneBuffersRD> p_re
 	return RendererRD::TextureStorage::get_singleton()->render_target_get_override_velocity(p_render_buffers->get_render_target()).is_valid();
 }
 
-bool RenderForwardMobile::_upscales_temporally(Ref<RenderSceneBuffersRD> p_render_buffers) {
-	if (p_render_buffers.is_null() || p_render_buffers->get_view_count() != 1) {
+bool RenderForwardMobile::_scaling_upscales_temporally(RSE::ViewportScaling3DMode p_mode, uint32_t p_view_count) {
+	if (p_view_count != 1) {
 		return false;
 	}
-	const RSE::ViewportScaling3DMode mode = p_render_buffers->get_scaling_3d_mode();
 #ifdef METAL_MFXTEMPORAL_ENABLED
-	if (mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) {
+	if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) {
 		return true;
 	}
 #endif
-	return mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR2;
+	return p_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR2;
+}
+
+bool RenderForwardMobile::_upscales_temporally(Ref<RenderSceneBuffersRD> p_render_buffers) {
+	return p_render_buffers.is_valid() && _scaling_upscales_temporally(p_render_buffers->get_scaling_3d_mode(), p_render_buffers->get_view_count());
 }
 
 RID RenderForwardMobile::RenderBufferDataForwardMobile::get_object_motion_fb() {

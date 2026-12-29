@@ -105,6 +105,7 @@ private:
 	float idle_release = 5.0f;
 	double idle_time = 0.0;
 	bool released = false;
+	bool start_wanted = false; // a grid even without an emitter, once its pipelines are there
 	float buoyancy = 2.0f;
 	float smoke_buoyancy = 0.0f; // Flow's buoyancyPerSmoke: below 0 the smoke itself is heavy (dust), whatever its temperature
 	float cooling_rate = 1.5f;
@@ -212,6 +213,8 @@ private:
 	float ember_rate = 40.0f;
 	OmniLight3D *fire_light_node = nullptr;
 	GPUParticles3D *ember_node = nullptr;
+	double ember_wait = -1.0; // seconds their pipelines have been in the making; negative: made
+	int ember_wait_frames = 0;
 	double fire_clock = 0.0;
 	void _update_fire(double p_delta);
 	static constexpr int READBACK_INTERVAL = 4;
@@ -347,6 +350,14 @@ private:
 	ObjectID attached_world;
 	void _step(double p_delta);
 	void _gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds, LocalVector<ObjectID> *r_ids = nullptr);
+	struct HeldEmitter {
+		FlowBackend::Emitter emitter;
+		double owed = 0.0; // s it emitted while the pipelines were made
+		double run = 0.0; // s it has emitted since
+		bool seen = false;
+	};
+	HashMap<ObjectID, HeldEmitter> held_emitters;
+	void _hold_emitters(double p_delta, bool p_waiting, const LocalVector<ObjectID> &p_ids, LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds);
 	void _gather_colliders(const AABB &p_region, LocalVector<FlowBackend::Emitter> &r_emitters, float p_delta);
 	void _push_shape(PhysicsServer3D *p_ps, const RID &p_body, const RID &p_shape, const Transform3D &p_xform, float p_delta);
 	void _gather_light(Vector3 &r_direction, Color &r_color, Color &r_ambient);
@@ -367,6 +378,7 @@ public:
 	float get_cell_size() const { return cell_size; }
 	// Drops all the gas at once (the grid is made again, empty): an owner's plume that has gone out of anyone's view.
 	void clear_gas();
+	static void prepare_pipelines();
 	void set_max_blocks(int p_v);
 	int get_max_blocks() const { return max_blocks; }
 	void set_idle_release(float p_v) { idle_release = MAX(p_v, 0.0f); }

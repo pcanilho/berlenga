@@ -1165,11 +1165,13 @@ void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_fr
 	// We don't support glow or auto exposure here, if they are needed, don't use subpasses!
 	// The problem is that we need to use the result so far and process them before we can
 	// apply this to our results.
-	if (can_use_effects && p_render_data->environment.is_valid() && environment_get_glow_enabled(p_render_data->environment)) {
+	// (A view that keeps its subpass until the pipelines without it are there shows the picture without them.)
+	const bool held = view_settings_held_frame == RSG::rasterizer->get_frame_number();
+	if (!held && can_use_effects && p_render_data->environment.is_valid() && environment_get_glow_enabled(p_render_data->environment)) {
 		ERR_FAIL_MSG("Glow is not supported when using subpasses.");
 	}
 
-	if (can_use_effects && RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
+	if (!held && can_use_effects && RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
 		ERR_FAIL_MSG("Auto Exposure is not supported when using subpasses.");
 	}
 
@@ -2223,7 +2225,7 @@ bool RendererSceneRenderRD::is_vrs_supported() const {
 
 BitField<RSE::RenderingNotReadyReason> RendererSceneRenderRD::get_not_ready_reasons() {
 	BitField<RSE::RenderingNotReadyReason> reasons = 0;
-	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0 || rendering_shader_replacements_pending.get() > 0) {
+	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0 || rendering_shader_replacements_pending.get() > 0 || (view_settings_held_frame != UINT64_MAX && view_settings_held_frame + 1 >= RSG::rasterizer->get_frame_number())) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
 	}
 	if (RendererRD::MeshStorage::get_singleton()->get_cluster_builds_pending() > 0) {

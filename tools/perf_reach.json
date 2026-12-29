@@ -926,6 +926,9 @@
 	"rendering/reflections/sky_reflections/texture_array_reflections": {
 		"picture": "part of the picture"
 	},
+	"rendering/shading/half_resolution/enabled": {
+		"uncounted": "Mobile: half_resolution_asked and half_resolution_drawn, tested by docs/bench/half_resolution"
+	},
 	"rendering/shading/overrides/force_lambert_over_burley.mobile": {
 		"uncounted": "Mobile: every material"
 	},

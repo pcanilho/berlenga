@@ -188,6 +188,24 @@ always, since the engine requires typed UAV loads), lets `FlowContextRD::device_
 On a GPU without them one warning names what is missing and the smoke is drawn as puffs moved on the CPU
 ([flow-stand-in-smoke.md](flow-stand-in-smoke.md)).
 
+Pipelines (29 Dec, issue 1312). A grid runs about 30 of Flow's shaders and 14 passes of ours. Each was compiled by the
+first step or drawing that used it, on the render thread, and nothing told a loading screen. Shipped engines list what
+an object will draw with when it loads, compile that on worker threads and have the loading screen wait: Unreal's
+[PSO precaching](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine) (why:
+[Game engines and shader stuttering](https://www.unrealengine.com/en-US/tech-blog/game-engines-and-shader-stuttering-unreal-engines-solution-to-the-problem),
+2025). Flow has no such list: it registers about a hundred shaders and picks as it steps, and one of them
+(`EmitterNanoVdbCS`, never used here) takes most of a minute to compile. So `FlowBackend::list_pipelines` runs a small
+grid for four steps on a context that only writes down which pipelines are asked for, on a worker thread and without
+the GPU; those and our own passes are then compiled on the worker threads (`FlowPipelinesRD`). The gas starts when all
+are there. The embers of a fire wait for their own particle shader, whose pipeline loading screens now wait for too,
+as for that of every other `GPUParticles3D`. A burst that ended meanwhile is played after.
+
+Cloud (software Vulkan, 960x540, Mobile): of 36 pipelines that frames waited for, none is left; all 43 are ready in 1.1
+to 1.5 s on four threads, the list takes 0.1 to 0.2 s of that; the longest frame behind a loading screen is 0.1 to 0.4 s
+(it was 5 s with the embers' shader). The first frame with gas, driver cache filled: 2.1 to 0.7 s, where the gas's usual
+frame is 0.6 s. With an empty driver cache it stays at 3 to 8 s here, because the software driver compiles a shader when
+it first runs, not when the pipeline is made; GPU drivers compile when it is made. Test: `docs/bench/flow_pipelines`.
+
 Not done: per-format shader variants (would let GPUs without typeless storage reads run Flow; Flow picks image
 formats at run time, so each shader would need several),
 and a run on a real phone.

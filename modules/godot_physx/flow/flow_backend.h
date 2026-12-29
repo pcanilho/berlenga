@@ -123,6 +123,9 @@ void release_library();
 // pipelines (cached in Godot's shader cache folder afterwards).
 // p_max_blocks: the sparse block budget; Flow allocates for all of it up front.
 Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks);
+// The pipelines a grid runs, as SPIR-V, of the ~100 Flow registers: some steps and a drawing of a grid that records without a
+// device. Any thread, while the library is held. p_readback: with those that copy the fields to the CPU.
+void list_pipelines(bool p_readback, void (*p_found)(void *p_user, const uint8_t *p_spirv, uint32_t p_size), void *p_user);
 // What the light scattering pass (flow_scatter_rd) needs to read the gas Flow
 // just drew: the density atlas (rgba: temperature, -, sun light, smoke) and its
 // sparse table, both RenderingDevice RID ids valid until grid_render_rd_finish,
