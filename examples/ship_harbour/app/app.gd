@@ -98,7 +98,7 @@ static func checks_upscalers() -> bool:
 	return OS.has_feature("picture_checks") or "--picture-checks" in OS.get_cmdline_user_args()
 
 
-## The upscalers in the harbour, what each part of its picture costs, then the upscalers in a copy of
+## The upscalers in the harbour, what each part of its picture costs, what frame pacing holds back, then the upscalers in a copy of
 ## docs/bench/mobile_upscaling, which also compares still views. A stop leaves out what isn't done yet; the lap is
 ## complete by then, so its results are shown.
 func _compare() -> void:
@@ -121,6 +121,14 @@ func _compare() -> void:
 		result.notes += costs.to_text()
 		result.save()
 		costs.queue_free()
+	if PaceCheck.applies() and not _benchmark.cancelled:
+		_run_progress.text = "Benchmark: timing the frame pacing for a minute"
+		var pace := PaceCheck.new()
+		add_child(pace)
+		await pace.run(_world, _benchmark)
+		result.notes += pace.to_text()
+		result.save()
+		pace.queue_free()
 	_world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
 	if not _benchmark.cancelled:
 		_run_progress.text = "Benchmark: comparing the upscalers on still and moving views"
