@@ -13,6 +13,9 @@ const FRAME_LIMIT := 600
 const BURN_SECONDS := 3.0
 const PUTS_FIRE_OUT: PackedStringArray = ["Smoke and fire", "The whole stop"]
 
+## A held frame rate leaves the graphics chip idle, iOS then lowers its clock, and the same work takes more ms.
+const HELD_RATE := "display/window/frame_pacing/ios/steady_frame_rate"
+
 ## Stop to {whole: ms summed, times, without: {part: ms saved}, fps: {part: frames a second without it}}.
 var measured := {}
 
@@ -24,9 +27,14 @@ func run(world: Node3D, benchmark: Benchmark) -> void:
 	_world = world
 	world.autopilot.process_mode = Node.PROCESS_MODE_DISABLED
 	world.ship.freeze = true
+	var held: Variant = ProjectSettings.get_setting(HELD_RATE)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, false)
 	for stop: Stop in get_tree().get_nodes_in_group("stops"):
 		if stop.title in STOPS and not benchmark.cancelled:
 			await _check(stop, benchmark)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, held)
 	world.ship.freeze = false
 	world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
 
@@ -126,7 +134,7 @@ func _show(root: Node, types: PackedStringArray) -> Callable:
 
 
 func to_text() -> String:
-	var text := "\nGPU ms each part costs, by leaving it out (ship at the stop, %d lines), and the fps without it.\nDrawing only: what is left out is still simulated. The whole stop holds its hair, smoke and fire too.\n%-28s" % [Benchmark.RENDER_LINES, ""]
+	var text := "\nGPU ms each part costs, by leaving it out (ship at the stop, %d lines), and the fps without it, frames shown as soon as they are done.\nDrawing only: what is left out is still simulated. The whole stop holds its hair, smoke and fire too.\n%-28s" % [Benchmark.RENDER_LINES, ""]
 	var rows: PackedStringArray = []
 	for stop: String in measured:
 		text += "%13s" % stop.left(12)

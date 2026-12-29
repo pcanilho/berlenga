@@ -36,6 +36,7 @@
 #include "core/templates/fixed_vector.h"
 #include "drivers/metal/metal_enums.h"
 #include "drivers/metal/metal_utils.h"
+#include "drivers/metal/spirv_relaxed_to_half.h"
 
 #include <thirdparty/spirv-reflect/spirv_reflect.h>
 
@@ -741,6 +742,12 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 		const ReflectShaderStage &v = p_spirv[i];
 		RDC::ShaderStage stage = v.shader_stage;
 		Span<uint32_t> spirv = v.spirv();
+		// `mediump` becomes 16-bit maths, as phones' Vulkan drivers make it. A GPU of the Apple10 family (A19, M5) does twice as
+		// much of it at once, and older ones save registers.
+		LocalVector<uint32_t> half_spirv;
+		if (SPIRVRelaxedToHalf::convert(spirv.ptr(), spirv.size(), half_spirv)) {
+			spirv = Span<uint32_t>(half_spirv.ptr(), half_spirv.size());
+		}
 		Parser parser(spirv.ptr(), spirv.size());
 		try {
 			parser.parse();
