@@ -1,0 +1,45 @@
+# Throwaway check for issue 1200, not for main: Mac editors bake one project for iOS without Xcode's Metal tools.
+name: Bake text check
+on: push
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bake:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Editors
+        run: |
+          mkdir -p dl/v012 dl/v841 out
+          gh release download v0.1.2 -p berlenga-macos-universal-0.1.2.zip -D dl/v012
+          if [ "$(uname -m)" = x86_64 ]; then gh api repos/$GH_REPO/actions/artifacts/18104396887/zip > dl/v841/a.zip; fi
+          for v in v012 v841; do (cd dl/$v; for i in 1 2; do for z in $(find . -name '*.zip'); do ditto -xk $z . && rm $z; done; done; find . -maxdepth 3 -name '*.app'); done
+      - name: Bake
+        env:
+          DEVELOPER_DIR: /nonexistent
+        run: |
+          echo "arch $(uname -m)"; if /usr/bin/xcrun metal --version; then echo "Metal tools still found"; exit 1; fi
+          for v in v012 v841; do
+            app=$(find dl/$v -name '*.app' -maxdepth 3 | head -1); [ -n "$app" ] || continue
+            bin=$(ls -d "$app"/Contents/MacOS/* | head -1); file "$bin"
+            (cd $v; perl -e 'alarm 700; exec @ARGV' "../$bin" --path . --rendering-method mobile --export-pack iOS "$PWD/../out/$v.pck") > out/$v.log 2>&1 || echo "$v exit $?"
+            grep -E "Baking|DONE|ERROR|WARN|Metal|Vulkan|toolchain" out/$v.log | cut -c1-220 | sort | uniq -c | sort -rn | head -12
+            ls -l out
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bake-${{ matrix.os }}
+          path: out
+          retention-days: 7
