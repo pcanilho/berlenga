@@ -23,6 +23,8 @@ extends Node
 #   clouds, nowaveshadows, noclear, nomirror
 #             "twice" with the clouds' code left in the shaders, and "twice" whose sea leaves out one part: its waves' shadows,
 #             the view into the water, the screen's reflections. Compare them with "twice", not with "half"
+#   medium    "twice" whose sea has every number of its own in 16 bits, also those that need 32: the picture may be wrong.
+#             The time is about the least that marking the safe ones could reach
 #
 # With --gpu-profile, "TIMES_AT <lap>/<stop>" in the log says which stop a table of passes belongs to.
 #
@@ -30,9 +32,9 @@ extends Node
 # "PHONE_SCENE <name> PASS".
 
 const SKIPPED_AFTER_STILL := 12
-const FIXED := {"free": 1.0, "apart": 1.0, "half": 0.5, "nowater": 0.5, "nosmoke": 0.5, "nohair": 0.5, "noshadows": 0.5, "flat": 0.5, "coarse": 0.5, "allsteps": 0.5, "twice": 0.5, "keep4": 0.5, "keep0": 0.5, "tiny": 0.25, "clouds": 0.5, "nowaveshadows": 0.5, "noclear": 0.5, "nomirror": 0.5} # Drawn scale.
+const FIXED := {"free": 1.0, "apart": 1.0, "half": 0.5, "nowater": 0.5, "nosmoke": 0.5, "nohair": 0.5, "noshadows": 0.5, "flat": 0.5, "coarse": 0.5, "allsteps": 0.5, "twice": 0.5, "keep4": 0.5, "keep0": 0.5, "tiny": 0.25, "clouds": 0.5, "nowaveshadows": 0.5, "noclear": 0.5, "nomirror": 0.5, "medium": 0.5} # Drawn scale.
 const SLOW_TICKS := ["physics/common/slow_frames_ticks_per_second", "physics/common/slow_frames_ticks_per_second.mobile"]
-const NOT_ONCE := ["twice", "tiny", "clouds", "nowaveshadows", "noclear", "nomirror"]
+const NOT_ONCE := ["twice", "tiny", "clouds", "nowaveshadows", "noclear", "nomirror", "medium"]
 const SEA_PARTS := {"nowaveshadows": "wave_shadows", "noclear": "clear_water", "nomirror": "screen_reflections"}
 const LEFT_OUT := {"nowater": "PhysXWaterSurface3D", "nosmoke": "PhysXFlow3D", "nohair": "PhysXHair3D", "noshadows": "Light3D"}
 
@@ -80,6 +82,7 @@ var _closest := INF
 var _skip := 0
 var _hidden: Array[Node] = []
 var _seas: Array[Node] = []
+var _whole := {} # sea: its shader, while a lap draws it in 16 bits
 var _rates := -1 # The viewport's own shading rate mode.
 var _last := 0
 var _tick_began := 0
@@ -188,6 +191,8 @@ func _add(p_ms: float) -> void:
 	for sea in _seas:
 		if not sea.is_shader_ready():
 			return # A part was just taken out of its shader, or put back.
+	if _laps[_lap] == "medium" and RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT) > 0:
+		return
 	var key: String = _laps[_lap] + "/" + _stop.title
 	if not _rows.has(key):
 		_rows[key] = {"lap": _laps[_lap], "stop": _stop.title, "frames": PackedFloat32Array(), "gpu": PackedFloat32Array(), "cpu": 0.0, "physics": 0.0, "steps": 0, "draws": 0, "triangles": 0, "scale": 0.0, "late": 0}
@@ -238,7 +243,33 @@ func _sea_parts() -> void:
 		for part: String in SEA_PARTS.values():
 			if out == part or sea.water_material.get_shader_parameter(part) != null:
 				sea.water_material.set_shader_parameter(part, out != part)
-	print("TIMES_SEA without: %s" % (out if out else "nothing"))
+	var medium := _lap < _laps.size() and _laps[_lap] == "medium"
+	if medium and _whole.is_empty():
+		for sea in get_tree().root.find_children("*", "PhysXWaterSurface3D", true, false):
+			_whole[sea] = sea.water_material.shader
+			var shader := Shader.new()
+			shader.code = _in_16_bits(sea.water_material.shader.code)
+			sea.water_material.shader = shader
+	elif not medium:
+		for sea in _whole:
+			sea.water_material.shader = _whole[sea]
+		_whole.clear()
+	print("TIMES_SEA without: %s%s" % [out if out else "nothing", ", in 16 bits" if medium else ""])
+
+
+# A shader whose functions mark all their floats mediump. Uniforms, varyings, constants and structs keep theirs.
+func _in_16_bits(p_code: String) -> String:
+	var float_type := RegEx.create_from_string("(?<!mediump )(?<!highp )(?<!lowp )\\b(float|vec[234]) (?=[A-Za-z_]\\w*\\s*[=;,()])")
+	var lines := p_code.split("\n")
+	var in_struct := false
+	for i in lines.size():
+		var line := lines[i]
+		in_struct = in_struct or line.begins_with("struct")
+		var kept := in_struct or line.begins_with("uniform") or line.begins_with("varying") or line.begins_with("const") or line.begins_with("global") or line.begins_with("instance") or line.begins_with("#") or line.strip_edges().begins_with("//") or line.strip_edges().begins_with("for")
+		in_struct = in_struct and not line.begins_with("}")
+		if not kept:
+			lines[i] = float_type.sub(line, "mediump $1 ", true)
+	return "\n".join(lines)
 
 
 func _move() -> void:
