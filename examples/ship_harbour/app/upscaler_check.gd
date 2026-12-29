@@ -20,6 +20,12 @@ const SECONDS := 3.0
 ## An upscaler is made on its first frame, and the phone's clock needs a moment.
 const START_SECONDS := 1.0
 const PART_FRAMES := 30
+## MetalFX temporal starts with a slower version and compiles the fast one beside it (requiresSynchronousInitialization).
+## Its pass is timed once a second for this long before it is measured: the times show when the fast one took over.
+const MAKING_SECONDS := 10
+const MAKING_FRAMES := 5
+## A held frame rate leaves the graphics chip idle, iOS then lowers its clock, and the same work takes more ms.
+const HELD_RATE := "display/window/frame_pacing/ios/steady_frame_rate"
 ## Timings arrive a few frames late.
 const LAG := 6
 
@@ -30,6 +36,8 @@ const DIFFERS_MS := 0.2
 ## overlap: ms summed, overlap_frames}. The overlap is how long before the last frame's end a frame began on the graphics
 ## chip: that time is in both frames' GPU ms.
 var measured := {}
+## Upscaler to the ms of its pass in each second after it was chosen, one list for each time it was.
+var making := {}
 var _last_frame := -1
 var _last_end := 0
 
@@ -56,14 +64,37 @@ func run(benchmark: Benchmark) -> void:
 	var there := UPSCALERS.keys()
 	var back := there.duplicate()
 	back.reverse()
+	var held: Variant = ProjectSettings.get_setting(HELD_RATE)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, false)
 	for upscaler: String in there + back:
 		choose(viewport, upscaler)
 		await settle(get_tree())
 		await get_tree().create_timer(START_SECONDS).timeout
 		if benchmark.cancelled:
 			break
+		if upscaler == "MetalFX temporal" and _supported(upscaler):
+			await _watch(upscaler)
 		await _measure(upscaler)
 	choose(viewport, "GSR 1")
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, held)
+
+
+func _watch(upscaler: String) -> void:
+	if not RenderingServer.has_method("set_frame_profiling_enabled"):
+		return
+	var seconds := PackedFloat32Array()
+	for second in MAKING_SECONDS:
+		var sums := {parts = {}, rest = {}, part_frames = 0, overlap = 0.0, overlap_frames = 0}
+		await _time_parts(sums, MAKING_FRAMES)
+		var ms := 0.0
+		for part: String in sums.parts:
+			if part.begins_with(upscaler.get_slice(" ", 0)):
+				ms += sums.parts[part] / sums.part_frames
+		seconds.append(ms)
+		await get_tree().create_timer(1.0).timeout
+	making.get_or_add(upscaler, []).append(seconds)
 
 
 func _measure(upscaler: String) -> void:
@@ -78,11 +109,14 @@ func _measure(upscaler: String) -> void:
 		sums.gpu += RenderingServer.viewport_get_measured_render_time_gpu(screen)
 	sums.seconds += (Time.get_ticks_usec() - start) / 1e6
 	# Reading each pass costs a little itself, so it has frames of its own.
-	if not RenderingServer.has_method("set_frame_profiling_enabled"):
-		return
+	if RenderingServer.has_method("set_frame_profiling_enabled"):
+		await _time_parts(sums, PART_FRAMES)
+
+
+func _time_parts(sums: Dictionary, frames: int) -> void:
 	RenderingServer.call("set_frame_profiling_enabled", true)
 	_last_frame = -1
-	for i in LAG + PART_FRAMES:
+	for i in LAG + frames:
 		await get_tree().process_frame
 		if i >= LAG:
 			_read_parts(sums)
@@ -118,7 +152,7 @@ func _is_upscaler_pass(part: String) -> bool:
 
 
 func to_text() -> String:
-	var text := "\nUpscalers, the harbour from the berth\n%-24s%8s%8s\n" % ["", "fps", "GPU ms"]
+	var text := "\nUpscalers, the harbour from the berth, frames shown as soon as they are done\n%-24s%8s%8s\n" % ["", "fps", "GPU ms"]
 	for upscaler: String in measured:
 		var sums: Dictionary = measured[upscaler]
 		text += "%-24s%8.1f%8.2f\n" % [upscaler, sums.frames / sums.seconds, sums.gpu / sums.frames]
@@ -132,6 +166,11 @@ func to_text() -> String:
 			text += _differences(sums)
 		if sums.overlap_frames:
 			text += "  %-22s%8s%8.2f\n" % ["Beside the last frame", "", sums.overlap / sums.overlap_frames]
+		for seconds: PackedFloat32Array in making.get(upscaler, []):
+			text += "  Its pass, second by second:"
+			for ms in seconds:
+				text += " %.2f" % ms
+			text += "\n"
 		if not _supported(upscaler):
 			text += "  Not on this device: the engine drew with another.\n"
 	return text

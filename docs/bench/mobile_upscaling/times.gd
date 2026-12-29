@@ -42,6 +42,10 @@ const FRAME_LIMIT := 1200
 const WHOLE_FRAMES := 90 # For the whole frame, without the passes' own times, which cost a little to read.
 const PART_FRAMES := 30
 const LAG := 6 # Times arrive some frames late.
+## MetalFX temporal starts with a slower version and compiles the fast one beside it (requiresSynchronousInitialization).
+const MAKING_SECONDS := 10.0
+## A held frame rate leaves the graphics chip idle, iOS then lowers its clock, and the same work takes more ms.
+const HELD_RATE := "display/window/frame_pacing/ios/steady_frame_rate"
 const PARTS: PackedStringArray = ["Motion Vectors", "Camera Motion", "MetalFX Temporal", "GSR 2 Convert", "GSR 2 Upscale", "GSR 1 Upscale"]
 
 
@@ -51,9 +55,14 @@ func run() -> void:
 		size = DisplayServer.screen_get_size()
 	var order := modes.duplicate()
 	order.reverse()
+	var held: Variant = ProjectSettings.get_setting(HELD_RATE)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, false)
 	for more: Dictionary in [{}, {"heavy": "true"}] if heavy else [{}]:
 		for mode in modes + order:
 			await _run_mode(mode, more)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, held)
 	for mode: String in measured:
 		var m: Dictionary = measured[mode]
 		m.gpu /= maxi(m.timed, 1)
@@ -165,6 +174,8 @@ func _run_mode(mode: String, more: Dictionary) -> void:
 	var rid := viewport.get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(rid, true)
 	await _settle()
+	if mode.begins_with("metalfx") and RenderingServer.get_rendering_device().has_feature(RenderingDevice.SUPPORTS_METALFX_TEMPORAL):
+		await get_tree().create_timer(MAKING_SECONDS).timeout
 
 	if not measured.has(mode):
 		measured[mode] = {gpu = 0.0, timed = 0, fps = 0.0, usec = 0.0, frames = 0, upscaled = 0, parts = {}, part_frames = 0, passes = 0}
