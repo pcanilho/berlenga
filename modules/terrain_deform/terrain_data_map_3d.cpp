@@ -977,6 +977,12 @@ Rect2 TerrainDataMap3D::get_climate_rect() const {
 	return Rect2(climate_origin, Vector2(climate_cell, climate_cell) * climate_resolution);
 }
 
+void TerrainDataMap3D::set_climate_recipe(const Ref<ClimateRecipe> &p_recipe) {
+	climate_recipe = p_recipe;
+	RWLockWrite guard(climate_lock);
+	climate_told = p_recipe.is_valid();
+}
+
 Error TerrainDataMap3D::bake_climate() {
 	ERR_FAIL_COND_V_MSG(climate_recipe.is_null(), ERR_UNCONFIGURED, "TerrainDataMap3D: set climate_recipe before bake_climate().");
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
@@ -1012,15 +1018,16 @@ Error TerrainDataMap3D::bake_climate() {
 		}
 	}
 
+	LocalVector<float> next[CLIMATE_MAX]; // Workers may read the old ones until all of it is known.
 	for (int k = 0; k < CLIMATE_MAX; k++) {
-		climate[k].resize(nn);
+		next[k].resize(nn);
 	}
-	float *t_mean = climate[CLIMATE_TEMPERATURE_MEAN].ptr();
-	float *t_jan = climate[CLIMATE_TEMPERATURE_JANUARY].ptr();
-	float *t_jul = climate[CLIMATE_TEMPERATURE_JULY].ptr();
-	float *precip = climate[CLIMATE_PRECIPITATION].ptr();
-	float *snow = climate[CLIMATE_SNOW_FRACTION].ptr();
-	float *arid = climate[CLIMATE_ARIDITY].ptr();
+	float *t_mean = next[CLIMATE_TEMPERATURE_MEAN].ptr();
+	float *t_jan = next[CLIMATE_TEMPERATURE_JANUARY].ptr();
+	float *t_jul = next[CLIMATE_TEMPERATURE_JULY].ptr();
+	float *precip = next[CLIMATE_PRECIPITATION].ptr();
+	float *snow = next[CLIMATE_SNOW_FRACTION].ptr();
+	float *arid = next[CLIMATE_ARIDITY].ptr();
 	// Precipitation on the coarse grid (box means of the fine one), upsampled bilinearly.
 	TerrainClimate::precipitation_on(cp, surf.data(), n, cell, climate_recipe->get_precipitation_cell(), precip);
 	TerrainClimate::parallel_for(n, [&](int z) {
@@ -1032,16 +1039,24 @@ Error TerrainDataMap3D::bake_climate() {
 
 	std::vector<float> hz;
 	TerrainClimate::horizons(cp, surf.data(), n, cell, hz);
-	TerrainClimate::shortwave(cp, surf.data(), n, cell, hz, climate[CLIMATE_SHORTWAVE].ptr(), climate[CLIMATE_SHORTWAVE_WINTER].ptr(), climate[CLIMATE_SKY_VIEW].ptr());
+	TerrainClimate::shortwave(cp, surf.data(), n, cell, hz, next[CLIMATE_SHORTWAVE].ptr(), next[CLIMATE_SHORTWAVE_WINTER].ptr(), next[CLIMATE_SKY_VIEW].ptr());
 	std::vector<float> sx;
 	TerrainClimate::winstral_sx(cp, surf.data(), n, cell, sx);
+	// The old arrays go here: workers that still read them have to be done.
+	emit_signal(SNAME("climate_applying"));
+	{
+		RWLockWrite guard(climate_lock);
+		for (int k = 0; k < CLIMATE_MAX; k++) {
+			SWAP(climate[k], next[k]); // The pointers above stay good.
+		}
+		climate_resolution = n;
+		climate_origin = rect.position;
+		climate_cell = cell;
+		climate_precipitation = climate_recipe->get_precipitation();
+	}
 	climate_sx.resize(sx.size());
 	memcpy(climate_sx.ptr(), sx.data(), sx.size() * sizeof(float));
-
 	bake_count++;
-	climate_resolution = n;
-	climate_origin = rect.position;
-	climate_cell = cell;
 
 	// RGBA half: mean temperature C, precipitation m a year, shortwave kW/m2, snow fraction.
 	Vector<uint8_t> d;
@@ -1093,14 +1108,15 @@ float TerrainDataMap3D::get_temperature_at(const Vector3 &p_pos, float p_day) co
 	return 0.5f * (jan + jul) - 0.5f * (jul - jan) * Math::cos(float(Math::TAU) * (p_day - 15.0f) / 365.0f);
 }
 float TerrainDataMap3D::contract_precipitation_factor_at(const Vector3 &p_position) const {
-	if (climate_resolution == 0 || climate_recipe.is_null() || climate_recipe->get_precipitation() <= 0.0f || climate[CLIMATE_PRECIPITATION].is_empty()) {
+	RWLockRead guard(climate_lock);
+	if (climate_resolution == 0 || !climate_told || climate_precipitation <= 0.0f || climate[CLIMATE_PRECIPITATION].is_empty()) {
 		return -1.0f;
 	}
 	const float span = climate_cell * climate_resolution;
 	if (p_position.x < climate_origin.x || p_position.z < climate_origin.y || p_position.x > climate_origin.x + span || p_position.z > climate_origin.y + span) {
 		return -1.0f;
 	}
-	return MAX(get_precipitation_at(p_position) / climate_recipe->get_precipitation(), 0.0f);
+	return MAX(get_precipitation_at(p_position) / climate_precipitation, 0.0f);
 }
 
 float TerrainDataMap3D::get_precipitation_at(const Vector3 &p_pos) const {
@@ -1335,6 +1351,7 @@ void TerrainDataMap3D::_bind_methods() {
 
 	ADD_SIGNAL(MethodInfo("bake_applying"));
 	ADD_SIGNAL(MethodInfo("baked"));
+	ADD_SIGNAL(MethodInfo("climate_applying"));
 	ADD_SIGNAL(MethodInfo("climate_baked"));
 
 	BIND_ENUM_CONSTANT(CHANNEL_HEIGHT);

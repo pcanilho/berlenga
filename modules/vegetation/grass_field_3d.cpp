@@ -4410,6 +4410,7 @@ bool GrassField3D::_fill_start(TileFill *p_job, bool p_at_once) {
 	for (const Node *n : maps) {
 		if (n && !n->is_connected(SNAME("bake_applying"), drop)) {
 			const_cast<Node *>(n)->connect(SNAME("bake_applying"), drop);
+			const_cast<Node *>(n)->connect(SNAME("climate_applying"), drop);
 		}
 	}
 	p_job->due = fill_clock + FILL_DUE;

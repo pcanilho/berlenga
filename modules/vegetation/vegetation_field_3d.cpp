@@ -11293,6 +11293,8 @@ void VegetationField3D::_editor_ready() {
 		if (!map->is_connected(SNAME("baked"), cb)) {
 			map->connect(SNAME("baked"), cb);
 			map->connect(SNAME("bake_applying"), callable_mp(this, &VegetationField3D::_on_map_bake_applying));
+			map->connect(SNAME("climate_applying"), callable_mp(this, &VegetationField3D::_on_map_bake_applying));
+			map->connect(SNAME("climate_baked"), callable_mp(this, &VegetationField3D::_on_map_climate_baked));
 		}
 		if (map->is_baked() && populate_on_ready && !streaming) {
 			queue_populate();
@@ -11501,6 +11503,13 @@ void VegetationField3D::_on_map_bake_applying() {
 	_drop_far_shell_jobs();
 	if (streaming) {
 		_stream_clear();
+	}
+}
+
+// Another climate in play: the streamed plants grow where it lets them. Placed ones wait for populate(), as before.
+void VegetationField3D::_on_map_climate_baked() {
+	if (streaming) {
+		_on_map_baked();
 	}
 }
 
@@ -11758,6 +11767,8 @@ void VegetationField3D::_notification(int p_what) {
 				// Repopulate whenever the map is baked again (terrain edits).
 				map->connect(SNAME("baked"), callable_mp(this, &VegetationField3D::_on_map_baked));
 				map->connect(SNAME("bake_applying"), callable_mp(this, &VegetationField3D::_on_map_bake_applying));
+				map->connect(SNAME("climate_applying"), callable_mp(this, &VegetationField3D::_on_map_bake_applying));
+				map->connect(SNAME("climate_baked"), callable_mp(this, &VegetationField3D::_on_map_climate_baked));
 				_follow_holes(map);
 				if (map->is_baked() && populate_on_ready && !streaming) {
 					queue_populate();
