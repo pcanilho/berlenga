@@ -74,18 +74,22 @@ func run(benchmark: Benchmark) -> void:
 		if benchmark.cancelled:
 			break
 		if upscaler == "MetalFX temporal" and _supported(upscaler):
-			await _watch(upscaler)
+			await _watch(upscaler, benchmark)
+			if benchmark.cancelled:
+				break
 		await _measure(upscaler)
 	choose(viewport, "GSR 1")
 	if held != null:
 		ProjectSettings.set_setting(HELD_RATE, held)
 
 
-func _watch(upscaler: String) -> void:
+func _watch(upscaler: String, benchmark: Benchmark) -> void:
 	if not RenderingServer.has_method("set_frame_profiling_enabled"):
 		return
 	var seconds := PackedFloat32Array()
 	for second in MAKING_SECONDS:
+		if benchmark.cancelled:
+			return
 		var sums := {parts = {}, rest = {}, part_frames = 0, overlap = 0.0, overlap_frames = 0}
 		await _time_parts(sums, MAKING_FRAMES)
 		var ms := 0.0
