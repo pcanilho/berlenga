@@ -115,6 +115,14 @@ func difference(p_a: Image, p_b: Image) -> Vector2:
 	return Vector2(float(sum) / a.size(), float(far) * 3.0 / a.size())
 
 
+# A changed setting is taken over once its pipelines are made (docs/bench/settings_no_freeze).
+func taken() -> void:
+	var quiet := 0
+	while quiet < 5:
+		await RenderingServer.frame_post_draw
+		quiet = quiet + 1 if RenderingServer.get_rendering_not_ready_reasons() == 0 else 0
+
+
 # p_noise: how far two pictures of the same setting are apart.
 func same(p_name: String, p_drawn: Vector2i, p_noise := 0.0) -> void:
 	var off: Image = await picture(false, p_name)
@@ -201,8 +209,10 @@ func _ready() -> void:
 	second.free()
 
 	view.msaa_3d = Viewport.MSAA_4X
+	await taken()
 	await same("MSAA", Vector2i(1, 0))
 	view.msaa_3d = Viewport.MSAA_DISABLED
+	await taken()
 
 	# Varyings that can't be kept, and a shader that doesn't ask.
 	water.free()
