@@ -37,6 +37,11 @@ extends Node3D
 #   --steps=N          a simulation of N steps a second walks every figure; the GPU blends its places in between
 #   --no-between       with --steps: the script blends them itself, every frame
 #   --passes           the GPU time of every pass, ms a frame over the frames that count (CROWD_PASS); costs a little
+#   --laps=N           with --impostor=off,16,32: the sizes in turn, N times over in one launch, 240 frames each, the last
+#                      150 counted (CROWD_LAP a size, and with --passes a CROWD_LAP_PASS a pass)
+#   --load=MS          a picture drawn beside the crowd every frame, always the same work: a card that waits between frames
+#                      lowers its clock, so the cheaper row looks dearer. The work is set in the warm-up to take about MS;
+#                      take more than a frame's time under a frame cap. Its time (load_ms) must agree between the sizes.
 #   --warmup=S         seconds played before the frames that count (default 2; 0 with --out or --check-ref): start-up
 #                      hitches last longer than a few hundred fast frames
 # Prints CROWD_COST over the last half of the frames, or as many past the warm-up: frame_ms is the median time from one
@@ -108,6 +113,18 @@ var lamp: OmniLight3D
 var atlas := ""
 var clothes := true
 var probe := false
+const LAP := 240
+const LAP_SETTLE := 90
+var laps := 0
+var lap_sizes: PackedStringArray = []
+var lap_at := 0
+var lap_ms := {} # size -> {pass: ms}, summed over its frames
+var lap_frames := {}
+var load_target := 0.0
+var load_rounds := 100
+var load_material: ShaderMaterial
+var load_view: SubViewport
+var load_tuned := 0
 var linear := false
 
 func _ready() -> void:
@@ -136,6 +153,8 @@ func _ready() -> void:
 		elif a.begins_with("--pt="): pt = int(a.substr(5))
 		elif a == "--inside": inside = true
 		elif a.begins_with("--impostor="): impostor = a.substr(11)
+		elif a.begins_with("--laps="): laps = int(a.substr(7))
+		elif a.begins_with("--load="): load_target = float(a.substr(7))
 		elif a == "--no-fade": impostor_fade = false
 		elif a.begins_with("--height="): height = float(a.substr(9))
 		elif a.begins_with("--lamp="): lamp_at = float(a.substr(7))
@@ -143,6 +162,11 @@ func _ready() -> void:
 		elif a == "--probe": probe = true
 		elif a.begins_with("--atlas="): atlas = a.substr(8)
 		elif a.begins_with("--scale="): node_scale = float(a.substr(8))
+	if laps > 0:
+		lap_sizes = impostor.split(",")
+		impostor = "on" # The cards are baked whatever comes first.
+	if load_target > 0.0:
+		_add_load()
 	if warmup < 0.0:
 		warmup = 2.0 if out.is_empty() and check_ref.is_empty() else 0.0
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
@@ -262,6 +286,91 @@ func _ready() -> void:
 		mi.scale = Vector3.ONE * node_scale
 		mi.lod_bias = lod_bias
 		add_child(mi)
+
+# Work that never changes, in a picture of its own.
+func _add_load() -> void:
+	load_view = SubViewport.new()
+	load_view.size = Vector2i(1024, 1024)
+	load_view.disable_3d = true
+	load_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	var shader := Shader.new()
+	shader.code = """shader_type canvas_item;
+uniform int rounds;
+void fragment() {
+	vec2 z = UV;
+	for (int i = 0; i < rounds; i++) {
+		z = fract(sin(vec2(dot(z, vec2(12.9, 78.2)), dot(z, vec2(39.3, 11.1)))) * 43.7);
+	}
+	COLOR = vec4(z, 0.0, 1.0);
+}"""
+	load_material = ShaderMaterial.new()
+	load_material.shader = shader
+	load_material.set_shader_parameter("rounds", load_rounds)
+	var rect := ColorRect.new()
+	rect.size = Vector2(load_view.size)
+	rect.material = load_material
+	load_view.add_child(rect)
+	add_child(load_view)
+	RenderingServer.viewport_set_measure_render_time(load_view.get_viewport_rid(), true)
+
+# In the warm-up: twenty frames for a number of rounds to show in the time read back, then towards the target.
+func _tune_load() -> void:
+	load_tuned += 1
+	if load_tuned % 20 != 0:
+		return
+	var ms := RenderingServer.viewport_get_measured_render_time_gpu(load_view.get_viewport_rid())
+	if ms > 0.0:
+		load_rounds = clampi(roundi(load_rounds * clampf(load_target / ms, 0.25, 4.0)), 1, 200000)
+		load_material.set_shader_parameter("rounds", load_rounds)
+
+func _set_lap() -> void:
+	var size := lap_sizes[lap_at % lap_sizes.size()]
+	mm.impostor_pixels = 0.0 if size == "off" else float(size)
+
+# One frame of a lap. False when the last lap is over.
+func _lap(rd: RenderingDevice) -> bool:
+	var at := n % LAP
+	if at == 0:
+		lap_at += 1
+		if lap_at >= laps * lap_sizes.size():
+			return false
+		_set_lap()
+	if at < LAP_SETTLE:
+		return true
+	var size := lap_sizes[lap_at % lap_sizes.size()]
+	if not lap_ms.has(size):
+		lap_ms[size] = {}
+		lap_frames[size] = 0
+	var sums: Dictionary = lap_ms[size]
+	lap_frames[size] += 1
+	sums["crowd"] = sums.get("crowd", 0.0) + RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+	if load_view:
+		sums["load"] = sums.get("load", 0.0) + RenderingServer.viewport_get_measured_render_time_gpu(load_view.get_viewport_rid())
+	if passes and rd:
+		for i in rd.get_captured_timestamps_count() - 1:
+			var pass_name := "pass " + rd.get_captured_timestamp_name(i)
+			sums[pass_name] = sums.get(pass_name, 0.0) + (rd.get_captured_timestamp_gpu_time(i + 1) - rd.get_captured_timestamp_gpu_time(i)) / 1.0e6
+	return true
+
+func _print_laps() -> void:
+	for size in lap_sizes:
+		var sums: Dictionary = lap_ms[size]
+		var count: float = lap_frames[size]
+		print("CROWD_LAP size=%s crowd_ms=%.3f load_ms=%.3f frames=%d" % [size, sums["crowd"] / count, sums.get("load", 0.0) / count, count])
+	if passes:
+		var names := {}
+		for size in lap_sizes:
+			names.merge(lap_ms[size])
+		for key in names:
+			var row := PackedStringArray()
+			var most := 0.0
+			for size in lap_sizes:
+				var ms: float = lap_ms[size].get(key, 0.0) / lap_frames[size]
+				most = maxf(most, ms)
+				row.append("%s=%.3f" % [size, ms])
+			if key.begins_with("pass ") and most >= 0.002:
+				print("CROWD_LAP_PASS %-40s %s" % [key.substr(5), " ".join(row)])
+	print("CROWD_LAPS done load_rounds=%d" % load_rounds)
 
 func _move_lamp(t: float) -> void:
 	lamp.position = Vector3(12.0 * sin(t), 3.0, -10.0 + 8.0 * cos(t * 0.7))
@@ -492,7 +601,7 @@ func _process(delta: float) -> void:
 	if pan != 0.0:
 		get_viewport().get_camera_3d().rotate_y(deg_to_rad(pan))
 	var t0 := Time.get_ticks_usec()
-	if n == 1:
+	if start_us == 0:
 		start_us = t0
 	if blend > 0.0 and not players.is_empty():
 		var t := freeze if freeze >= 0.0 else n * delta
@@ -505,6 +614,17 @@ func _process(delta: float) -> void:
 		rd.capture_timestamp("crowd_frame")
 	if mm and steps > 0.0:
 		_walk(delta)
+	if load_view and not warm:
+		_tune_load()
+	if laps > 0:
+		if not warm:
+			n = -1 # The first lap begins once the start is over.
+			lap_at = -1
+		elif not _lap(rd):
+			set_process(false)
+			_print_laps()
+			get_tree().quit()
+		return
 	if n > frames / 2 and warm:
 		if samples > 0:
 			frame_ms.append((t0 - last_us) / 1000.0)
