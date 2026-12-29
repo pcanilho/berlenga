@@ -1079,6 +1079,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 			kept) echo "--scene=rest --keep=$2" ;; # What a blade's record keeps for its hits.
 			parts) echo "--scene=parts --slots=$2 --plants=$2" ;;
 			fall) echo "--scene=moving --fall --motion --groups=16 --gpu-records=$2" ;;
+			streamed) echo "--scene=stream --slots=$2" ;; # Every slot written again and compared, which spoils the counts of stream.
 			*) echo "--scene=$1 --slots=$2" ;;
 		esac
 	}
@@ -1091,9 +1092,9 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 	disown $memory_pid # Not one of the launches counted and waited for below.
 	p_fail=""
 	for slots in off on; do
-		for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views stream; do
+		for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views stream streamed; do
 			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
-			validate=0; [[ $scene =~ ^(lods|shaped|stream)$ ]] && [ $slots = on ] && validate=1
+			validate=0; [[ $scene =~ ^(lods|shaped|streamed)$ ]] && [ $slots = on ] && validate=1
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
 			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_PERSISTENT_VALIDATE=$validate BERLENGA_CAGE_JOBS_VALIDATE=1 BERLENGA_TLAS_CPU_STATS=10 RT_MEM_STATS=20 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
@@ -1102,7 +1103,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 	done
 	kill $memory_pid
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views stream; do
+	for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views stream streamed; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"
@@ -1135,6 +1136,12 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 		if [[ $scene =~ ^(rest|walk|cut|views)$ ]]; then
 			px=$(echo "$line" | grep -oE '[0-9]+$')
 			[ -n "$px" ] && [ "$px" -le 16 ] && grep -qE '^RT_GRASS_PATCHES a frame: tiles [1-9]' "$OUT/smoke_persistent_${scene}_on.log" && continue
+		fi
+		if [[ $scene =~ ^stream(ed)?$ ]]; then
+			# The structure's entries lie in another order with slots than without, probably why one pixel of 28,800 rounds one step apart
+			# in Mesa 25's lavapipe, also on builds before the freed places were used again (28 Dec).
+			px=$(echo "$line" | grep -oE '[0-9]+$')
+			[ -n "$px" ] && [ "$px" -le 4 ] && grep -qE '^PERSISTENT_MM stream largest_step=[01]$' "$OUT/smoke_persistent_${scene}_on.log" && continue
 		fi
 		echo "$line" | grep -q 'differing_pixels=0$' || p_fail="$p_fail $scene:$(echo "${line:-no still}" | grep -oE 'differing_pixels=[0-9]+|no still')"
 	done
