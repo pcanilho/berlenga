@@ -5377,7 +5377,7 @@ func _climate_rebake_check() -> void:
 	var want := _streamed_set(field.get_placements(0), Vector2.ZERO, 40.0, sf.tile_size)
 	var same := _same(sf.get_placements(0), want, Vector2.ZERO, 40.0, sf.tile_size)
 	ok = ok and same and want.size() > 0 and said == [9, 9] and g.get_tile_count() > 0
-	_check("climate baked anew while plants stream in: they grow where the new climate lets them, and the grass is whole",
+	_check("climate baked anew while plants stream in: they grow where the new climate lets them, and the grass still has its tiles",
 			ok, [same, want.size(), said, g.get_tile_count()])
 	dm.climate_applying.disconnect(on_applying)
 	dm.climate_baked.disconnect(on_baked)

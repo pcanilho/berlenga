@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "core/os/rw_lock.h"
 #include "modules/world/world_contracts.h"
 #include "climate_recipe.h"
 
@@ -124,6 +125,11 @@ private:
 	Vector2 climate_origin;
 	float climate_cell = 1.0f;
 	LocalVector<float> climate[CLIMATE_MAX];
+	// contract_precipitation_factor_at() is asked by any worker (rocks, plants of another map) without following this
+	// node's signals: what it reads changes under the lock only.
+	mutable RWLock climate_lock;
+	bool climate_told = false; // There is a recipe.
+	float climate_precipitation = 0.0f; // The recipe's at the last bake, mm a year.
 	LocalVector<float> climate_sx; // 16 per cell, wind from 0, 22.5, ... degrees clockwise from north
 	Ref<ImageTexture> climate_texture;
 	float precipitation_least = 0.0f; // Over climate_texture, mm a year.
@@ -189,7 +195,7 @@ public:
 	Ref<Texture2D> get_water_texture() const { return water_texture; }
 	Ref<Image> get_channel_image(Channel p_channel) const;
 
-	void set_climate_recipe(const Ref<ClimateRecipe> &p_recipe) { climate_recipe = p_recipe; }
+	void set_climate_recipe(const Ref<ClimateRecipe> &p_recipe);
 	Ref<ClimateRecipe> get_climate_recipe() const { return climate_recipe; }
 	Error bake_climate();
 	bool has_climate() const { return climate_resolution > 0; }
