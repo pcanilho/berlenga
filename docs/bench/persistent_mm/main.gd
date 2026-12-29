@@ -1021,12 +1021,26 @@ func _process(_delta: float) -> void:
 		if not out.is_empty():
 			image.save_png(out)
 		if not compare.is_empty():
-			print("PERSISTENT_MM %s differing_pixels=%d" % [scene, _differing(image, Image.load_from_file(compare))])
+			var other := Image.load_from_file(compare)
+			print("PERSISTENT_MM %s largest_step=%d" % [scene, _largest_step(image, other)])
+			print("PERSISTENT_MM %s differing_pixels=%d" % [scene, _differing(image, other)])
 		print("PERSISTENT_MM %s cage_jobs_held=%d sent=%d" % [scene, cage_jobs_held, cage_jobs_sent])
 		print("PERSISTENT_MM %s %s" % [scene, " ".join(rested.keys().map(func(k: String) -> String: return "%s=%d" % [k, rested[k]]))])
 		print("PERSISTENT_MM done")
 		get_tree().quit()
 
+
+# The largest difference of any channel, of 255.
+func _largest_step(a: Image, b: Image) -> int:
+	if b == null or a.get_size() != b.get_size():
+		return 255
+	b.convert(Image.FORMAT_RGB8)
+	var da := a.get_data()
+	var db := b.get_data()
+	var step := 0
+	for i in da.size():
+		step = maxi(step, absi(da[i] - db[i]))
+	return step
 
 func _differing(p_a: Image, p_b: Image) -> int:
 	if p_b == null or p_b.get_size() != p_a.get_size():
