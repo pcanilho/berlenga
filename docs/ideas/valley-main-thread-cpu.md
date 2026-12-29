@@ -653,7 +653,14 @@ grass's 3 to 5. The same walk on 4 cloud cores, 372 tiles and about 7,200 cells 
    before. Every pressable cell was asked for its box, once a frame while something walks: 2.7 to 3.5 ms a call before, 1.1
    after, the same plants in 750 of 750 calls.
 
-Counters: `plant_cells_bounded`, `multimesh_buffers_made_once`. Not timed on a 4090.
+4. **A close-up tree brings its sway limit along.** `TreeGenerator` grows it on a worker, but the frame that first drew it read the
+   whole mesh back from the GPU to learn how far it sways: 35 to 120 ms, about once in 1,000 frames. The worker now works that
+   out from the arrays it still holds. Five trees, four wind speeds: 0 to 2% above the limit read back, never below.
+5. **What is left of a single long step is spread.** A new wind bound reaches 256 cells a step (6,000 at once took 10 to 25 ms),
+   and plants that leave the stream take at most half of `stream_budget_msec` a step.
+
+Counters: `plant_cells_bounded`, `multimesh_buffers_made_once`, `plant_sway_read_back` (none expected in play),
+`plant_kinds_left_in`. Not timed on a 4090.
 
 Left: a quarter of the kinds put in on the walk were there already and are built whole again for more of their plants
 (`PlantSpecies` with a far tail, 1.3 times as many each time), and taking cells out is now as large as putting them in.
