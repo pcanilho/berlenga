@@ -1027,6 +1027,15 @@ public:
 
 		return blend_splits;
 	}
+	bool has_directional_projector(uint32_t p_directional_light_count) const {
+		for (uint32_t i = 0; i < p_directional_light_count; i++) {
+			const float *rect = directional_lights[i].projector_rect;
+			if (rect[0] != 0.0f || rect[1] != 0.0f || rect[2] != 0.0f || rect[3] != 0.0f) {
+				return true;
+			}
+		}
+		return false;
+	}
 	// The direction towards directional light `p_index` (view space, as written this frame) and its shadow opacity.
 	bool get_directional_light_to_light(uint32_t p_index, Vector3 &r_to_light, float &r_shadow_opacity) const {
 		if (directional_lights == nullptr || p_index >= max_directional_lights) {

@@ -20,6 +20,9 @@ extends Node
 #   keep4     "half" whose Keep Varyings pass draws a quarter of the pixels (the picture is wrong: only that pass counts)
 #   keep0     the same with none of the pixels: what is left is the vertices
 #   tiny      "twice" at a quarter of the width and height: a quarter of its pixels, all its vertices
+#   clouds, nowaveshadows, noclear, nomirror
+#             "twice" with the clouds' code left in the shaders, and "twice" whose sea leaves out one part: its waves' shadows,
+#             the view into the water, the screen's reflections. Compare them with "twice", not with "half"
 #
 # With --gpu-profile, "TIMES_AT <lap>/<stop>" in the log says which stop a table of passes belongs to.
 #
@@ -27,8 +30,10 @@ extends Node
 # "PHONE_SCENE <name> PASS".
 
 const SKIPPED_AFTER_STILL := 12
-const FIXED := {"free": 1.0, "apart": 1.0, "half": 0.5, "nowater": 0.5, "nosmoke": 0.5, "nohair": 0.5, "noshadows": 0.5, "flat": 0.5, "coarse": 0.5, "allsteps": 0.5, "twice": 0.5, "keep4": 0.5, "keep0": 0.5, "tiny": 0.25} # Drawn scale.
+const FIXED := {"free": 1.0, "apart": 1.0, "half": 0.5, "nowater": 0.5, "nosmoke": 0.5, "nohair": 0.5, "noshadows": 0.5, "flat": 0.5, "coarse": 0.5, "allsteps": 0.5, "twice": 0.5, "keep4": 0.5, "keep0": 0.5, "tiny": 0.25, "clouds": 0.5, "nowaveshadows": 0.5, "noclear": 0.5, "nomirror": 0.5} # Drawn scale.
 const SLOW_TICKS := ["physics/common/slow_frames_ticks_per_second", "physics/common/slow_frames_ticks_per_second.mobile"]
+const NOT_ONCE := ["twice", "tiny", "clouds", "nowaveshadows", "noclear", "nomirror"]
+const SEA_PARTS := {"nowaveshadows": "wave_shadows", "noclear": "clear_water", "nomirror": "screen_reflections"}
 const LEFT_OUT := {"nowater": "PhysXWaterSurface3D", "nosmoke": "PhysXFlow3D", "nohair": "PhysXHair3D", "noshadows": "Light3D"}
 
 
@@ -74,6 +79,7 @@ var _stills := {}
 var _closest := INF
 var _skip := 0
 var _hidden: Array[Node] = []
+var _seas: Array[Node] = []
 var _rates := -1 # The viewport's own shading rate mode.
 var _last := 0
 var _tick_began := 0
@@ -179,6 +185,9 @@ func _add(p_ms: float) -> void:
 	if _skip > 0:
 		_skip -= 1
 		return
+	for sea in _seas:
+		if not sea.is_shader_ready():
+			return # A part was just taken out of its shader, or put back.
 	var key: String = _laps[_lap] + "/" + _stop.title
 	if not _rows.has(key):
 		_rows[key] = {"lap": _laps[_lap], "stop": _stop.title, "frames": PackedFloat32Array(), "gpu": PackedFloat32Array(), "cpu": 0.0, "physics": 0.0, "steps": 0, "draws": 0, "triangles": 0, "scale": 0.0, "late": 0}
@@ -218,6 +227,18 @@ func _bring_back() -> void:
 		else:
 			node.visible = true
 	_hidden.clear()
+
+
+# Before the first of these laps and after the last, "seas" is empty and nothing waits.
+func _sea_parts() -> void:
+	var out: String = SEA_PARTS.get(_laps[_lap], "") if _lap < _laps.size() else ""
+	if out and _seas.is_empty():
+		_seas.assign(get_tree().root.find_children("*", "PhysXWaterSurface3D", true, false))
+	for sea in _seas:
+		for part: String in SEA_PARTS.values():
+			if out == part or sea.water_material.get_shader_parameter(part) != null:
+				sea.water_material.set_shader_parameter(part, out != part)
+	print("TIMES_SEA without: %s" % (out if out else "nothing"))
 
 
 func _move() -> void:
@@ -271,13 +292,15 @@ func _next_lap() -> void:
 				if not _slow_ticks.has(setting):
 					_slow_ticks[setting] = ProjectSettings.get_setting(setting)
 				ProjectSettings.set_setting(setting, 0 if _laps[_lap] == "allsteps" else _slow_ticks[setting])
+	_sea_parts()
 	_skip = 30
 	if _lap == _laps.size():
 		_finish()
 	elif FIXED.has(_laps[_lap]):
 		ProjectSettings.set_setting("rendering/rendering_device/pass_overlap", _laps[_lap] != "apart")
-		ProjectSettings.set_setting("rendering/shading/shade_once/enabled", _laps[_lap] not in ["twice", "tiny"])
+		ProjectSettings.set_setting("rendering/shading/shade_once/enabled", _laps[_lap] not in NOT_ONCE)
 		ProjectSettings.set_setting("rendering/shading/shade_once/lab_keep", {"keep4": 1, "keep0": 2}.get(_laps[_lap], 0))
+		ProjectSettings.set_setting("rendering/shading/lab_clouds_code", _laps[_lap] == "clouds")
 		if DisplayServer.window_get_vsync_mode() == DisplayServer.VSYNC_ENABLED:
 			DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 			await get_tree().process_frame

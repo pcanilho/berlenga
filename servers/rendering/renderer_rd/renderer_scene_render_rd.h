@@ -78,6 +78,7 @@ protected:
 	float cloud_sky_data[8] = {};
 	static RID _cloud_sky_texture(float r_data[8]);
 	RID _update_cloud_sky();
+	bool _has_cloud_sky() const { return cloud_sky_data[4] > 0.5f; } // as of the last _update_cloud_sky()
 	RendererRD::FSR *fsr = nullptr;
 	RendererRD::GSR *gsr = nullptr;
 	RendererRD::VRS *vrs = nullptr;

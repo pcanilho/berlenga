@@ -175,7 +175,9 @@ public:
 				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
 				uint32_t assembly : 1; // A mesh part (draw_call.assembly).
 				uint32_t bake_pass : 1; // render_material()'s bake pass (IN_BAKE_PASS), which needs none of the material's code for the view.
-				uint32_t padding_3 : 9;
+				uint32_t padding_2_lab : 2; // half_size and shadow_near_cut on main
+				uint32_t clouds_off : 1; // No directional light has a projector and there is no cloud sky map (cloud_sky_inc.glsl returns 1).
+				uint32_t padding_3 : 6;
 				uint32_t shade_once : 1; // One triangle that shades the varyings kept in textures (render_mode shade_once).
 			};
 		};

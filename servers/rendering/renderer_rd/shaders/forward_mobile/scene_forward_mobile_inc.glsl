@@ -292,6 +292,12 @@ bool sc_bake_pass() {
 	return (sc_packed_3() & 2097152U) != 0;
 }
 
+// No clouds over the scene: no directional light has a projector and there is no cloud sky map (cloud_sky_inc.glsl).
+bool sc_clouds_off() {
+	return (sc_packed_3() & 16777216U) != 0;
+}
+#define CLOUDS_OFF sc_clouds_off()
+
 // A mesh part (draw_call.assembly).
 bool sc_assembly() {
 	return (sc_packed_3() & 1048576U) != 0;
