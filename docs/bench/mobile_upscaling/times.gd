@@ -24,6 +24,8 @@ var scale := 0.6
 var size := Vector2i()
 ## Also times each mode with main.gd's --heavy: on a fast phone the plain scene is so cheap that no upscaler can pay for itself.
 var heavy := true
+## A folder, such as "user://": the compared pictures are saved there as upscaling_<mode>_still.png and _pan.png.
+var save_to := ""
 ## Other arguments of main.gd, such as {"move": "walk"}.
 var arguments := {}
 
@@ -35,6 +37,7 @@ var pictures := {}
 const PICTURE_SIZE := Vector2i(960, 540)
 const EARLY_FRAME := 3
 const LATE_FRAMES := 60
+const WRONG_BELOW_BILINEAR := 6.0 # dB. No upscaler that works is that far off; a black picture has about 4.6 dB.
 const MOVING_FRAMES := 8 # Compared one by one, after LATE_FRAMES of the pan.
 
 const SETTLE_FRAMES := 30 # With no shader compiling, before the first time is read.
@@ -42,6 +45,10 @@ const FRAME_LIMIT := 1200
 const WHOLE_FRAMES := 90 # For the whole frame, without the passes' own times, which cost a little to read.
 const PART_FRAMES := 30
 const LAG := 6 # Times arrive some frames late.
+## MetalFX temporal starts with a slower version and compiles the fast one beside it (requiresSynchronousInitialization).
+const MAKING_SECONDS := 10.0
+## A held frame rate leaves the graphics chip idle, iOS then lowers its clock, and the same work takes more ms.
+const HELD_RATE := "display/window/frame_pacing/ios/steady_frame_rate"
 const PARTS: PackedStringArray = ["Motion Vectors", "Camera Motion", "MetalFX Temporal", "GSR 2 Convert", "GSR 2 Upscale", "GSR 1 Upscale"]
 
 
@@ -51,9 +58,14 @@ func run() -> void:
 		size = DisplayServer.screen_get_size()
 	var order := modes.duplicate()
 	order.reverse()
+	var held: Variant = ProjectSettings.get_setting(HELD_RATE)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, false)
 	for more: Dictionary in [{}, {"heavy": "true"}] if heavy else [{}]:
 		for mode in modes + order:
 			await _run_mode(mode, more)
+	if held != null:
+		ProjectSettings.set_setting(HELD_RATE, held)
 	for mode: String in measured:
 		var m: Dictionary = measured[mode]
 		m.gpu /= maxi(m.timed, 1)
@@ -78,6 +90,8 @@ func to_text() -> String:
 	text += "\nPicture, dB against twice the size\n%-18s%8s%8s%8s\n" % ["", "early", "settled", "panning"]
 	for mode: String in pictures:
 		text += "%-18s%8.1f%8.1f%8.1f\n" % [mode, pictures[mode].early, pictures[mode].late, pictures[mode].moving]
+		if minf(pictures[mode].late - pictures.bilinear.late, pictures[mode].moving - pictures.bilinear.moving) < -WRONG_BELOW_BILINEAR:
+			text += "  WRONG PICTURE\n"
 	return text
 
 
@@ -126,6 +140,9 @@ func _compare_pictures() -> void:
 		var late := viewport.get_texture().get_image()
 		viewport.queue_free()
 		var moving := await _panning_pictures(mode)
+		if save_to:
+			late.save_png(save_to.path_join("upscaling_%s_still.png" % mode))
+			moving[-1].save_png(save_to.path_join("upscaling_%s_pan.png" % mode))
 		if mode == "reference":
 			reference = late
 			moving_reference = moving
@@ -165,6 +182,8 @@ func _run_mode(mode: String, more: Dictionary) -> void:
 	var rid := viewport.get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(rid, true)
 	await _settle()
+	if mode.begins_with("metalfx") and RenderingServer.get_rendering_device().has_feature(RenderingDevice.SUPPORTS_METALFX_TEMPORAL):
+		await get_tree().create_timer(MAKING_SECONDS).timeout
 
 	if not measured.has(mode):
 		measured[mode] = {gpu = 0.0, timed = 0, fps = 0.0, usec = 0.0, frames = 0, upscaled = 0, parts = {}, part_frames = 0, passes = 0}

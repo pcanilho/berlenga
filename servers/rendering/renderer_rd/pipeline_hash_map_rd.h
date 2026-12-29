@@ -234,6 +234,19 @@ public:
 		return false;
 	}
 
+	// Whether a draw with this pipeline waits for nothing: it is compiled, or failed to. False too if nobody asked for it.
+	bool is_pipeline_settled(uint32_t p_key_hash) {
+		if (hash_map.has(p_key_hash) || (_add_new_pipelines_to_map() && hash_map.has(p_key_hash))) {
+			return true;
+		}
+		MutexLock local_lock(local_mutex);
+		if (!compilation_set.has(p_key_hash)) {
+			return false;
+		}
+		const CompilationTask *task = compilation_tasks.getptr(p_key_hash);
+		return task == nullptr || WorkerThreadPool::get_singleton()->is_task_completed(task->id);
+	}
+
 	// The keys of every pipeline asked for so far, compiled or not.
 	void get_submitted_keys(LocalVector<Key> &r_keys) {
 		MutexLock local_lock(local_mutex);

@@ -6,6 +6,112 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## v0.1.3 (2026-12-29)
+
+### Fixed
+- Shader baker: Mobile exports from a PC hold the weather sky's shaders that phones look for. The key depended on the editor's GPU.
+- Shader baker: exports for Apple devices no longer hold the sky's compute shaders, which Metal can't compile or use.
+- After an export, shaders that the editor hadn't compiled yet work without a restart.
+- Shader baker: Mobile exports hold the shaders of ambient occlusion, contact shadows, subsurface scattering, temporal upscaling and the boot splash, instead of leaving them to the device. (#1200)
+- Mobile no longer compiles the shaders of SSIL and screen-space reflections when ambient occlusion is first drawn. (#1200)
+- Path tracing: with `rendering/streaming/release_mesh_buffers`, no more "Instance references a BLAS that is not valid" for swaying plants that leave the view.
+- TerrainDataMap3D: `bake_climate()` in play replaced the climate while plant and grass workers could still read it, and rock workers its precipitation. New signal `climate_applying`, emitted just before; streamed plants are placed again for the new climate.
+- Compatibility renderer: `WeatherSkyMaterial` draws its sky and clouds. Its shader did not compile there.
+- Compatibility renderer: a sky shader's half and quarter resolution passes (`use_half_res_pass`, `use_quarter_res_pass`) are drawn, for the screen and for the radiance map. `HALF_RES_COLOR` and `QUARTER_RES_COLOR` read black before. With several views (XR) they still do.
+- Compatibility renderer: a sky shader's own functions can read `AT_CUBEMAP_PASS`, `AT_HALF_RES_PASS` and `AT_QUARTER_RES_PASS`.
+- Crowds: far figures no longer vanish when the impostor of a `BakedBoneAnimation` is baked again while its crowd is drawn, and a bake that fails keeps the last one.
+- Forward+: a moving animated crowd (MultiMesh with baked bones) no longer loses most of its sun shadow with `single_pass_cascades` on.
+- Shadows of plants and crowds between two forms no longer change a little when what casts them comes to rest.
+- The shadow of a material with a dithered distance fade no longer changes its dots when what casts it comes to rest.
+- Displaced materials on animated crowds with 4 to 7, 12 to 15, ... bones no longer read a `DISPLACEMENT_SPACING` meant for diced meshes.
+- A shader that changes during play and is replaced again before it is compiled (`set_shader_when_ready()`, `Shader.set_code_when_ready()`, the sea's shader on phones) no longer holds the frame until the thrown-away one has finished compiling.
+- Freeing a node with its own surface material before it was drawn, or at any time with `--headless`, no longer prints `Parameter "material" is null`.
+- PhysXFlow3D: the Mobile renderer no longer builds the gas's light grid for `surface_glow`, which only Forward+ reads.
+- PhysXFlow3D: a hidden node's gas is no longer drawn. Before, `hide()` on it or a parent left the smoke in the picture at its full cost.
+- iOS export: the app links MetalFX, so the MetalFX scaling modes no longer fall back to FSR 1 or GSR 2 on iPhones that have it. (#1274)
+- Metal: MetalFX's passes have a GPU time of their own in the profiler. (#1274)
+- MetalFX scaling no longer loses a frame's picture where it is the first work in a command buffer. (#1274)
+- Mobile: particles stay in the picture when a temporal upscaler starts, and moving things keep their motion on a frame where smoke or gas remakes its shadow. (#1280)
+- Mobile: a spatial shader whose `fragment()` or `light()` calls a function of its own that reads `TIME` compiles again. Broken since 0.1.2. (#1288)
+- Mobile renderer: a lamp with a size or a projector that goes out of view no longer makes every material near it compile one more pipeline.
+- Streamed meshes: a full pool lowers the detail again instead of leaving pages waiting for good. The coarser pages above the drawn ones now count as used.
+- A material that a shader uniform moves no longer leaves trails under TAA or a temporal upscaler when its `vertex()` reads last frame's value where `PREVIOUS_FRAME` is true: such a material counts as moving, and Mobile sets `PREVIOUS_FRAME` (always false there before). (#1289)
+- Path tracing: with that limit, the bed and what stands under water came out too dark, and so did water made with StandardMaterial3D.
+- A draw that needs a pipeline queued at low priority compiles it at once, instead of waiting for a free worker. While a scene's shaders compiled on a first start, the loading screen could stand still for seconds.
+- PhysXWaterSurface3D: with `physics/physx_3d/water/settled_uniforms` on, a scene asks for the same water shader on every run and every machine, so a list of shaders baked ahead holds the one a phone draws. (#1256)
+- Streamed geometry (rendering/streaming/geometry_streaming, off by default): no pages are built and no memory pool of 256 MB or more is made on a device that can't draw or trace from them.
+- Geometry drawn from streamed pages (`rendering/streaming/raster_pages`) skips what is hidden behind other geometry at default settings, instead of only with the meshlet path on. `RenderingServer.get_perf_feature_counters()` counts it (`paged_surfaces`, `page_clusters_held_back`, `page_clusters_tested`, `page_clusters_hidden`).
+- `LeafFall3D` and `SeedDown3D` report the bounds of the leaves and seeds in the air instead of a box 20 km high.
+- The first import of a project no longer prints "Unrecognized binary resource file" for text resources (`.tres`) that have no saved UID yet.
+- `PhysXWaterSurface3D`: the underwater view's full-screen fog and underside are drawn only with the camera in the water or about half a meter over it, no longer up to 4 m above any water. They also made every water pixel of the frame shade twice.
+- Forward+: a screen-reading material with `depth_test_disabled` (the underwater fog, a full-screen overlay) no longer takes part in the two-layer refraction, which shaded it an extra time.
+- The copies of a MultiMesh filled with `set_instance_transform()` have no motion vectors in their first frame. They seemed to come from the MultiMesh's origin.
+- Weather: the frame no longer waits for the shaders of the sky's tables on a first start. The sky draws without them until they are compiled.
+
+### Added
+- `--record-shaders-for ios` (or `android`) records the project's shader list on a computer with the phone's project settings, which can change the shaders.
+- Crowds: a project's own shader can draw the cards of far figures (`AnimatedImpostor.material`, `#include "berlenga/crowd_card.gdshaderinc"`), with baked lamps read by world position or a look per figure from `INSTANCE_CUSTOM`. `AnimatedImpostor.bake()` takes standard materials for surfaces whose shader it can't read (#1244).
+- Crowds: figures moved in simulation steps are drawn smoothly between them. `MultiMesh.advance_animated_instances()` starts a step and `animated_instances_fraction` says how far along it is; the GPU blends the placements, so they are only sent at the steps (#1245).
+- `DITHER_COORD` in `fragment()` of spatial shaders: `FRAGCOORD.xy` for a dither, which in a shadow pass counts the light's own texels.
+- Diagnostic setting `rendering/terrain/virtual_texture/raster_leave_out_test`: leaves chosen parts out of the ground's page shader (one bit each), to time what each costs.
+- `RenderingServer.get_compiled_shaders()` names each shader that a launch had to compile itself, to find what an export's shader baker misses. (#1200)
+- `RenderingServer.get_perf_feature_counters()`: `page_ktris_drawn` and `page_clusters_small`, the triangles streamed geometry draws in the colour pass and its pieces under 16 pixels.
+- `PhysXWaterSurface3D.is_shader_ready()`: true once the water is drawn with the last shader it makes, for a loading screen to wait on. (#1256)
+- Profiler: FSR 1, GSR 1 and MetalFX spatial have a GPU time of their own, in place of a share of "Tonemap". (#1279)
+- `BERLENGA_PEEL_REUSE_STATS=N` prints, every N frames, the surfaces that refract the scene and how many of their pixels are shaded once.
+
+### Changed
+- Shader baker: exports for Metal hold the scene shaders in half precision only, the one every Metal device uses. (#1200)
+- Close-up bark finds the trunks near the camera in a list of the cells that draw trees, instead of looking through every cell of plants a few times a second.
+- Path tracing: a small ray query looks for blended surfaces before a path walks through them, so a scene with a little spray or glass no longer sends a second full ray for every step of every path. The picture is the same; `rendering/pathtracing/blended_layer_probe` turns it off.
+- Path tracing: `BERLENGA_PT_LEAF_COUNT=N` also prints `RT_LAYER_COUNT` (how many path steps looked for blended surfaces, and how many were spared the walk) and `RT_BLENDED_MATERIAL` (which materials those surfaces have).
+- Boot splash: the whole default splash (mark, ring, lettering and the step's name) scales with the window and the display's density, so it covers the same share of a 1080p and a 4K screen and reads on phones. The step's name is nearly twice as large at 1080p, and the image is stored sharper. The Web page, Android's start view and the iOS launch screen follow. A custom image keeps its stretch mode. (#1264)
+- Depth-only passes compile a material's `fragment()` only up to its last statement that may discard or write `DEPTH`. The second refraction layer of the water needed its whole surface shader for that, half a minute of driver time on a first start.
+- PhysXFlow3D: the Mobile renderer draws gas at half the resolution, only over the part of the view it covers, and blends it into the frame along the edges of what stands in it (`physics/physx_3d/flow/mobile_resolution_divisor`, 1 for the full resolution).
+- PhysXFlow3D: the Mobile renderer draws gas in one march that skips empty air, with its light worked out once a frame on a grid, instead of in two marches.
+- PhysXFlow3D: on the Mobile renderer, a view with no gas in it is no longer copied out and back.
+- GrassField3D: the undergrowth's shade on a new tile (undergrowth_field) is worked out in the tile's worker task and no longer on the main thread. New performance counter `grass_shade_grids_worker`.
+- Terrain with a grass tint: the ground reads the sward's cover once a pixel, works no turf out where none shows, and fades streaks finer than a pixel to their mean. Same picture near the camera, less shimmer far off.
+- Terrain: the ground's noise and the scree's loose stones take their random values from one 2 MB table instead of a hash (`rendering/terrain/material/noise_from_table`, on). Stones and patterns lie differently, with the same look. Compatibility keeps the hash.
+- Terrain: the search for the nearest scree stones looks at the ten cells that can matter instead of 27, from lists made once (8 MB, Forward+ only).
+- Terrain: the noise of the cliffs' relief, terracettes and bare patches hashes its eight corners together, about a fifth of the operations for the same values.
+- Terrain: the cliffs' relief skips the noise that can't change it at a point (a third of the calls), in the ground's shader and in Landscape3D.
+- Terrain pages: the ground's page shader no longer carries the rock joints' code, which it never draws (45,123 to 43,527 instructions on RADV; pictures identical).
+- The terrain virtual texture bakes a frame's pages together, up to four at a time (two on Mobile), and no longer one after the other; its bake pass gets a shader without the camera's code.
+- Shadow passes and material bakes no longer wait for each other through feedback buffers that none of them writes.
+- Terrain: the near ground's vertices on cliffs and banks read how far the relief may push them from a small map of what the landscape already worked out, instead of sampling the relief eleven times in every pass (`rendering/terrain/material/relief_scale_from_map`, on). Path traced hits on the near ground too.
+- Terrain: passes that keep only depth (shadow maps, the depth prepass) no longer work out the near ground's relief normal.
+- `examples/ship_harbour` has one loading screen, at the start: every stop is made and drawn behind it, and it waits for the sea's last shader, so nothing is made, freed or compiled on the way.
+- `examples/ship_harbour`: rubber pillars stand in the ship's way, bend under the hull and spring back, in place of the fenders beside it.
+- `examples/ship_harbour`: the benchmark names the shaders the phone had to build.
+- `examples/ship_harbour`: test builds have a button that switches the upscaler, and compare GSR 1, GSR 2 and MetalFX in the harbour after the lap.
+- Path traced shadow and sky rays run inside the hit shader in scenes with grass and leaves too, once every leaf's material tells the light it lets through (`rendering/pathtracing/inline_shadow_rays_auto_thin_casters`, on).
+- GrassField3D's far sward is cut out only where the climate or a frost map can leave ground bare; elsewhere it is an opaque surface.
+- Forward+: with ambient occlusion, reflections or global illumination on, normals and roughness are drawn after the depth instead of with it, so each material runs only for the pixels that show (`rendering/forward_clustered/normals_after_depth`, on).
+- Vegetation: walking through planted ground costs the processor less. A plant cell's wind bound is worked out once, its records are set in one call, and the plants under a changed trample map are found through the scene's box tree.
+- MultiMesh: the records buffer is made when the records are set, or before the next frame draws, so with motion vectors on it is made once and not twice.
+- VegetationField3D: when the wind's bound changes, the streamed plant cells take their new one 256 a step and no longer all in one frame, and plants that leave the stream go within half of `stream_budget_msec`, the rest in the next steps. New performance counter `plant_kinds_left_in`.
+- TreeGenerator: the worker that grows a close-up tree also works out how far it can sway. Before, the frame that first drew it read the whole mesh back from the GPU. New performance counter `plant_sway_read_back`: meshes still read back for this.
+- Path tracing: the sun's caustic photons are sent in a pass of their own before the trace, those that only look for water packed together, instead of at the head of every pixel's path (`rendering/pathtracing/caustics_own_pass`, on).
+- Path tracing: where only a few bright spots make the sky uneven, such as a thin cloud's edge in front of the sun, surfaces the camera sees trace their second sky ray only toward those spots (`rendering/pathtracing/sky_light_sampling_by_need`).
+- Path tracing: a path scatters once in water with the water's own phase function and then goes on in a similar medium with far fewer events (`rendering/pathtracing/medium_max_scatter_events`, now 1, was -1). Water comes closer to a long reference, with less noise and fewer rays.
+- Path tracing: under water, the rays that look for the sky go where light can leave the water, so there is less noise, and in murky water fewer rays. A river's surface no longer works out its shoreline for light rays in mid-stream.
+- Rocks (`RockField3D`, `RockGenerator`): what a whole stone shares goes to its pixels packed, 15 numbers a vertex in place of 26.
+- Terrain: close-up scree stones take 30 to 50% fewer cell searches a pixel in both renderers, for the same picture (#1259).
+- Path tracing with many plants takes less processor time: buffers that rest are no longer followed one by one each frame, captured plants are found without a search, and the resting copies' record jobs stay on the GPU.
+- Shaders: reading a shader's text takes about half the time, so scenes with many or long shaders load sooner on every start. Nothing about the compiled shaders changes.
+- Path tracing: where the only gas is a waterfall's mist, the simulated smoke's code is left out of the shaders, a sixth of the ray generation shader. `rendering/pathtracing/simulated_gas_elision` turns it off.
+- Forward+: a view that needs normals for nothing but ambient occlusion rebuilds them from its depth, so no material runs a second time for them (`rendering/forward_clustered/ssao_normals_from_depth`, on).
+- `rendering/streaming/geometry_pool_mb` at `0` takes a twenty-fourth of the video memory budget (it was a forty-eighth), so a large landscape keeps its detail.
+- Path tracing: haze lit by the sun sends no shadow ray from points above everything that could shade them, with the same picture to the bit. `rendering/pathtracing/sun_clearance_map` turns it off.
+- GrassField3D, VegetationField3D: a change of the trample map redraws the kept sun shadows of the plants and grass tiles near the texels that changed, and no longer those of every plant within the rect round all of them (the whole map, each frame, when walking beside water). New performance counter `plants_pressed_anew`.
+- Path tracing: walking through planted ground costs the processor less. Places that plants give up in the kept list of traced objects are used again instead of the whole list being written anew, and only the plant jobs that changed are sent to the graphics card.
+- Path tracer: whether the camera is under water is found once a frame, not by every pixel (`rendering/pathtracing/camera_medium_once`).
+- Path tracer: indirect light under water ends in the radiance cache where caustics fall, too (`rendering/pathtracing/radiance_cache_under_caustics`). It is less noisy, and closer to a long reference.
+
+### Improved
+- A `TerrainMaterial3D` writes its shader once after its properties are set, not once for each. Loading or copying one took seconds: on a first start of a large valley, 49 s went to the copy that `GroundSurface3D` draws round the character.
+
 ## v0.1.2 (2026-12-29)
 
 ### Fixed

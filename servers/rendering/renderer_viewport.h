@@ -76,6 +76,13 @@ public:
 
 		RSE::ViewportMSAA msaa_2d = RSE::VIEWPORT_MSAA_DISABLED;
 		RSE::ViewportMSAA msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
+		// What the 3D buffers are configured with, and whether the settings ask for something else that isn't ready yet.
+		struct Settings3D {
+			RSE::ViewportMSAA msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
+			RSE::ViewportScaling3DMode scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
+			float scaling_3d_scale = 1.0;
+		} settings_3d_used;
+		bool settings_3d_held = false;
 		RSE::ViewportScreenSpaceAA screen_space_aa = RSE::VIEWPORT_SCREEN_SPACE_AA_DISABLED;
 		bool use_taa = false;
 		bool use_pathtracing = true;
@@ -235,7 +242,9 @@ private:
 	bool _viewport_requires_motion_vectors(Viewport *p_viewport);
 	void _viewport_set_force_motion_vectors(Viewport *p_viewport, bool p_force_motion_vectors);
 	void _snap_dlss_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced);
-	void _configure_3d_render_buffers(Viewport *p_viewport);
+	// p_held: with the settings in use, while the renderer prepares the pipelines the new ones need.
+	void _configure_3d_render_buffers(Viewport *p_viewport, bool p_held = false);
+	static bool _viewport_keeps_drawing(const Viewport *p_viewport);
 	void _update_dynamic_resolution(Viewport *p_viewport, bool p_headset_shows_part);
 	Rect2i _get_headset_part(const Viewport *p_viewport) const;
 	void _draw_3d(Viewport *p_viewport);

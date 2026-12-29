@@ -1009,7 +1009,7 @@
 			[b]Note:[/b] A frame stays up for whole refreshes, so an [member Engine.max_fps] that is not a whole part of the screen's rate gives the next lower one that is: 45 becomes 40 on a 120 Hz screen and 30 on a 60 Hz one.
 		</member>
 		<member name="display/window/frame_pacing/ios/steady_frame_rate" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a project on iPhone or iPad that can't hold the screen's fastest refresh rate moves to the fastest one it can hold evenly, and back up when it can. On an iPhone with a 120 Hz screen these are 120, 80, 60, 48, 40 and 30 frames per second, on an iPad 120, 60, 40 and 30, on a 60 Hz screen 60 and 30, all of them under [member Engine.max_fps] if it is set. It judges 2 seconds of frames at a time. Without it, a project between two rates shows frames of uneven length, which looks like stutter. Needs the Metal rendering driver; has no effect with the Compatibility renderer, with V-Sync off or in low processor mode.
+			If [code]true[/code], a project on iPhone or iPad that can't hold the screen's fastest refresh rate moves to the fastest one it can hold evenly, and back up when it can. On an iPhone with a 120 Hz screen these are 120, 80, 60, 48, 40 and 30 frames per second, on an iPad 120, 60, 40 and 30, on a 60 Hz screen 60 and 30, all of them under [member Engine.max_fps] if it is set. It judges 2 seconds of frames at a time. The system slows the GPU down while a held rate leaves it idle, so its measured time can hide that a faster rate would fit: the next faster one is therefore tried now and then, at most every 30 seconds where it keeps failing. Without it, a project between two rates shows frames of uneven length, which looks like stutter. Needs the Metal rendering driver; has no effect with the Compatibility renderer, with V-Sync off or in low processor mode.
 		</member>
 		<member name="display/window/handheld/orientation" type="int" setter="" getter="" default="0" keywords="landscape, portrait, sensor, reverse">
 			The default screen orientation to use on mobile devices. See [enum DisplayServer.ScreenOrientation] for possible values.
@@ -3608,6 +3608,7 @@
 		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/atlas_16_bits" type="bool" setter="" getter="" default="true">
 			Use 16 bits for the omni/spot shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
+			A [SpotLight3D] with a range of over about 13 meters is then drawn from a near plane that grows with its range, so that its shadow stays free of bands; casters closer than that plane still cast, but not on each other. On the few devices that cannot clamp depth it is not, and surfaces from about 20 meters from the light on can show bands of shadow: use 32 bits for such lights there.
 		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/max_shadowed_lights" type="int" setter="" getter="" default="0">
 			The shadow budget: at most this many positional lights ([OmniLight3D], [SpotLight3D], [AreaLight3D]) keep a shadow each frame, the most important first (light energy times the light's size on screen, as Unreal's shadow priority and HDRP's maximum shadows on screen). The others shade unshadowed and give their space in the shadow atlas back. At [code]0[/code], every light that fits keeps its shadow, still placed in the atlas most important first, so when the atlas is full it is the least important lights that go without. The path tracer is unaffected: it traces every light's shadow.
@@ -4760,6 +4761,9 @@
 		<member name="rendering/shading/overrides/preserve_front_facing_when_mirrored" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], [code]FRONT_FACING[/code] follows the mesh winding on instances with a negative scale (or seen through a mirrored camera), in both the rasterizer and the path tracer. If [code]false[/code], it follows the on-screen winding, which flips the normals of double-sided and front-culled materials on mirrored instances.
 			[b]Note:[/b] This setting is only read on startup. Only supported by the Forward+ renderer.
+		</member>
+		<member name="rendering/shading/half_resolution/enabled" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Mobile renderer draws the blended surfaces that ask for it ([member BaseMaterial3D.half_resolution], [member SmokeMaterial3D.half_resolution], or [code]render_mode half_resolution[/code] in a shader) at half the pixels each way. Nothing changes in frames without such a surface. Turn it off to compare the picture and the cost; it can be changed while the project runs.
 		</member>
 		<member name="rendering/shading/region_gates" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer compiles an effect of a spatial shader out of a draw none of the effect's regions reaches (see [method RenderingServer.shader_set_region_gate]). The picture is the same; turn it off to compare the cost.

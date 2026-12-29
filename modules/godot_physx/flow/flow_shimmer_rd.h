@@ -31,6 +31,7 @@
 #pragma once
 
 #include "flow_backend.h"
+#include "flow_pipelines_rd.h"
 
 #include "core/math/projection.h"
 #include "core/math/vector2i.h"
@@ -69,6 +70,8 @@ private:
 	bool _ensure(RenderingDevice *p_rd);
 
 public:
+	// For FlowPipelinesRD::request().
+	static void list_passes(LocalVector<FlowPipelinesRD::Pass> &r_passes);
 	// The texture the caller copies the frame into before run() (RGBA16F, storage and sampled).
 	RID get_source_copy(RenderingDevice *p_rd, const Size2i &p_size);
 	// p_color: the frame (rgba16f storage) with the gas composited, after get_source_copy() was filled from

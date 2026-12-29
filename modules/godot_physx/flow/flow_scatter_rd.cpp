@@ -1451,29 +1451,50 @@ constexpr int LIGHT_SIDE = 128; // and each way
 
 constexpr uint32_t PARAMS_WORDS = 16 + 4 + 40 + 4 * 8 + 4 * 5 + 16 * 2 + 4 + 16 + 16 + 16 + 4;
 
-RID compile(RenderingDevice *p_rd, const char *p_source, const char *p_name, bool p_sky_array = false, const char *p_pass_define = nullptr) {
-	Ref<RDShaderFile> file;
-	file.instantiate();
-	String source = String(p_source).replace("@PARAMS_BLOCK@", PARAMS_BLOCK).replace("@DIFFUSE_BLOCK@", DIFFUSE_BLOCK);
+struct PassSource {
+	const char *source;
+	const char *name;
+	const char *define = nullptr;
+};
+const PassSource PASSES[] = {
+	{ SCATTER_SHADER, "light scattering" },
+	{ SCATTER_SHADER, "gas shadow map", "SHADOW_PASS" },
+	{ SCATTER_SHADER, "gas", "DRAW_PASS" },
+	{ SCATTER_SHADER, "gas light", "LIGHT_PASS" },
+	{ OCCUPANCY_SHADER, "gas occupancy" },
+	{ SCATTER_SHADER, "gas glow", "GLOW_PASS" },
+	{ GLOW_MIP_SHADER, "gas glow mips" },
+	{ TEMPORAL_SHADER, "gas over frames" },
+	{ UPSAMPLE_SHADER, "gas upsample" },
+};
+
+FlowPipelinesRD::Pass make_pass(const PassSource &p_pass, bool p_sky_array) {
+	FlowPipelinesRD::Pass pass;
+	pass.name = p_pass.name;
 	String defines = vformat("#define MAX_DIRECTIONAL_LIGHTS %d\n", (int)RendererSceneRender::MAX_DIRECTIONAL_LIGHTS);
 	defines += vformat("#define BRICK %d\n", OCCUPANCY_BRICK);
 	defines += vformat("#define RAMP_POINTS %d\n", (int)FlowBackend::Settings::COLORMAP_POINTS);
-	if (p_sky_array) {
+	if (p_sky_array && p_pass.source == SCATTER_SHADER) {
 		defines += "#define SKY_ARRAY\n";
 	}
-	if (p_pass_define != nullptr) {
-		defines += vformat("#define %s\n", p_pass_define);
+	if (p_pass.define != nullptr) {
+		defines += vformat("#define %s\n", p_pass.define);
 	}
-	source = source.replace("#version 450\n", "#version 450\n" + defines);
-	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, RID(), vformat("PhysXFlow3D: light scattering %s shader failed to compile.", p_name));
-	Ref<RDShaderSPIRV> spirv = file->get_spirv();
-	ERR_FAIL_COND_V(spirv.is_null(), RID());
-	const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);
-	ERR_FAIL_COND_V_MSG(!err.is_empty(), RID(), vformat("PhysXFlow3D: light scattering %s shader: %s", p_name, err));
-	return p_rd->shader_create_from_spirv(file->get_spirv_stages());
+	pass.source = String(p_pass.source).replace("@PARAMS_BLOCK@", PARAMS_BLOCK).replace("@DIFFUSE_BLOCK@", DIFFUSE_BLOCK).replace("#version 450\n", "#version 450\n" + defines);
+	return pass;
+}
+
+bool uses_sky_array() {
+	return RendererSceneRenderRD::get_singleton() != nullptr && RendererSceneRenderRD::get_singleton()->is_using_radiance_octmap_array();
 }
 
 } // namespace
+
+void FlowScatterRD::list_passes(LocalVector<FlowPipelinesRD::Pass> &r_passes) {
+	for (const PassSource &pass : PASSES) {
+		r_passes.push_back(make_pass(pass, uses_sky_array()));
+	}
+}
 
 bool FlowScatterRD::_ensure(RenderingDevice *p_rd) {
 	if (pipeline.is_valid()) {
@@ -1483,43 +1504,28 @@ bool FlowScatterRD::_ensure(RenderingDevice *p_rd) {
 		return false;
 	}
 	failed = true;
-	sky_array = RendererSceneRenderRD::get_singleton() != nullptr && RendererSceneRenderRD::get_singleton()->is_using_radiance_octmap_array();
-	shader = compile(p_rd, SCATTER_SHADER, "scattering", sky_array);
-	ERR_FAIL_COND_V(!shader.is_valid(), false);
-	pipeline = p_rd->compute_pipeline_create(shader);
-	ERR_FAIL_COND_V(!pipeline.is_valid(), false);
-	shadow_shader = compile(p_rd, SCATTER_SHADER, "shadow map", sky_array, "SHADOW_PASS");
-	ERR_FAIL_COND_V(!shadow_shader.is_valid(), false);
-	shadow_pipeline = p_rd->compute_pipeline_create(shadow_shader);
-	ERR_FAIL_COND_V(!shadow_pipeline.is_valid(), false);
-	draw_shader = compile(p_rd, SCATTER_SHADER, "gas", sky_array, "DRAW_PASS");
-	ERR_FAIL_COND_V(!draw_shader.is_valid(), false);
-	draw_pipeline = p_rd->compute_pipeline_create(draw_shader);
-	ERR_FAIL_COND_V(!draw_pipeline.is_valid(), false);
-	light_shader = compile(p_rd, SCATTER_SHADER, "gas light", sky_array, "LIGHT_PASS");
-	ERR_FAIL_COND_V(!light_shader.is_valid(), false);
-	light_pipeline = p_rd->compute_pipeline_create(light_shader);
-	ERR_FAIL_COND_V(!light_pipeline.is_valid(), false);
-	occupancy_shader = compile(p_rd, OCCUPANCY_SHADER, "occupancy");
-	ERR_FAIL_COND_V(!occupancy_shader.is_valid(), false);
-	occupancy_pipeline = p_rd->compute_pipeline_create(occupancy_shader);
-	ERR_FAIL_COND_V(!occupancy_pipeline.is_valid(), false);
-	glow_shader = compile(p_rd, SCATTER_SHADER, "gas glow", sky_array, "GLOW_PASS");
-	ERR_FAIL_COND_V(!glow_shader.is_valid(), false);
-	glow_pipeline = p_rd->compute_pipeline_create(glow_shader);
-	ERR_FAIL_COND_V(!glow_pipeline.is_valid(), false);
-	glow_mip_shader = compile(p_rd, GLOW_MIP_SHADER, "gas glow mips");
-	ERR_FAIL_COND_V(!glow_mip_shader.is_valid(), false);
-	glow_mip_pipeline = p_rd->compute_pipeline_create(glow_mip_shader);
-	ERR_FAIL_COND_V(!glow_mip_pipeline.is_valid(), false);
-	temporal_shader = compile(p_rd, TEMPORAL_SHADER, "temporal");
-	ERR_FAIL_COND_V(!temporal_shader.is_valid(), false);
-	temporal_pipeline = p_rd->compute_pipeline_create(temporal_shader);
-	ERR_FAIL_COND_V(!temporal_pipeline.is_valid(), false);
-	upsample_shader = compile(p_rd, UPSAMPLE_SHADER, "upsample");
-	ERR_FAIL_COND_V(!upsample_shader.is_valid(), false);
-	upsample_pipeline = p_rd->compute_pipeline_create(upsample_shader);
-	ERR_FAIL_COND_V(!upsample_pipeline.is_valid(), false);
+	sky_array = uses_sky_array();
+	// In PASSES' order. They stay in FlowPipelinesRD's table: every viewport's pass takes the same.
+	RID *made[][2] = {
+		{ &shader, &pipeline },
+		{ &shadow_shader, &shadow_pipeline },
+		{ &draw_shader, &draw_pipeline },
+		{ &light_shader, &light_pipeline },
+		{ &occupancy_shader, &occupancy_pipeline },
+		{ &glow_shader, &glow_pipeline },
+		{ &glow_mip_shader, &glow_mip_pipeline },
+		{ &temporal_shader, &temporal_pipeline },
+		{ &upsample_shader, &upsample_pipeline },
+	};
+	static_assert(std_size(made) == std_size(PASSES));
+	for (uint32_t i = std_size(PASSES); i-- > 0;) { // `pipeline`, which says that all are there, last
+		FlowPipelinesRD::Made got;
+		if (!FlowPipelinesRD::from_glsl(p_rd, make_pass(PASSES[i], sky_array), got)) {
+			return false;
+		}
+		*made[i][0] = got.shader;
+		*made[i][1] = got.pipeline;
+	}
 
 	RD::SamplerState linear;
 	linear.mag_filter = RD::SAMPLER_FILTER_LINEAR;
@@ -2224,13 +2230,17 @@ void FlowScatterRD::free(RenderingDevice *p_rd) {
 	}
 	glow_mips.clear();
 	glow_dims = Vector3i();
-	for (RID *r : { &glow_pipeline, &glow_shader, &glow_mip_pipeline, &glow_mip_shader, &glow_texture, &glow_box_buffer }) {
+	for (RID *r : { &glow_texture, &glow_box_buffer }) {
 		if (r->is_valid()) {
 			p_rd->free_rid(*r);
 			*r = RID();
 		}
 	}
-	for (RID *r : { &pipeline, &shader, &upsample_pipeline, &upsample_shader, &scatter_texture, &linear_sampler, &point_sampler, &shadow_sampler, &sky_sampler, &params_buffer, &colour_buffer, &draw_pipeline, &draw_shader, &light_pipeline, &light_shader, &light_grid[0], &light_grid[1], &occupancy_pipeline, &occupancy_shader, &occupancy[0], &occupancy[1], &lights_buffer, &directional_dummy, &shadow_pipeline, &shadow_shader, &sun_slot.box_buffer, &sun_slot.texture, &sky_slot.box_buffer, &sky_slot.texture, &temporal_pipeline, &temporal_shader, &history[0], &history[1], &background_copy }) {
+	// The shaders and pipelines are FlowPipelinesRD's.
+	for (RID *r : { &shader, &pipeline, &shadow_shader, &shadow_pipeline, &draw_shader, &draw_pipeline, &light_shader, &light_pipeline, &occupancy_shader, &occupancy_pipeline, &glow_shader, &glow_pipeline, &glow_mip_shader, &glow_mip_pipeline, &temporal_shader, &temporal_pipeline, &upsample_shader, &upsample_pipeline }) {
+		*r = RID();
+	}
+	for (RID *r : { &scatter_texture, &linear_sampler, &point_sampler, &shadow_sampler, &sky_sampler, &params_buffer, &colour_buffer, &light_grid[0], &light_grid[1], &occupancy[0], &occupancy[1], &lights_buffer, &directional_dummy, &sun_slot.box_buffer, &sun_slot.texture, &sky_slot.box_buffer, &sky_slot.texture, &history[0], &history[1], &background_copy }) {
 		if (r->is_valid()) {
 			p_rd->free_rid(*r);
 			*r = RID();
