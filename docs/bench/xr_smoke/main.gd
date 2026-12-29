@@ -109,7 +109,17 @@ func _ready() -> void:
 	add_child(we)
 	_run.call_deferred()
 
+# Until the pipelines of what was just added or changed are made: Mobile draws a view as it was till then, without the
+# light under skin for example. A minute at most.
+func _pipelines_made() -> void:
+	var clear := 0
+	var until := Time.get_ticks_msec() + 60000
+	while clear < 4 and Time.get_ticks_msec() < until:
+		await RenderingServer.frame_post_draw
+		clear = 0 if RenderingServer.get_rendering_not_ready_reasons() & RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION else clear + 1
+
 func _shot(name: String) -> void:
+	await _pipelines_made()
 	for f in int(_arg("frames", "8")):
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw
