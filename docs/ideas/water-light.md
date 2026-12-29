@@ -49,6 +49,9 @@ A dense ray count over the sea's own spectrum (wind 3.5 m/s, fetch 600 m), contr
 
 A lit pixel goes back down the mirrored ray to the water, reads the map once, blends between the heights, and asks the
 sun's shadow at that point of the water. Ground over the water's level shades that point, so nothing on land catches the light.
+That point may lie beside or behind the camera, where the cascade its depth picks does not reach:
+`sun_visibility_off_screen()` takes the first cascade whose own part of the shadow atlas holds the point, and none means lit.
+It is asked where the sun's ray passes the wind waves' crests, or the path tracer's ray would start inside a wave.
 
 ## Cost
 
@@ -60,7 +63,7 @@ Counted with Arm's offline compiler, not timed on a phone yet:
 | map, cycles a vertex (load/store), a pixel | 3 + 3, 1 | 3, 0.22 |
 | blur, cycles a texel, each way | 2 | 2 |
 | mip levels, cycles a 2 x 2 block | 25 | 25 |
-| **a lit pixel** (map read, sun's shadow at the water) | up to 2.6 | up to 0.84 |
+| **a lit pixel** (map read, sun's shadow at the water) | up to 4.6 | up to 1.7 |
 
 - The map is about 2.5 million cycles on the G68, some 0.65 ms, and does not grow with the screen.
 - The slopes first took 400 cycles a point: 48 waves in registers spilled to memory. Waves packed two to a vector, and a loop that
@@ -77,11 +80,13 @@ The path tracer's photons only find light bent into water; light mirrored up was
 
 - The pattern is a patch of the sea, not the waves drawn at that spot. Wakes and splashes do not bend it.
 - What stands between the water and the lit surface does not shade the light.
-- The first water that turns it on has the light; a second one sends none.
+- The first water that turns it on has the light; a second one sends none, until the first is hidden or switched off.
+- Path traced, a swell higher than the wind waves can dim the light: the ray to the sun may pass through its crest.
 - Faces see it by their geometric normal, not their normal map.
 
 ## Test
 
 `docs/bench/water_light` (`-- --test`): a wall in the sea. The light is within 25% of the closed form at four heights
 (measured: 1 to 6% over it on Mobile and Forward+, 2% under to 8% over path traced), the pattern softens with height, a slab over the water shades its share of the wall, off
-leaves nothing. With `--pt` a software driver builds shaders for ten minutes first.
+leaves nothing. Then the camera goes so near the wall that the water which lights it is behind it, and a second water takes
+the light when the first is hidden. `--far` does it all a kilometre from the world's middle. With `--pt` a software driver builds shaders for ten minutes first.

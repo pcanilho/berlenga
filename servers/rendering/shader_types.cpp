@@ -460,6 +460,9 @@ ShaderTypes::ShaderTypes() {
 		func.return_type = ShaderLanguage::TYPE_VEC3;
 		shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].stage_functions["sun_visibility"] = func;
 		shader_modes[RSE::SHADER_SPATIAL].functions["light"].stage_functions["sun_visibility"] = func;
+		// The same for a point that may lie beside or behind the camera: any cascade that covers it answers.
+		shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].stage_functions["sun_visibility_off_screen"] = func;
+		shader_modes[RSE::SHADER_SPATIAL].functions["light"].stage_functions["sun_visibility_off_screen"] = func;
 	}
 
 	{

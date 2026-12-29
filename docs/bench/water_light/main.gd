@@ -6,7 +6,8 @@
 #   --sun=20     the sun's height in degrees
 #   --wind=3.5   m/s
 #   --custom     the wall is a ShaderMaterial with BaseMaterial3D.get_water_light_shader_code()
-#   --pt         path traced (Forward+)
+#   --pt         path traced (Forward+), the water in the way of the rays as in a game
+#   --far        everything stands a kilometre from the world's middle
 #   --out=DIR    stills, without and with the light
 extends Node3D
 
@@ -22,6 +23,8 @@ var failed := 0
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		args[a.get_slice("=", 0).trim_prefix("--")] = a.get_slice("=", 1)
+	if args.has("far"):
+		position = Vector3(1000, 0, -700)
 	_build()
 	_run()
 
@@ -85,10 +88,15 @@ void fragment() {
 	_box(Vector3(3, 0.3, LAND), Vector3(4.5, 0.25, LAND * 0.5 + 0.01), StandardMaterial3D.new()) # over the water, right
 	add_child(cam)
 	cam.fov = 2.0 * rad_to_deg(atan(3.5 / 20.0)) # 7 m of the wall
-	cam.look_at_from_position(Vector3(0, 3.5, 20), Vector3(0, 3.5, 0))
-	if args.has("test"): # the sea's own shader takes a minute to build, and the light does not need it drawn
+	_look(Vector3(0, 3.5, 20), 3.5)
+	if args.has("test") and not args.has("pt"): # the sea's own shader takes a minute to build, and the light does not need it drawn
 		cam.cull_mask = 1
 	cam.current = true
+
+
+# Straight at the wall, at a height.
+func _look(p_from: Vector3, p_height: float) -> void:
+	cam.look_at_from_position(position + p_from, position + Vector3(p_from.x, p_height, 0))
 
 
 func _shot(p_name: String) -> Image:
@@ -150,7 +158,7 @@ func _run() -> void:
 	var start := Time.get_ticks_msec()
 	for i in 20:
 		await get_tree().process_frame
-	if args.has("test"):
+	if args.has("test") and not args.has("pt"):
 		for m: MeshInstance3D in water.find_children("*", "MeshInstance3D", true, false):
 			m.layers = 2
 	while not args.has("test") and not water.is_shader_ready() and Time.get_ticks_msec() - start < 100000:
@@ -186,5 +194,68 @@ func _run() -> void:
 	water.reflected_light_enabled = false
 	var gone := await _shot("gone")
 	_check("switched off, no light is left", _added(gone, off, -5.5, 5.5, 0.4, 6.5).x < 0.01 * full, _added(gone, off, -5.5, 5.5, 0.4, 6.5).x / full)
+	if not args.has("pt"):
+		await _near_test(full)
+		await _two_waters_test(full)
 	print("%d failed" % failed)
 	get_tree().quit(1 if failed else 0)
+
+
+# The camera so near the wall that the water which lights it lies behind the camera: its shade must hold there too.
+func _near_test(p_full: float) -> void:
+	var fov := cam.fov
+	cam.fov = 60.0
+	var shown: Array[Image] = []
+	for x: float in [-2.0, 4.5]:
+		_look(Vector3(x, 1.4, 1.0), 1.4)
+		water.reflected_light_enabled = false
+		var off := await _shot("near_off_%d" % shown.size())
+		water.reflected_light_enabled = true
+		for i in 6:
+			await get_tree().process_frame
+		var on := await _shot("near_on_%d" % shown.size())
+		shown.append(on)
+		var sum := 0.0
+		var n := 0
+		for y in range(on.get_height() / 4, on.get_height() * 3 / 4):
+			for px in range(on.get_width() * 3 / 8, on.get_width() * 5 / 8):
+				sum += on.get_pixel(px, y).g - off.get_pixel(px, y).g
+				n += 1
+		var share := sum / n / p_full
+		if x < 0.0:
+			_check("water behind the camera lights the wall (0.7 to 1.3)", absf(share - 1.0) < 0.3, share)
+		else:
+			_check("a slab behind the camera still shades it", share < 0.05, share)
+	cam.fov = fov
+	_look(Vector3(0, 3.5, 20), 3.5)
+
+
+# A hidden water lets another one light the wall, and gets it back.
+func _two_waters_test(p_full: float) -> void:
+	var other := PhysXWaterSurface3D.new()
+	other.domain_size = Vector2(60, 60)
+	other.grid_resolution = 64
+	other.depth = 5.0
+	other.fetch = 600.0
+	other.wind_speed = water.wind_speed
+	other.caustics_enabled = false
+	other.position = Vector3(200, 0, 0) # lights nothing here
+	add_child(other)
+	for m: MeshInstance3D in other.find_children("*", "MeshInstance3D", true, false):
+		m.layers = 2
+	water.reflected_light_enabled = false
+	var off := await _shot("two_off")
+	other.reflected_light_enabled = true
+	for i in 3:
+		await get_tree().process_frame
+	water.reflected_light_enabled = true
+	for i in 10:
+		await get_tree().process_frame
+	var theirs := await _shot("two_other")
+	_check("the other water has the light, far from the wall", absf(_added(theirs, off, -5.5, 1.5, 1.0, 5.0).x) < 0.01 * p_full, _added(theirs, off, -5.5, 1.5, 1.0, 5.0).x / p_full)
+	other.visible = false
+	for i in 10:
+		await get_tree().process_frame
+	var ours := await _shot("two_ours")
+	var share := _added(ours, off, -5.5, 1.5, 1.0, 5.0).x / p_full
+	_check("hidden, it lets this one light the wall", absf(share - 1.0) < 0.25, share)

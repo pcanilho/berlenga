@@ -184,7 +184,7 @@ struct DirectionalLightData {
 	uint mask;
 	float softshadow_angle;
 	float soft_shadow_scale;
-	bool blend_splits;
+	uint blend_splits;
 	float shadow_opacity;
 	float fade_from;
 	float fade_to;

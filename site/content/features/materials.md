@@ -55,6 +55,7 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 - Textures filter like raster (ray cones, anisotropic).
 - Even, tinted glass shadows.
 - `sun_visibility(world_position)` in spatial shaders returns the sun's shadow and cloud shadow at any point, as a 0 to 1 colour (raster, Forward+ and Mobile).
+- `sun_visibility_off_screen(world_position)` does the same for points beside or behind the camera.
 - `sun_direction()` in spatial shaders gives the sun's world-space direction, and the fragment output `SUN_SHADOW` multiplies the sun's shadow (raster, Forward+ and Mobile).
 - `GROUND_BOUNCE` and `GROUND_SUN` in `fragment()` give a surface the light the ground round it reflects: the ground's albedo and share of the view, and the sun's share on it. `SKY_VISIBILITY` hides the sky's ambient light alone and leaves global illumination, lightmaps and probes as they are (raster, Forward+ and Mobile).
 - `OPAQUE_PREPASS_THRESHOLD` in `fragment()` picks which fragments of a `depth_prepass_alpha` material write depth (default 0.99), in all three renderers.

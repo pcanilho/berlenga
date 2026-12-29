@@ -239,7 +239,7 @@ private:
 		uint32_t mask;
 		float softshadow_angle;
 		float soft_shadow_scale;
-		uint32_t blend_splits;
+		uint32_t blend_splits; // Bit 0: on. The rest: the cascades' cells in the shadow atlas, see light_data_inc.glsl.
 		float shadow_opacity;
 		float fade_from;
 		float fade_to;
@@ -1020,7 +1020,7 @@ public:
 	uint32_t get_directional_light_blend_splits(uint32_t p_directional_light_count) const {
 		uint32_t blend_splits = 0;
 		for (uint32_t i = 0; i < p_directional_light_count; i++) {
-			if (directional_lights[i].blend_splits) {
+			if (directional_lights[i].blend_splits & 1U) {
 				blend_splits |= 1U << i;
 			}
 		}

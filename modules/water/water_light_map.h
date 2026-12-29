@@ -73,7 +73,8 @@ public:
 
 	// Every drawn frame, main thread. p_sun: the way the sun's light travels. p_light: what a white surface facing the
 	// sun sends back of it. p_bounds: where the water is (world xz).
-	void update(const Sea &p_sea, double p_time, const Vector3 &p_sun, const Color &p_light, float p_level, const Rect2 &p_bounds, RID p_scenario);
+	// p_crest: how high its wind waves reach over the level (m); a swell is too long to stand in a low sun's way.
+	void update(const Sea &p_sea, double p_time, const Vector3 &p_sun, const Color &p_light, float p_level, const Rect2 &p_bounds, float p_crest, RID p_scenario);
 	void clear(); // gives the global uniforms back, and the map
 
 	~WaterLightMap() { clear(); }
@@ -94,7 +95,7 @@ private:
 	float mean_square_slope = 0.0f;
 	double last_time = -1.0;
 	Vector3 last_sun;
-	Vector4 sent_sun, sent_light, sent_bounds;
+	Vector4 sent_sun, sent_light, sent_bounds, sent_crest;
 	bool map_sent = false;
 
 	void _draw_waves();

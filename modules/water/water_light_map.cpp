@@ -357,7 +357,7 @@ void WaterLightMap::_send(const StringName &p_name, const Vector4 &p_value, Vect
 	}
 }
 
-void WaterLightMap::update(const Sea &p_sea, double p_time, const Vector3 &p_sun, const Color &p_light, float p_level, const Rect2 &p_bounds, RID p_scenario) {
+void WaterLightMap::update(const Sea &p_sea, double p_time, const Vector3 &p_sun, const Color &p_light, float p_level, const Rect2 &p_bounds, float p_crest, RID p_scenario) {
 	if (RD::get_singleton() == nullptr || (owner != nullptr && owner != this)) {
 		return; // Compatibility, or another water's light is shown
 	}
@@ -413,6 +413,7 @@ void WaterLightMap::update(const Sea &p_sea, double p_time, const Vector3 &p_sun
 	const Vector2 half = p_bounds.size * 0.5f;
 	const Vector2 middle = p_bounds.position + half;
 	_send(SNAME("water_light_bounds"), Vector4(middle.x, middle.y, half.x, half.y), sent_bounds);
+	_send(SNAME("water_light_crest"), Vector4(p_crest, 0, 0, 0), sent_crest);
 	_send(SNAME("water_light_ray"), Vector4(p_sun.x, up, p_sun.z, p_level), sent_sun);
 	_send(SNAME("water_light_sun_light"), Vector4(p_light.r, p_light.g, p_light.b, flux), sent_light);
 }
@@ -430,6 +431,8 @@ void WaterLightMap::clear() {
 			rs->global_shader_parameter_set(SNAME("water_light_map"), RID());
 		}
 	}
+	// Another water may send its own before this one is back.
+	sent_sun = sent_light = sent_bounds = sent_crest = Vector4();
 	map_sent = false;
 	last_time = -1.0;
 	if (gpu.is_valid()) {

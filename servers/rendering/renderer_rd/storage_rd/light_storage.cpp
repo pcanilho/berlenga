@@ -1237,6 +1237,20 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 					int limit = smode == RSE::LIGHT_DIRECTIONAL_SHADOW_ORTHOGONAL ? 0 : (smode == RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_2_SPLITS ? 1 : 3);
 					light_data.blend_splits = (smode != RSE::LIGHT_DIRECTIONAL_SHADOW_ORTHOGONAL) && light->directional_blend_splits;
+					{
+						// Every cascade is one cell of the atlas cut into 1, 2, 4 or 8 columns and rows: bits 1 to 2 and 3 to 4
+						// hold those counts' logarithms, then six bits a cascade its column and row.
+						const Size2 cell = light_instance->cascade_rects[directional_shadow.view][0].size;
+						if (cell.x > 0.0 && cell.y > 0.0) {
+							const uint32_t columns = CLAMP(int(Math::round(1.0 / cell.x)), 1, 8);
+							const uint32_t rows = CLAMP(int(Math::round(1.0 / cell.y)), 1, 8);
+							light_data.blend_splits |= uint32_t(Math::get_shift_from_power_of_2(columns)) << 1 | uint32_t(Math::get_shift_from_power_of_2(rows)) << 3;
+							for (int j = 0; j <= limit; j++) {
+								const Point2 at = light_instance->cascade_rects[directional_shadow.view][j].position;
+								light_data.blend_splits |= ((uint32_t(Math::round(at.x * columns)) & 7) | (uint32_t(Math::round(at.y * rows)) & 7) << 3) << (5 + 6 * j);
+							}
+						}
+					}
 					for (int j = 0; j < 4; j++) {
 						Rect2 atlas_rect = light_instance->cascade_rects[directional_shadow.view][j];
 						Projection correction;

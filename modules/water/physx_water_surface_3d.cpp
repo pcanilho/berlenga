@@ -9643,6 +9643,10 @@ void PhysXWaterSurface3D::_update_reflected_light() {
 	if (!reflected_light_enabled) {
 		return;
 	}
+	if (!is_visible_in_tree()) {
+		reflected_light.clear(); // another water may have the light meanwhile
+		return;
+	}
 	WaterLightMap::Sea sea;
 	sea.wind_speed = wind_speed;
 	sea.wind_direction = wind_direction;
@@ -9651,7 +9655,7 @@ void PhysXWaterSurface3D::_update_reflected_light() {
 	sea.depth = depth;
 	Vector3 travel(0, -1, 0);
 	Color light(0, 0, 0);
-	const DirectionalLight3D *sun = is_visible_in_tree() ? raster_reflection_state.find_sun(this) : nullptr;
+	const DirectionalLight3D *sun = raster_reflection_state.find_sun(this);
 	if (sun != nullptr && sun->is_visible_in_tree()) {
 		travel = -sun->get_global_transform().basis.get_column(2).normalized();
 		float energy = sun->get_param(Light3D::PARAM_ENERGY) * reflected_light_energy;
@@ -9665,7 +9669,7 @@ void PhysXWaterSurface3D::_update_reflected_light() {
 	}
 	const Vector2 size = _open_beyond() ? Vector2(render_extent, render_extent) : domain_size;
 	const Ref<World3D> world = get_world_3d();
-	reflected_light.update(sea, water_time, travel, light, get_global_position().y + _level(), Rect2(grid_center - size * 0.5f, size), world.is_valid() ? world->get_scenario() : RID());
+	reflected_light.update(sea, water_time, travel, light, get_global_position().y + _level(), Rect2(grid_center - size * 0.5f, size), Math::SQRT2 * _shore_wind_sea_height(), world.is_valid() ? world->get_scenario() : RID());
 }
 
 void PhysXWaterSurface3D::set_caustics_enabled(bool p_enabled) {
