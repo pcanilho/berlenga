@@ -350,6 +350,14 @@ private:
 	ObjectID attached_world;
 	void _step(double p_delta);
 	void _gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds, LocalVector<ObjectID> *r_ids = nullptr);
+	struct HeldEmitter {
+		FlowBackend::Emitter emitter;
+		double owed = 0.0; // s it emitted while the pipelines were made
+		double run = 0.0; // s it has emitted since
+		bool seen = false;
+	};
+	HashMap<ObjectID, HeldEmitter> held_emitters;
+	void _hold_emitters(double p_delta, bool p_waiting, const LocalVector<ObjectID> &p_ids, LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds);
 	void _gather_colliders(const AABB &p_region, LocalVector<FlowBackend::Emitter> &r_emitters, float p_delta);
 	void _push_shape(PhysicsServer3D *p_ps, const RID &p_body, const RID &p_shape, const Transform3D &p_xform, float p_delta);
 	void _gather_light(Vector3 &r_direction, Color &r_color, Color &r_ambient);

@@ -156,7 +156,7 @@ bool find_or_make(RenderingDevice *p_rd, uint64_t p_key, const String &p_name, b
 	}
 	if (!at_work) {
 		late++; // A frame waited for it.
-		print_verbose(vformat("PhysXFlow3D: pipeline %016x (%s) made in %.1f ms while a frame waited.", p_key, p_name, (OS::get_singleton()->get_ticks_usec() - start) / 1000.0));
+		print_verbose(vformat("PhysXFlow3D: pipeline %s (%s) made in %.1f ms while a frame waited.", String::num_uint64(p_key, 16), p_name, (OS::get_singleton()->get_ticks_usec() - start) / 1000.0));
 	}
 	return ok;
 }
@@ -227,7 +227,8 @@ Made make_own(RenderingDevice *p_rd, const Vector<uint8_t> &p_spirv) {
 }
 
 void request() {
-	if (requested || !GLOBAL_GET("physics/physx_3d/flow/background_pipelines") || !Engine::get_singleton()->get_write_movie_path().is_empty()) {
+	// At a fixed frame rate (movies, benches) time stands still while a frame waits, and every run must be the same.
+	if (requested || !GLOBAL_GET("physics/physx_3d/flow/background_pipelines") || Engine::get_singleton()->is_frame_rate_fixed()) {
 		return;
 	}
 	RenderingDevice *rd = RenderingServer::get_singleton() != nullptr ? RenderingServer::get_singleton()->get_rendering_device() : nullptr;

@@ -792,6 +792,51 @@ void PhysXFlow3D::_gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters
 	}
 }
 
+// What was emitted while the pipelines were made comes after: an emitter that stops goes on for as long as it was held,
+// so an explosion's one second of smoke is late, not lost. One that lives on after the start owes nothing.
+void PhysXFlow3D::_hold_emitters(double p_delta, bool p_waiting, const LocalVector<ObjectID> &p_ids, LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds) {
+	constexpr double MOST = 2.0; // s
+	constexpr double STEP = 1.0 / 30.0; // one long frame is still one step of the gas
+	const uint32_t count = MIN(p_ids.size(), r_emitters.size());
+	for (uint32_t i = 0; i < count; i++) {
+		HeldEmitter *held = held_emitters.getptr(p_ids[i]);
+		if (held == nullptr) {
+			if (!p_waiting) {
+				continue;
+			}
+			held = &held_emitters.insert(p_ids[i], HeldEmitter())->value;
+		}
+		held->emitter = r_emitters[i];
+		held->seen = true;
+		if (p_waiting) {
+			held->owed = MIN(held->owed + p_delta, MOST);
+		} else {
+			held->run += MIN(p_delta, STEP);
+		}
+	}
+	LocalVector<ObjectID> done;
+	for (KeyValue<ObjectID, HeldEmitter> &E : held_emitters) {
+		HeldEmitter &held = E.value;
+		const bool seen = held.seen;
+		held.seen = false;
+		if (p_waiting) {
+			continue;
+		}
+		if (held.run > MOST || (!seen && held.owed <= 0.0)) {
+			done.push_back(E.key);
+		} else if (!seen) {
+			held.owed -= MIN(p_delta, STEP);
+			const float *at = held.emitter.origin;
+			const AABB there = AABB(Vector3(at[0], at[1], at[2]), Vector3());
+			r_emitter_bounds = r_emitters.is_empty() ? there : r_emitter_bounds.merge(there);
+			r_emitters.push_back(held.emitter);
+		}
+	}
+	for (const ObjectID &id : done) {
+		held_emitters.erase(id);
+	}
+}
+
 void PhysXFlow3D::_gather_colliders(const AABB &p_region, LocalVector<FlowBackend::Emitter> &r_emitters, float p_delta) {
 	bool dynamic_near = false;
 	if (!collide_with_bodies || get_world_3d().is_null() || !p_region.has_volume()) {
@@ -1696,12 +1741,17 @@ void PhysXFlow3D::_step(double p_delta) {
 	}
 	LocalVector<FlowBackend::Emitter> emitters;
 	AABB emitter_bounds;
-	_gather_emitters(emitters, emitter_bounds);
+	LocalVector<ObjectID> emitter_ids;
+	_gather_emitters(emitters, emitter_bounds, &emitter_ids);
+	const bool waiting = released && !FlowPipelinesRD::is_ready();
+	if (waiting || !held_emitters.is_empty()) {
+		_hold_emitters(p_delta, waiting, emitter_ids, emitters, emitter_bounds);
+	}
 	if (released) {
 		if (emitters.is_empty() && !start_wanted) {
 			return; // no grid, and nothing that needs one
 		}
-		if (!FlowPipelinesRD::is_ready()) {
+		if (waiting) {
 			return; // no gas until its pipelines are there: made in the first step, they would hold the frame
 		}
 		// The first emitter since the grid was released (or the node entered the world): make it again.
@@ -1944,6 +1994,7 @@ void PhysXFlow3D::prepare_pipelines() {
 }
 
 void PhysXFlow3D::clear_gas() {
+	held_emitters.clear();
 	if (puffs != nullptr) {
 		puffs->clear();
 	}
@@ -2145,6 +2196,7 @@ void PhysXFlow3D::_notification(int p_what) {
 			_stop();
 			released = false;
 			start_wanted = false;
+			held_emitters.clear();
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			// Once per frame, as Flow is meant to be driven: its own fixed-rate
