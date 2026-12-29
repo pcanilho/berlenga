@@ -259,7 +259,7 @@ constexpr float SHORTEST_WAVE = 0.3f; // m: shorter ones a harbour's surface fil
 constexpr double G = 9.81;
 
 // The patch lies turned over the water, so its repeats do not line up with quays and hulls built along the axes. The
-// receiving shader (BaseMaterial3D::get_water_light_functions_code()) turns the same way.
+// receiving shader (BaseMaterial3D::get_water_light_shader_code()) turns the same way.
 Vector2 to_patch(const Vector2 &p_v) {
 	return Vector2(0.8f * p_v.x - 0.6f * p_v.y, 0.6f * p_v.x + 0.8f * p_v.y);
 }
