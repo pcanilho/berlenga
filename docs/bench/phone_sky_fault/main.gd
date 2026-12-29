@@ -16,15 +16,24 @@ const CODE := {
 }
 # Name to uniforms, each back at its default afterwards.
 const SETTINGS := {
-	"cost_total": {"cloud_debug_cost": 1.0},
-	"cost_kinds": {"cloud_debug_cost": 2.0},
 	"steps_32": {"cloud_steps": 32},
 	"near_light_off": {"cloud_light_near": 0.0},
 	"sky_probes_off": {"cloud_sky_occlusion_reach": 0.0},
 	"light_budget_8": {"cloud_light_budget": 8.0},
 	"sample_budget_32": {"cloud_sample_budget": 32.0},
 	"refine_half": {"cloud_refine": 0.5},
+	"cost_total": {"cloud_debug_cost": 1.0},
+	"cost_kinds": {"cloud_debug_cost": 2.0},
 }
+const FAIR := [
+	["k < 2; k++", "k < 0; k++"],
+	["uniform int cloud_storm_count = 0;", "const int cloud_storm_count = 0;"],
+	["uniform float cloud_mid_cover = 0.0;", "const float cloud_mid_cover = 0.0;"],
+	["uniform float cloud_high_cover = 0.0;", "const float cloud_high_cover = 0.0;"],
+	["vec4 con = march_contrails(cam, rd, sun_dir, sun_high, ambient_top, p_pixel, d_con);", "vec4 con = vec4(0.0, 0.0, 0.0, 1.0);\n	d_con = 0.0;"],
+	["uniform int town_count = 0;", "const int town_count = 0;"],
+	["uniform int cloud_light_count = 0;", "const int cloud_light_count = 0;"],
+]
 
 var _material: ShaderMaterial
 
@@ -61,6 +70,13 @@ func _ready() -> void:
 	await _measure("base_again")
 	var shader := _material.shader
 	var code := shader.code
+	# The fair sky's cumulus alone: no waves, storms, sheets, contrails, towns or lamps in the program.
+	var small := code
+	for pair: Array in FAIR:
+		check(small.contains(pair[0]), "fair_sky: the text is in the shader")
+		small = small.replace(pair[0], pair[1])
+	shader.code = small
+	await _measure("fair_sky")
 	for key: String in CODE:
 		check(code.contains(CODE[key][0]), "%s: the text is in the shader" % key)
 		shader.code = code.replace(CODE[key][0], CODE[key][1])
