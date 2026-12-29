@@ -13330,6 +13330,16 @@ void RenderForwardClustered::enable_features(BitField<FeatureBits> p_feature_bit
 
 	if (p_feature_bits.has_flag(FEATURE_ADVANCED_BIT)) {
 		scene_shader.enable_advanced_shader_group(p_feature_bits.has_flag(FEATURE_MULTIVIEW_BIT));
+		// What _render_scene() enables by these settings, for the shader baker: with temporal upscaling or motion vectors,
+		// then with ambient occlusion or normals where plants are culled on the GPU.
+		if (scene_shader.depth_prepass_enabled && bool(GLOBAL_GET("rendering/gpu_driven/prepass_motion_vectors"))) {
+			scene_shader.enable_prepass_motion_shader_group();
+		}
+		const bool resolve = bool(GLOBAL_GET("rendering/forward_clustered/visibility_resolve")) || bool(GLOBAL_GET("rendering/forward_clustered/visibility_resolve_multimesh"));
+		if (resolve || (bool(GLOBAL_GET("rendering/gpu_driven/visible_record_filter")) && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_culling")))) {
+			scene_shader.enable_visibility_ids_shader_group();
+			scene_shader.enable_depth_visibility_ids_shader_group(true);
+		}
 	}
 
 	if (p_feature_bits.has_flag(FEATURE_VRS_BIT)) {
