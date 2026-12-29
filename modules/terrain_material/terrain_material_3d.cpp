@@ -381,48 +381,6 @@ TmRdNear tm_rd_near(vec3 p) {
 }
 )";
 
-// The warp of the stones' cells: three noises, each two texels that stay the same over a cell of about a metre. Held packed,
-// as they lie in the table: nine numbers through the march, where the hashes' corners and cells are 33.
-static const char *tm_rd_warp_table_code = R"(struct TmRdWarp {
-	uvec3 cell; // the texel of each noise
-	uvec3 lo;
-	uvec3 hi;
-};
-TmRdWarp tm_rd_warp_none() {
-	TmRdWarp c;
-	c.cell = uvec3(0xffffffffu); // no texel
-	c.lo = c.hi = uvec3(0u);
-	return c;
-}
-uint tm_rd_warp_cell(vec3 i) {
-	ivec3 q = ivec3(i);
-	uvec2 cell = uvec2((q.xz + q.y * ivec2(37, 178)) & ivec2(511));
-	return cell.x | (cell.y << 16u);
-}
-uvec2 tm_rd_warp_texels(uint cell) {
-	ivec2 at = ivec2(int(cell & 0xffffu) * 2, int(cell >> 16u));
-	return uvec2(packUnorm4x8(texelFetch(tm_vn_table, at, 0)), packUnorm4x8(texelFetch(tm_vn_table, at + ivec2(1, 0), 0)));
-}
-float tm_rd_corners(uint lo, uint hi, vec3 f) { // as tm_vn()
-	f = f * f * (3.0 - 2.0 * f);
-	vec4 h = mix(unpackUnorm4x8(lo), unpackUnorm4x8(hi), f.y);
-	vec2 e = mix(h.xy, h.zw, f.z);
-	return mix(e.x, e.y, f.x);
-}
-vec3 tm_rd_stone_warp(vec3 q, inout TmRdWarp c) {
-	vec3 a0 = q * 0.37, a1 = q * 0.41 + 5.0, a2 = q * 0.33 + 9.0;
-	vec3 i0 = floor(a0), i1 = floor(a1), i2 = floor(a2);
-	uvec3 cell = uvec3(tm_rd_warp_cell(i0), tm_rd_warp_cell(i1), tm_rd_warp_cell(i2));
-	if (cell != c.cell) {
-		c.cell = cell;
-		uvec2 t0 = tm_rd_warp_texels(cell.x), t1 = tm_rd_warp_texels(cell.y), t2 = tm_rd_warp_texels(cell.z);
-		c.lo = uvec3(t0.x, t1.x, t2.x);
-		c.hi = uvec3(t0.y, t1.y, t2.y);
-	}
-	return (vec3(tm_rd_corners(c.lo.x, c.hi.x, a0 - i0), tm_rd_corners(c.lo.y, c.hi.y, a1 - i1), tm_rd_corners(c.lo.z, c.hi.z, a2 - i2)) - 0.5) * 0.9;
-}
-)";
-
 static Ref<ImageTexture> tm_vn_table;
 static Ref<ImageTexture> tm_near_list;
 
@@ -2850,7 +2808,6 @@ float tm_rd_stone1(vec4 a, vec4 b, float fill, float side, out float se) {
 // The corners of the three noise cells the stones' warp was last read in: lo and hi hold the corners at z and z + 1 (x
 // fastest), one noise a column. A cell is over two stone cells wide and the samples of a pixel lie far closer, so nearly
 // all of them read the corners held instead of hashing 24 again.
-// tm_rd_warp: computed
 struct TmRdWarp {
 	mat3 cell;
 	vec4 lo0;
@@ -2894,7 +2851,6 @@ vec3 tm_rd_stone_warp(vec3 q, inout TmRdWarp c) {
 	}
 	return (vec3(tm_rd_corners(c.lo0, c.hi0, at[0] - cell[0]), tm_rd_corners(c.lo1, c.hi1, at[1] - cell[1]), tm_rd_corners(c.lo2, c.hi2, at[2] - cell[2])) - 0.5) * 0.9;
 }
-// tm_rd_warp: end
 // The chips' cells at q, a warped point in the blocks' cells.
 vec3 tm_rd_chip_cells(vec3 q) {
 	return q * 2.5 + 31.0;
@@ -5682,7 +5638,6 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		_noise_from_table_code(c, "// tm_vn: computed\n", "// tm_vn: end\n", tm_vn_table_code);
 		_noise_from_table_code(c, "// tm_rd_noise: computed\n", "// tm_rd_noise: end\n", "float tm_rd_noise(vec3 p) {\n\treturn tm_vn(p);\n}\n");
 		_noise_from_table_code(c, "// tm_rd_near_cell: computed\n", "// tm_rd_near_cell: end\n", tm_rd_near_cell_table_code);
-		_noise_from_table_code(c, "// tm_rd_warp: computed\n", "// tm_rd_warp: end\n", tm_rd_warp_table_code);
 		_noise_from_table_code(c, "// tm_rd_near: computed\n", "// tm_rd_near: end\n", tm_rd_near_list_code, "CURRENT_RENDERER == RENDERER_FORWARD_PLUS");
 	}
 	if (ground_deform_enabled && _relief_scale_from_map()) {
