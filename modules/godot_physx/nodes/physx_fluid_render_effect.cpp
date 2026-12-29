@@ -708,7 +708,7 @@ void PhysXFluidRenderEffect::attach_world(World3D *p_world) {
 	rs->instance_set_ignore_culling(instance, true);
 	// Hidden until its textures are hooked up (see _update_proxy): until then
 	// they read as Godot's placeholder, a checkerboard over the whole screen.
-	rs->instance_set_visible(instance, false);
+	rs->instance_set_visible(instance, proxies_shown); // True only with them hooked up, by another world's liquid.
 	proxies[p_world->get_instance_id()] = instance;
 }
 
