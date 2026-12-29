@@ -3182,6 +3182,10 @@ void MaterialStorage::ShaderData::set_shadow_inputs(const ShaderCompiler::Genera
 			shadow_inputs.erase(SNAME("camera_cutout"));
 			shadow_inputs.erase(SNAME("camera_cutout_floor"));
 		}
+		// The light water mirrors (BaseMaterial3D::get_water_light_shader_code()): follows the sun and the tide, cuts nothing.
+		for (const StringName &name : { SNAME("water_light_map"), SNAME("water_light_ray"), SNAME("water_light_sun_light"), SNAME("water_light_bounds") }) {
+			shadow_inputs.erase(name);
+		}
 	}
 }
 

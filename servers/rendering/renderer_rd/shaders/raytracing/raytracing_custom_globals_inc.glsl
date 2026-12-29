@@ -133,6 +133,24 @@ float sky_visibility = 1.0; // SKY_VISIBILITY: as GROUND_BOUNCE
 vec3 sun_direction() {
 	return vec3(0.0);
 }
+// sun_visibility(world_position): a ray toward the first light when it is directional, as the raster's shadow map answers.
+// Black in a compute shade kernel (rendering/pathtracing/path_core 2), which can trace nothing.
+vec3 sun_visibility(vec3 p_world) {
+#ifdef RT_STAGE_SHADE
+	return vec3(0.0);
+#else
+#ifdef RT_STAGE_CLOSEST_HIT
+	if (uint(get_rt_param(RT_PARAM_LIGHT_COUNT)) > 0u && lights_get_type(0u) == RT_LIGHT_TYPE_DIRECTIONAL) {
+		RTLightData sun = lights_get(0u);
+		uvec3 at = floatBitsToUint(p_world);
+		uint rng = pcg_hash(at.x ^ pcg_hash(at.y ^ pcg_hash(at.z))); // the path's own random numbers do not move
+		vec3 to_sun = -normalize(sun.position);
+		return lights_shadow_transmittance(sun, p_world + to_sun * 0.01, to_sun, 10000.0, 0xffu, rng);
+	}
+#endif
+	return vec3(1.0);
+#endif
+}
 // relief_sun_direction(): toward the first light when it is directional (the sun the raster's SUN_SHADOW means).
 vec3 relief_sun_direction() {
 #ifdef RT_STAGE_CLOSEST_HIT

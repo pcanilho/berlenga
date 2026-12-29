@@ -32,6 +32,7 @@
 
 #include "water_body_contacts.h"
 #include "water_contact_map.h"
+#include "water_light_map.h"
 #include "water_raster_reflections.h"
 #include "water_settled_shader.h"
 #include "water_solver.h"
@@ -501,6 +502,11 @@ public:
 	// True while the active camera is under the surface (as the last frame drew it).
 	bool is_camera_underwater() const { return underwater_camera_below; }
 
+	// The sunlight the surface mirrors onto hulls, walls and undersides beside it (WaterLightMap).
+	void set_reflected_light_enabled(bool p_enabled);
+	bool is_reflected_light_enabled() const { return reflected_light_enabled; }
+	void set_reflected_light_energy(float p_energy) { reflected_light_energy = MAX(p_energy, 0.0f); }
+	float get_reflected_light_energy() const { return reflected_light_energy; }
 	void set_caustics_enabled(bool p_enabled);
 	bool get_caustics_enabled() const { return caustics_enabled; }
 	void set_caustics_sun_direction(Vector3 p_direction);
@@ -1324,6 +1330,10 @@ private:
 	bool caustics_enabled = true; // a draw pass every frame (the desktop measures and trims it)
 	Vector3 caustics_sun_direction = Vector3(-0.35f, -1.0f, -0.25f);
 	float caustics_reference_depth = 2.5f;
+	bool reflected_light_enabled = false;
+	float reflected_light_energy = 1.0f; // 1: what the water really mirrors
+	WaterLightMap reflected_light;
+	void _update_reflected_light();
 	float foam_shade = 0.8f; // of the sun a full foam cover stops on its way to the bed (the caustics map)
 
 	Vector<float> cached_ripple_height;

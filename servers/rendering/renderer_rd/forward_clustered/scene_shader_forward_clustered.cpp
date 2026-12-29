@@ -281,6 +281,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	discard_only_camera_cutout = uses_discard && RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code);
 	discard_only_bake_or_cutout = uses_discard && (discard_only_camera_cutout || SceneShaderRaytracing::discards_only_raster_passes(code));
 	has_camera_cutout = code.contains("bool camera_cutout_discard(");
+	has_water_light = code.contains("vec3 water_light(vec3 p_world");
 
 	if (version.is_null()) {
 		version = SceneShaderForwardClustered::singleton->shader.version_create(false);
@@ -512,7 +513,7 @@ void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_r
 }
 
 bool SceneShaderForwardClustered::ShaderData::requires_custom_rt_hit_group() const {
-	return uses_msdf || uses_vertex_color || uses_instance_custom;
+	return uses_msdf || uses_vertex_color || uses_instance_custom || has_water_light;
 }
 
 bool SceneShaderForwardClustered::ShaderData::is_animated() const {

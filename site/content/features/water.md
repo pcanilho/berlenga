@@ -38,6 +38,8 @@ share: "ocean-swell.jpg"
 
   *Raster caustics: sunlight focused by the waves lies in a web over the sand of the shallows.*
 
+- **Sunlight off the water** (`PhysXWaterSurface3D.reflected_light_enabled`, `reflected_light_energy`; `BaseMaterial3D.water_light`): the waves throw a moving net of sunlight onto hulls, quay walls and the undersides of bridges, brighter the lower the sun.
+
 - **Caustic cascades** (`rendering/pathtracing/caustics_cascades`): sun caustics out to 256 m, near lines unchanged.
 - **Water rests unseen** (`physics/physx_3d/water/rest_when_unseen`): on Forward+ and path traced, a sea or lake that nothing sees, reads or stirs steps less often, and shows the waves of its own frame when it comes back into view.
 

@@ -531,6 +531,11 @@ private:
 		if (wetness_body) {
 			mk.flags |= (1u << 27);
 		}
+		// And water_light under that.
+		static_assert(FLAG_MAX < 27);
+		if (water_light) {
+			mk.flags |= (1u << 26);
+		}
 		// And glaze in the features' top bit.
 		static_assert(FEATURE_MAX < 31);
 		if (glaze) {
@@ -690,6 +695,7 @@ private:
 	bool wetness_canopy = false;
 	bool wetness_moving = false;
 	bool wetness_body = false; // a body's own water (rain, wading) from instance uniform slot 15
+	bool water_light = false; // the sunlight water mirrors onto this surface (PhysXWaterSurface3D.reflected_light_enabled)
 	bool camera_cutout = true;
 	bool wetness_standing_water = true; // puddles in the face's relief from the weather's pooled water
 	float wetness_standing_relief = 8.0f; // mm, lowest to highest point of the relief the water fills
@@ -802,6 +808,8 @@ public:
 	static String get_surface_rain_shader_code();
 	static String get_camera_cutout_functions_code();
 	static String get_camera_cutout_shader_code();
+	// The sunlight water mirrors onto a surface, for BaseMaterial3D's shader and any other.
+	static String get_water_light_shader_code();
 	// Mud on a vehicle's body (docs/ideas/mud.md, stage 3b): the functions, and the instance uniforms PhysXVehicle3D writes.
 	static String get_mud_functions_code();
 
@@ -962,6 +970,8 @@ public:
 	void set_wetness_standing_relief(float p_mm);
 	float get_wetness_standing_relief() const;
 
+	void set_water_light(bool p_enable);
+	bool is_water_light() const;
 	void set_camera_cutout(bool p_enable);
 	bool is_camera_cutout() const;
 

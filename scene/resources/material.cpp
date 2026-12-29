@@ -670,6 +670,12 @@ void BaseMaterial3D::init_shaders() {
 			// sea level and not the generator's mean one (TerrainMaterial3D's soaked beach band).
 			GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/sea_tide", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), cut_floor);
 		}
+		// The sunlight water mirrors onto what stands by it (get_water_light_shader_code(); PhysXWaterSurface3D's
+		// reflected_light_enabled): no light until a water sends some.
+		GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/water_light_map", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), state_map);
+		for (const char *g : { "water_light_ray", "water_light_sun_light", "water_light_bounds" }) {
+			GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, String("shader_globals/") + g, PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), map_rect);
+		}
 		// Its 10 m wind (get_surface_rain_functions_code(); the weather module declares it too).
 		GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/weather_wind_map", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), state_map);
 		// Footsteps and splashes in the ground's standing water (GroundSurface3D): a row of impacts (x, z, age,
@@ -1618,6 +1624,42 @@ void snow_glint_apply_specular(vec3 p_world_pos, vec3 p_geo_normal, float p_foot
 }
 )";
 	return code;
+}
+
+// The sunlight water mirrors onto a surface (docs/ideas/water-light.md): from the point back down the ray that still
+// water mirrors to where it left the water, one read there of the light thrown up (WaterLightMap: its four channels are
+// four heights over the water, blended between), and the sun's shadow at that point of the water, not at the surface.
+// That also keeps the light off what stands on land: the ground over the water's level shades that point.
+String BaseMaterial3D::get_water_light_shader_code() {
+	return R"(
+global uniform sampler2D water_light_map : filter_linear_mipmap, repeat_enable;
+global uniform vec4 water_light_ray; // xyz the way still water mirrors the sunlight, w the water's level (m)
+global uniform vec4 water_light_sun_light; // rgb the sun's light, w the share of it the water mirrors
+global uniform vec4 water_light_bounds; // where the water is: xy its middle (world xz), zw half its size
+
+// The sunlight mirrored by water onto a point with a normal (both in world space): times the albedo, it is EMISSION.
+vec3 water_light(vec3 p_world, vec3 p_normal) {
+	float height = p_world.y - water_light_ray.w;
+	float facing = -dot(p_normal, water_light_ray.xyz);
+	if (water_light_sun_light.w <= 0.0 || height <= 0.0 || facing <= 0.0) {
+		return vec3(0.0);
+	}
+	vec2 from = p_world.xz - water_light_ray.xz * (height / water_light_ray.y);
+	vec2 off = abs(from - water_light_bounds.xy);
+	if (off.x > water_light_bounds.z || off.y > water_light_bounds.w) {
+		return vec3(0.0);
+	}
+	// The map repeats every 8 m, turned so that it does not line up with walls along the axes.
+	vec4 thrown = texture(water_light_map, vec2(0.1 * from.x - 0.075 * from.y, 0.075 * from.x + 0.1 * from.y));
+	// Its channels lie 0.25, 0.71, 2 and 5.7 m over the water; nearer to it and farther off the light evens out.
+	float at = log2(height * 4.0) * (2.0 / 3.0);
+	vec4 share = clamp(1.0 - abs(vec4(0.0, 1.0, 2.0, 3.0) - at), 0.0, 1.0);
+	share.x = at < 0.0 ? height * 4.0 : share.x;
+	share.w = at > 3.0 ? 5.6569 / height : share.w;
+	float light = dot(thrown, share) + water_light_sun_light.w * (1.0 - dot(share, vec4(1.0)));
+	return water_light_sun_light.rgb * (light * facing) * sun_visibility(vec3(from.x, water_light_ray.w, from.y));
+}
+)";
 }
 
 String BaseMaterial3D::get_wetness_shader_code() {
@@ -2974,6 +3016,11 @@ vec4 triplanar_texture(sampler2D p_sampler, vec3 p_weights, vec3 p_triplanar_pos
 		code += get_camera_cutout_functions_code();
 	}
 
+	const bool lit_by_water = water_light && shading_mode != SHADING_MODE_UNSHADED;
+	if (lit_by_water) {
+		code += get_water_light_shader_code();
+	}
+
 	// Generate fragment shader.
 	code += R"(
 void fragment() {)";
@@ -4309,6 +4356,13 @@ void fragment() {)";
 )";
 	}
 
+	if (lit_by_water) {
+		code += R"(
+	// Water Light: Enabled
+	EMISSION += water_light((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz)) * ALBEDO * (1.0 - METALLIC);
+)";
+	}
+
 	code += "}\n";
 
 	// We must create the shader outside the shader_map_mutex to avoid potential deadlocks with
@@ -5480,6 +5534,18 @@ void BaseMaterial3D::set_wetness_canopy(bool p_enable) {
 
 bool BaseMaterial3D::is_wetness_canopy() const {
 	return wetness_canopy;
+}
+
+void BaseMaterial3D::set_water_light(bool p_enable) {
+	if (water_light == p_enable) {
+		return;
+	}
+	water_light = p_enable;
+	_queue_shader_change();
+}
+
+bool BaseMaterial3D::is_water_light() const {
+	return water_light;
 }
 
 void BaseMaterial3D::set_camera_cutout(bool p_enable) {
@@ -7572,6 +7638,7 @@ void BaseMaterial3D::_bind_methods() {
 	ClassDB::bind_static_method("BaseMaterial3D", D_METHOD("get_wetness_shader_code"), &BaseMaterial3D::get_wetness_shader_code);
 	ClassDB::bind_static_method("BaseMaterial3D", D_METHOD("get_snow_shader_code"), &BaseMaterial3D::get_snow_shader_code);
 	ClassDB::bind_static_method("BaseMaterial3D", D_METHOD("get_surface_rain_shader_code"), &BaseMaterial3D::get_surface_rain_shader_code);
+	ClassDB::bind_static_method("BaseMaterial3D", D_METHOD("get_water_light_shader_code"), &BaseMaterial3D::get_water_light_shader_code);
 	ClassDB::bind_static_method("BaseMaterial3D", D_METHOD("get_camera_cutout_shader_code"), &BaseMaterial3D::get_camera_cutout_shader_code);
 	static_assert(sizeof(MaterialKey) == 16, "MaterialKey should be 16 bytes");
 
@@ -7705,6 +7772,8 @@ void BaseMaterial3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_wetness_from_weather"), &BaseMaterial3D::is_wetness_from_weather);
 	ClassDB::bind_method(D_METHOD("set_wetness_canopy", "enable"), &BaseMaterial3D::set_wetness_canopy);
 	ClassDB::bind_method(D_METHOD("is_wetness_canopy"), &BaseMaterial3D::is_wetness_canopy);
+	ClassDB::bind_method(D_METHOD("set_water_light", "enable"), &BaseMaterial3D::set_water_light);
+	ClassDB::bind_method(D_METHOD("is_water_light"), &BaseMaterial3D::is_water_light);
 	ClassDB::bind_method(D_METHOD("set_camera_cutout", "enable"), &BaseMaterial3D::set_camera_cutout);
 	ClassDB::bind_method(D_METHOD("is_camera_cutout"), &BaseMaterial3D::is_camera_cutout);
 	ClassDB::bind_method(D_METHOD("set_wetness_moving", "enable"), &BaseMaterial3D::set_wetness_moving);
@@ -8051,6 +8120,9 @@ void BaseMaterial3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wetness_body"), "set_wetness_body", "is_wetness_body");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wetness_standing_water"), "set_wetness_standing_water", "is_wetness_standing_water");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wetness_standing_relief", PROPERTY_HINT_RANGE, "0,50,0.1,suffix:mm"), "set_wetness_standing_relief", "get_wetness_standing_relief");
+
+	ADD_GROUP("Water Light", "");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "water_light"), "set_water_light", "is_water_light");
 
 	ADD_GROUP("Glaze", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "glaze"), "set_glaze", "is_glaze");
