@@ -100,7 +100,7 @@ static func checks_upscalers() -> bool:
 
 ## The upscalers in the harbour, then in a copy of docs/bench/mobile_upscaling, which also compares still views.
 func _time_upscaling() -> void:
-	_run_progress.text = "Benchmark: the lap is done, comparing the upscalers for a minute"
+	_run_progress.text = "Benchmark: the lap is done, comparing the upscalers for three minutes"
 	await _world.start_over()
 	await _benchmark.settle(_world)
 	_world.autopilot.process_mode = Node.PROCESS_MODE_DISABLED
@@ -116,7 +116,7 @@ func _time_upscaling() -> void:
 		_benchmark.cancelled = false # The lap is complete, so its results are shown.
 		return
 	var upscaling: Node = load("res://app/upscaling/times.gd").new()
-	upscaling.heavy = false # The harbour is heavier.
+	upscaling.modes = PackedStringArray(["off", "gsr1", "gsr2", "metalfx"])
 	add_child(upscaling)
 	_world.hide()
 	await upscaling.run()
