@@ -1,0 +1,114 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Params
+{
+    float4 gravity_dt;
+    float4 origin_dx;
+    int4 res_count;
+    float4 fluid;
+    float4 bmin;
+    float4 bmax;
+    float4 extra;
+    float4 gran;
+    float4 blockp;
+    float4 diffuse_a;
+    float4 diffuse_b;
+    float4 diffuse_c;
+};
+
+struct Blocks
+{
+    uint blocks[1];
+};
+
+struct Particle
+{
+    float4 x_d;
+    float4 v;
+    float4 c0;
+    float4 c1;
+    float4 c2;
+    float4 f0;
+    float4 f1;
+    float4 f2;
+};
+
+struct Particles
+{
+    Particle particles[1];
+};
+
+struct GridAcc
+{
+    int grid_i[1];
+};
+
+struct GridVel
+{
+    float4 grid_v[1];
+};
+
+struct Collider
+{
+    float4 c0;
+    float4 c1;
+    float4 c2;
+    float4 c3;
+};
+
+struct Colliders
+{
+    Collider colliders[1];
+};
+
+struct ColliderImp
+{
+    int cimp[1];
+};
+
+struct MMData
+{
+    float mm[1];
+};
+
+struct SurfaceField
+{
+    int surf_i[1];
+};
+
+struct SDFVoxels
+{
+    float sdf_voxels[1];
+};
+
+struct spvDescriptorSetBuffer0
+{
+    constant Params* m_23 [[id(0)]];
+    device Particles* m_69 [[id(1)]];
+    device GridAcc* m_73 [[id(2)]];
+    device GridVel* m_77 [[id(3)]];
+    device Colliders* m_82 [[id(4)]];
+    device ColliderImp* m_86 [[id(5)]];
+    device MMData* m_90 [[id(6)]];
+    device SurfaceField* m_94 [[id(7)]];
+    device Blocks* m_36 [[id(8)]];
+    device SDFVoxels* m_98 [[id(9)]];
+};
+
+kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i < uint((*spvDescriptorSet0.m_23).blockp.x))
+    {
+        (*spvDescriptorSet0.m_36).blocks[(16u + uint((*spvDescriptorSet0.m_23).blockp.y)) + i] = 4294967295u;
+        (*spvDescriptorSet0.m_36).blocks[((16u + uint((*spvDescriptorSet0.m_23).blockp.y)) + uint((*spvDescriptorSet0.m_23).blockp.x)) + i] = 4294967295u;
+    }
+    if (i == 0u)
+    {
+        (*spvDescriptorSet0.m_36).blocks[0] = 0u;
+    }
+}
+
