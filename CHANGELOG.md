@@ -6,6 +6,60 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## v0.1.2 (2026-12-29)
+
+### Fixed
+- Shader baker: an editor on a GPU without subgroup arithmetic, such as an Intel Mac's, still bakes the Mobile shaders that phones look for.
+- `PhysXCloth3D`: cloths that get wet or burn share one shader per material and keep it, so a piece of cloth touching water no longer makes the game wait for its shader to compile again.
+- `Viewport.VRS_TEXTURE` no longer crashes phones whose density map works with subsampled images only, such as the Galaxy A35 (Mali-G68). They draw at the full rate (#1210).
+- Forward+ falls back to the Mobile renderer, with a warning, on iPhones and iPads with an A13 or older, which have no subgroup arithmetic. Its scene shader can't compile there.
+- Intel Macs: the Mobile renderer no longer hangs the graphics card, and its shadows and ambient occlusion are right. MoltenVK's Metal heaps and argument buffers are off there. Set `MVK_CONFIG_USE_MTLHEAP=1` or `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1` to turn them back on.
+- iPhone and iPad: the steady frame rate goes back up within seconds after a cut to a much lighter scene. It could wait up to a minute when the faster rate had failed several times before.
+- A baked shader that a device can't use (an older GPU or system than it was baked for) is compiled on the device; what it draws was missing before (#1213).
+- Metal: Forward+ drew nothing on Apple graphics chips without Metal 3 argument buffers (A13 and older, simulators, virtual Macs).
+- MetalFX temporal upscaling got the jitter of the camera in the wrong unit, so it lost the detail that jitter brings, and could run before its motion vectors were written (#1212).
+- Mobile: motion vectors of a new, teleported or reset object no longer start from its old place, and those of materials that move with `TIME` count that movement (#1216).
+- The editor finds the export templates of its release after installing them; v0.1.1 needed the folder renamed.
+- `PhysXWaterSurface3D` draws in the Compatibility renderer again: its shader asked for more textures than OpenGL allows and didn't link. It has its shore waves, foam and reflections there, and no wind waves, which need compute shaders (#1184).
+- Compatibility: a material with more than five textures no longer shares texture units with the renderer's own on devices with 16 of them.
+- `PhysXWaterSurface3D.sample_height()` no longer gives NaN before the first wave heights are read back, nor where compute shaders are missing (Compatibility, headless runs), where nothing floated.
+- A loading screen that turns 3D off (`Viewport.disable_3d`) can now wait for the scene's shaders: they are compiled while it shows, including those that temporal anti-aliasing or upscaling, SSR, SSAO, SSIL and SDFGI need. They were only asked for at the first 3D frame, which then froze until they were ready (31 s once, for a large water shader).
+- Ship harbour example: the sea giant has a body below the water, instead of hanging above it.
+- SSAO and SSIL left the picture's last column or row unwritten at some sizes, 1920 and 3840 pixels wide among them: a black line at the right edge with SSAO, no indirect light there with SSIL.
+- Texture streaming: rasterized materials tell the streamer again which detail they need. Since 24 December every streamed texture stayed at its coarsest allowed size (512 px of a 4K one), however close the camera was.
+- Texture streaming in the Mobile renderer no longer needs subgroup arithmetic, which Apple chips up to the A13 don't have.
+- PhysXFlow3D: `terrain_path` is read again, so smoke lies on a terrain without a collision shape.
+- Compute shaders no longer hang the graphics card in a macOS virtual machine on an Intel Mac. Its virtual card gives Apple as its vendor, so it missed the memory barriers that Intel and AMD Macs get.
+- `PhysXWaterWake3D`: the hull's foam starts at the bow; it used to start a tenth of the hull's length ahead of it.
+- Spray and river sediment no longer log a texture format warning at every upload on phones. (#1191)
+
+### Changed
+- Path tracing: with DLSS Ray Reconstruction, half of the samples a frame light what their first bounce hits (`rendering/pathtracing/bounce_ray_rate`, now 0.5). 1.0 brings back the light of every sample. Without it, or with more than 4 samples a pixel, every sample still does.
+- `examples/ship_harbour` shows every stop once behind its loading screen, so nothing is compiled on the way; the giant's hair is made once instead of on every lap.
+- `examples/ship_harbour`: the bow foam follows the ship's own shape, the giant's hair streams in the breeze, and a smoke pot on the pier casts its shadow on the stone.
+- `examples/ship_harbour`: the benchmark's results name every frame over 50 ms with what happened in it, and give the processor's time beside the graphics chip's.
+- Mobile: the weather sky draws the air into a small table of directions, a few rows a frame, instead of marching it for every pixel (`rendering/environment/sky/mobile/quarter_res_table`), and keeps its clouds at half resolution (#1203).
+- `WeatherMap3D` without a `sun_light` finds the sky's sun itself for the clouds' shadow in the air and their light, which it marched for every pixel before (#1203).
+- Mobile: `SCALING_3D_MODE_FSR2` uses GSR 2 in place of bilinear scaling (#1216).
+- Nsight guide: how to get the path tracer's shaders by name (`docs/NSIGHT.md`), and `tools/nsight.py` runs under `python -I`.
+- Releases go by the Berlenga version: the log, the export templates and their folder, and the file properties. The editor adds the Godot version it is compatible with, "0.1.2 (Godot 4.8.dev)", and `--version` prints both. Addons, GDExtensions and `project.godot` keep the Godot version.
+- Water: on phones the shore's depth and waves are smoothed once when the shore is baked, not at every pixel. (#1177)
+- Phones: the sea is drawn with its short shader from the first frame, so the long general one is no longer compiled there. The breaking lips and the view under water are made from the same source. (#1190)
+- `PhysXWaterSurface3D`: with several physics steps in a frame, the breaking lips are rebuilt once, on the last one, and no step waits for the one before. (#1191)
+
+### Added
+- Crowds: the far figures of an animated `MultiMesh` are drawn as lit cards of six triangles that keep their walk (`AnimatedImpostor`, `MultiMesh.impostor`, `impostor_pixels`, `impostor_fade`), on Forward+, Mobile and Compatibility. Chosen per crowd: `crowd_animation/impostor` in the import, or an `AnimatedImpostor` in the `MultiMesh`. They begin at `rendering/mesh_lod/lod_change/crowd_impostor_pixels`.
+- `examples/ship_harbour` has a benchmark: one lap by itself, a results screen, and a Share button.
+- `examples/ship_harbour_ios` is the Xcode project that Xcode Cloud turns into the iPhone demo app.
+- Linux, Windows and Intel Mac editors bake shaders for iOS, macOS and visionOS exports (`shader_baker/enabled`), so an iPhone doesn't turn them into Metal source at its first launch. Metal libraries still need a Mac with Xcode's Metal toolchain (#1213).
+- Sky shaders: `QUARTER_RES_TABLE` and `quarter_res_table()` (#1203).
+- Mobile: temporal upscaling. `Viewport.SCALING_3D_MODE_GSR2` (Snapdragon GSR 2, on any GPU) and `SCALING_3D_MODE_METALFX_TEMPORAL` (Apple), with motion vectors for what moves by itself and with dynamic resolution (#1216).
+- `RenderingServer.get_perf_feature_counters()` counts `temporal_upscales`, `object_motion_draws` and `object_motion_listed` (#1216).
+- `docs/NSIGHT.md`: how to find out why a pass is slow with NVIDIA Nsight Graphics, and `tools/nsight.py`, which captures a view from the command line and prints what its shader threads wait for.
+- `tools/nsight.py shaders`: writes which shaders and source lines an Nsight capture's threads were in and what they waited for, without Nsight's window. `capture` takes project settings with `--setting`.
+- `physics/common/slow_frames_ticks_per_second`: the physics rate while frames are slow, 30 on phones, off elsewhere. (#1192)
+- Omni and spot lights cast soft shadows through particle smoke on the Forward+ and Mobile renderers, and the smoke shades itself in them: `Light3D.smoke_shadow_enabled` with `rendering/lights_and_shadows/smoke_shadows/max_lamps`, off by default (#1211).
+
 ## v0.1.1 (2026-12-28)
 
 ### Changed

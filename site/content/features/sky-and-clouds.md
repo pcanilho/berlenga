@@ -49,6 +49,7 @@ share: "sky-clouds.jpg"
 - **Merged cloud march** (`WeatherSkyMaterial.cloud_merged_march`): the cloud march and its lighting share one loop and one copy of the density code; the image is the same.
 - **Specialized sky shaders** (`rendering/environment/sky/specialized_compute`; `hint_specialize` in shaders): with `rendering/environment/sky/async_compute`, sky shaders compile a second, smaller version for uniforms left at their defaults and use it while a material keeps them there; the image is the same.
 - **Specialized sky passes on Mobile** (`rendering/environment/sky/mobile/specialized_passes`): the Mobile renderer draws clouds with small versions of the sky shader made for the material's settings, compiled in the background; the image is the same.
+- **Clouds on the Compatibility renderer** (`WeatherSkyMaterial`): the weather sky draws in OpenGL too, its clouds at half resolution in one pass, without reprojection. A sky shader's `use_half_res_pass` and `use_quarter_res_pass` work there.
 - **Cloud shadows** (`sun_light`; `cloud_light_grid_enabled`): the clouds' shadow is baked into the sun's projector, matching in raster and path tracing, and clouds shade each other across the whole layer, with long shadows at low sun.
 - **Sky light under clouds** (`WeatherMap3D.cloud_sky_occlusion`): surfaces under thick cloud lose the sky light the cloud hides, matching in raster and path tracing.
 

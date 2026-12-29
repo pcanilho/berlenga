@@ -39,6 +39,15 @@ text = "One lap, then your phone's results.
 Until then the ship sails on by itself. Steer by touch."
 vertical_alignment = 1
 
+[node name="Upscaler" type="Button" parent="UI"]
+offset_left = 28.0
+offset_top = 82.0
+offset_right = 330.0
+offset_bottom = 132.0
+focus_mode = 0
+theme = ExtResource("3")
+text = "Upscaler"
+
 [node name="Run" type="HBoxContainer" parent="UI"]
 offset_left = 28.0
 offset_top = 20.0

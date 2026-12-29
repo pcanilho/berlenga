@@ -556,7 +556,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if (p_params->multiply_filter >= 0 && (surf->shader && surf->shader->blend_mode == SceneShaderForwardClustered::ShaderData::BLEND_MODE_MUL) != bool(p_params->multiply_filter)) {
 			continue;
 		}
-		if (p_params->screen_readers_only && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE)) {
+		if (p_params->screen_readers_only && !surf->is_refraction_layer()) {
 			continue;
 		}
 		if (p_params->depth_first_only && !surf->depth_first) {
@@ -1509,6 +1509,27 @@ static bool peel_shades_twice() {
 // read what belongs to the pre-pass's surface (the screen-space sun shadows) only where the pre-pass drew them.
 static constexpr float TRANSPARENT_PREPASS_THRESHOLD = 0.99f;
 
+// BERLENGA_PEEL_REUSE_STATS=N prints, every N frames that hold such a surface, its meshes and how many of the front layer's pixels the
+// transparent pass takes over: the rest see a second sheet, or lie under two draws, and are shaded twice.
+static void _print_peel_reuse(const Vector<uint8_t> &p_data) {
+	const uint16_t *half = reinterpret_cast<const uint16_t *>(p_data.ptr());
+	uint64_t covered = 0, reused = 0, two_draws = 0;
+	for (int64_t i = 0; i + 8 <= p_data.size(); i += 8, half += 4) {
+		const float alpha = Math::half_to_float(half[3]);
+		if (alpha >= 0.0f) {
+			continue;
+		}
+		covered++;
+		// The test of PEEL_REUSES_SHADING, scene_forward_clustered.glsl.
+		if (alpha <= -1.9f) {
+			two_draws++;
+		} else if (Math::half_to_float(half[0]) <= 0.0f && Math::half_to_float(half[1]) <= 0.0f && Math::half_to_float(half[2]) <= 0.0f) {
+			reused++;
+		}
+	}
+	print_line(vformat("PEEL_REUSE pixels=%d reused=%d (%.1f%%) two_draws=%d", covered, reused, covered ? 100.0 * reused / covered : 0.0, two_draws));
+}
+
 void RenderForwardClustered::_render_peel_depth(RenderListParameters *p_params, RID p_framebuffer, RID p_opaque_depth, const Size2i &p_size, const Rect2i &p_region) {
 	// BERLENGA_PEEL_COPY=1 starts from the opaque depth, copied by a full screen draw, to time the difference in one
 	// build: that copy took most of a pass that draws a few hundred pixels of water.
@@ -1529,6 +1550,15 @@ void RenderForwardClustered::_render_peel_depth(RenderListParameters *p_params, 
 	}
 	_render_list(draw_list, fb_format, p_params, 0, p_params->element_count);
 	rd->draw_list_end();
+}
+
+bool RenderForwardClustered::_has_refraction_layers() const {
+	for (const GeometryInstanceSurfaceDataCache *surf : render_list[RENDER_LIST_ALPHA].elements) {
+		if (surf->is_refraction_layer()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // Asks for the draws of the alpha list's screen-reading surfaces in the view about to be tested. Whether there are any.
@@ -1651,7 +1681,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	bool reuse = !peel_shades_twice() && p_rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && p_rb->get_base_data_format() == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 	for (uint32_t i = 0; reuse && i < alpha.elements.size(); i++) {
 		const GeometryInstanceSurfaceDataCache *surf = alpha.elements[i];
-		if (!(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE)) {
+		if (!surf->is_refraction_layer()) {
 			continue;
 		}
 		reuse = surf->shader->blend_mode == SceneShaderForwardClustered::ShaderData::BLEND_MODE_MIX && !surf->shader->writes_depth;
@@ -1659,12 +1689,34 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 			reuse = other == surf || other->surface_index != surf->surface_index || !(other->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE);
 		}
 	}
+	static const uint32_t print_reuse = MAX(0, OS::get_singleton()->get_environment("BERLENGA_PEEL_REUSE_STATS").to_int());
+	static uint32_t reuse_frames = 0;
+	const bool print_reuse_now = print_reuse && reuse_frames++ % print_reuse == 0;
+	if (print_reuse_now) {
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		for (uint32_t i = 0; i < alpha.elements.size(); i++) {
+			const GeometryInstanceSurfaceDataCache *surf = alpha.elements[i];
+			if (!surf->is_refraction_layer()) {
+				continue;
+			}
+			const uint32_t indices = mesh_storage->mesh_surface_get_lod_index_count(surf->surface, alpha.element_info[i].lod_index);
+			const uint32_t vertices = mesh_storage->mesh_surface_get_vertex_count(surf->surface);
+			print_line(vformat("PEEL_REUSE surface vertices=%d triangles=%d instances=%d bounds=%s", vertices, (indices ? indices : vertices) / 3, MAX(1u, uint32_t(surf->owner->instance_count)), String(surf->owner->transformed_aabb)));
+		}
+		if (!reuse) {
+			print_line("PEEL_REUSE off for the whole frame: every pixel is shaded twice.");
+		}
+	}
 	RID front_shade;
 	if (reuse) {
 		static const StringName front_shade_name = "peel_front_shade";
 		if (!p_rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, front_shade_name)) {
 			// The scene colour's own format and usage, so the surfaces draw with the pipelines they have.
-			p_rb->create_texture_from_format(RB_SCOPE_FORWARD_CLUSTERED, front_shade_name, rd->texture_get_format(p_rb->get_internal_texture(0)));
+			RD::TextureFormat front_format = rd->texture_get_format(p_rb->get_internal_texture(0));
+			if (print_reuse) {
+				front_format.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+			}
+			p_rb->create_texture_from_format(RB_SCOPE_FORWARD_CLUSTERED, front_shade_name, front_format);
 		}
 		front_shade = p_rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, front_shade_name);
 	}
@@ -1695,6 +1747,9 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 		const RID front_fb = vrs.is_valid() ? framebuffers->get_cache_multiview(1, front_shade, RID(), RID(), p_rb->get_depth_texture(), vrs) : framebuffers->get_cache_multiview(1, front_shade, RID(), RID(), p_rb->get_depth_texture());
 		_render_list_with_draw_list(&params, front_fb, RD::DRAW_CLEAR_COLOR_ALL, Vector<Color>({ Color(0.0f, 0.0f, 0.0f, 0.0f) }), 0.0f, 0u, p_render_data->render_region);
 		copy_effects->blend_layer_over(front_shade, framebuffers->get_cache(p_rb->get_internal_texture(0)), p_render_data->render_region);
+		if (print_reuse_now) {
+			rd->texture_get_data_async(front_shade, 0, callable_mp_static(&_print_peel_reuse));
+		}
 	}
 	RENDER_TIMESTAMP("Refraction Screen Copy");
 	// 3. A second screen copy, with the second layer in it, beside the opaque one: a surface that is itself a second
@@ -3072,7 +3127,16 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			}
 
 			if (p_use_ssao) {
-				_process_ssao(rb, p_render_data->environment, p_normal_roughness_slices, p_render_data->scene_data->view_projection);
+				RID depth_normals[RendererSceneRender::MAX_RENDER_VIEWS];
+				const bool from_depth = p_normal_roughness_slices[0].is_null();
+				if (from_depth) {
+					RENDER_TIMESTAMP("Normals From Depth");
+				}
+				for (uint32_t v = 0; v < rb->get_view_count() && from_depth; v++) {
+					// With the projection the depth was drawn with; the occlusion's passes linearise their own.
+					depth_normals[v] = ss_effects->normal_from_depth(rb, v, p_render_data->scene_data->get_view_projection(v));
+				}
+				_process_ssao(rb, p_render_data->environment, from_depth ? depth_normals : p_normal_roughness_slices, p_render_data->scene_data->view_projection);
 			}
 
 			if (p_use_ssil) {
@@ -4559,6 +4623,8 @@ void RenderForwardClustered::_mesh_hiz_counts_read(const Vector<uint8_t> &p_data
 	perf_feature_set(PERF_PAGE_CLUSTERS_HELD_BACK, held_back);
 	perf_feature_set(PERF_PAGE_CLUSTERS_TESTED, records[slots * 4 + 0]);
 	perf_feature_set(PERF_PAGE_CLUSTERS_HIDDEN, records[slots * 4 + 1]);
+	perf_feature_set(PERF_PAGE_KTRIS_DRAWN, records[slots * 4 + 2] / 1000);
+	perf_feature_set(PERF_PAGE_CLUSTERS_SMALL, records[slots * 4 + 3]);
 }
 
 void RenderForwardClustered::_mm_cull_prepass_read(const Vector<uint8_t> &p_data) {
@@ -7564,6 +7630,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// Normals and roughness are the whole material's work. Written with the depth they ran for every layer of a meadow;
 	// drawn after it, they run for the pixels that show, as the colour pass does.
 	bool normals_after_depth = false;
+	bool ssao_depth_normals = false; // Nothing but ambient occlusion reads them: rebuilt from the depth, no material runs.
 	PassMode depth_draw_mode = PASS_MODE_DEPTH; // What the prepass itself draws; depth_pass_mode is what the view reads after it.
 	bool depth_draw_ids = false; // And whether it writes the triangle IDs (visibility_ids: the view reads them).
 	bool visibility_ids = !is_reflection_probe && rb_data.is_valid() && (_visibility_stats_enabled() || visible_filter || resolve_wanted) && p_render_data->scene_data->view_count == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && !using_voxelgi;
@@ -7571,10 +7638,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		if (using_voxelgi) {
 			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI;
 		} else if (p_render_data->environment.is_valid()) {
+			// Ambient occlusion alone rebuilds the normals it needs from the depth (_process_ssao()).
+			const bool ssao = environment_get_ssao_enabled(p_render_data->environment);
+			ssao_depth_normals = ssao && GLOBAL_GET_CACHED(bool, "rendering/forward_clustered/ssao_normals_from_depth");
 			if (using_ssr ||
 					using_sdfgi ||
 					using_rtgi ||
-					environment_get_ssao_enabled(p_render_data->environment) ||
+					(ssao && !ssao_depth_normals) ||
 					using_ssil ||
 					ce_needs_normal_roughness ||
 					get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER ||
@@ -7586,11 +7656,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 
 		prepass_normals_read = depth_pass_mode != PASS_MODE_DEPTH;
+		ssao_depth_normals = ssao_depth_normals && !prepass_normals_read; // Where something else has them drawn, those.
 		normals_after_depth = prepass_normals_read && rb_data.is_valid() && scene_shader.depth_prepass_enabled && !resolve_wanted && !_visibility_stats_enabled() && GLOBAL_GET_CACHED(bool, "rendering/forward_clustered/normals_after_depth");
 		// A view that reads no normals keeps its depth-only prepass, with the IDs beside the depth: writing normals would
-		// run each surface's whole material for every pixel it draws, hidden ones too. The visible-record filter alone
-		// does not ask for the IDs there.
-		visibility_ids = visibility_ids && (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || (depth_pass_mode == PASS_MODE_DEPTH && (_visibility_stats_enabled() || resolve_wanted)));
+		// run each surface's whole material for every pixel it draws, hidden ones too. The visible-record filter alone asks
+		// for the IDs there only where ambient occlusion would have had the normals drawn, and the IDs with them.
+		visibility_ids = visibility_ids && (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || (depth_pass_mode == PASS_MODE_DEPTH && (_visibility_stats_enabled() || resolve_wanted || (ssao_depth_normals && visible_filter))));
 		visibility_resolve.active = resolve_wanted && visibility_ids;
 		if (visibility_ids) {
 			if (prepass_normals_read) {
@@ -7607,6 +7678,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		if (perf_render_counted()) {
 			perf_feature_set(PERF_PREPASS_WRITES, (visibility_ids ? 1 : 0) + (prepass_normals_read ? 2 : 0));
 			perf_feature_set(PERF_NORMALS_AFTER_DEPTH, normals_after_depth ? 1 : 0);
+			perf_feature_set(PERF_SSAO_NORMALS_FROM_DEPTH, ssao_depth_normals ? 1 : 0);
 		}
 
 		switch (depth_draw_mode) {
@@ -7666,6 +7738,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	if (visibility_ids && prepass_normals_read) {
 		global_pipeline_data_required.use_visibility_ids = true;
+	} else if (visibility_ids) {
+		global_pipeline_data_required.use_depth_visibility_ids = true;
 	}
 
 	if (scene_state.used_lightmap || scene_state.lightmaps_used > 0) {
@@ -8119,7 +8193,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	RID normal_roughness_views[RendererSceneRender::MAX_RENDER_VIEWS];
-	if (rb_data.is_valid() && rb_data->has_normal_roughness()) {
+	if (rb_data.is_valid() && rb_data->has_normal_roughness() && !ssao_depth_normals) { // Else an earlier frame's.
 		for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 			normal_roughness_views[v] = rb_data->get_normal_roughness(v);
 		}
@@ -8180,6 +8254,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			perf_feature_set(PERF_PAGE_CLUSTERS_HELD_BACK, 0);
 			perf_feature_set(PERF_PAGE_CLUSTERS_TESTED, 0);
 			perf_feature_set(PERF_PAGE_CLUSTERS_HIDDEN, 0);
+			perf_feature_set(PERF_PAGE_CLUSTERS_SMALL, 0);
+			perf_feature_set(PERF_PAGE_KTRIS_DRAWN, 0);
 		} else if (perf_feature_take_readback(PERF_READBACK_PAGE_CLUSTERS)) {
 			mesh_hiz.count_pages = true;
 			// Without last frame's pyramid the prepass ran in one phase and left an older frame's records.
@@ -8482,7 +8558,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
 	}
 
-	if (scene_state.used_screen_texture && GLOBAL_GET_CACHED(bool, "rendering/transparency/refraction_second_layer") && rb_data.is_valid() && rb->has_internal_texture() && rb->get_view_count() == 1 && !render_list[RENDER_LIST_ALPHA].elements.is_empty()) {
+	if (scene_state.used_screen_texture && GLOBAL_GET_CACHED(bool, "rendering/transparency/refraction_second_layer") && rb_data.is_valid() && rb->has_internal_texture() && rb->get_view_count() == 1 && _has_refraction_layers()) {
 		_render_refraction_second_layer(p_render_data, rb, rb_data, radiance_texture, samplers, color_pass_flags, reverse_cull, base_specialization, is_reflection_probe, screen_size, p_default_bg_color, frag_coord_scale);
 	}
 
@@ -11789,7 +11865,7 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS;
 	}
 
-	if (p_material->shader_data->is_animated()) {
+	if (p_material->shader_data->is_animated() || p_material->shader_data->uses_vertex_previous_frame) {
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_MOTION_VECTOR;
 	}
 
@@ -12633,6 +12709,21 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 	if (prepass_motion) {
 		compile_prepass_motion(p_surface.shader_shadow, p_surface.mesh_surface_depth, false, false);
 	}
+	// The same with triangle IDs beside the depth (ambient occlusion alone reads this view's normals, from the depth).
+	auto compile_depth_ids = [&](SceneShaderForwardClustered::ShaderData *p_shader, void *p_mesh_surface) {
+		if (!p_global.use_depth_visibility_ids || p_global.texture_samples != RD::TEXTURE_SAMPLES_1 || multiview_enabled) {
+			return;
+		}
+		const SceneShaderForwardClustered::ShaderData::PipelineKey depth_key = pipeline_key;
+		pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS;
+		pipeline_key.framebuffer_format_id = _get_depth_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TEXTURE_SAMPLES_1, false, false, true);
+		_mesh_compile_pipeline_for_surface(p_shader, p_mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+		if (prepass_motion) {
+			compile_prepass_motion(p_shader, p_mesh_surface, false, true);
+		}
+		pipeline_key = depth_key;
+	};
+	compile_depth_ids(p_surface.shader_shadow, p_surface.mesh_surface_depth);
 	const bool own_camera_depth = p_surface.shader_shadow != p_surface.shader && p_surface.shader->camera_depth_uses_own_shader(true);
 	if (own_camera_depth) {
 		pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface);
@@ -12640,6 +12731,7 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 		if (prepass_motion) {
 			compile_prepass_motion(p_surface.shader, p_surface.mesh_surface, false, false);
 		}
+		compile_depth_ids(p_surface.shader, p_surface.mesh_surface);
 	}
 	pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface_shadow);
 

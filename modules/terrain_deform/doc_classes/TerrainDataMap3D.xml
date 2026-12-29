@@ -319,6 +319,11 @@
 				Emitted after each successful [method bake].
 			</description>
 		</signal>
+		<signal name="climate_applying">
+			<description>
+				Emitted on the main thread just before [method bake_climate] replaces the map's climate. Whoever reads the climate from other threads has to have them done with it when its callback returns.
+			</description>
+		</signal>
 		<signal name="climate_baked">
 			<description>
 				Emitted after [method bake_climate] finishes.

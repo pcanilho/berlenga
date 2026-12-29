@@ -501,6 +501,18 @@ static Ref<ImageTexture> _near_list() {
 	return tm_near_list;
 }
 
+// tm_cl_scale() from what the landscape worked out at the near ground's lattice (GroundSurface3D::_update_relief_scale(), a
+// quarter of a metre apart by default; the limit changes over some two metres).
+static const char *const tm_cl_scale_map_code = R"(global uniform sampler2D ground_deform_relief_scale : hint_default_white, filter_linear, repeat_disable;
+vec2 tm_cl_scale(vec3 p, vec2 k, float tn, vec3 m) {
+	return min(k, textureLod(ground_deform_relief_scale, (p.xz - ground_deform_height_rect.xy) / ground_deform_height_rect.zw, 0.0).rg);
+}
+)";
+
+static bool _relief_scale_from_map() {
+	return bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/relief_scale_from_map", true));
+}
+
 static bool _noise_from_table() {
 	return bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/noise_from_table", true));
 }
@@ -2404,6 +2416,7 @@ float tm_bk_offset(vec3 p) {
 // heightfield (Landscape3D::_cliff_scale and _bank_scale), for meshes that displace on their own (the ground
 // deformation patch); the landscape's chunks hand theirs in CUSTOM0 and CUSTOM1.
 // m: the slope's unit horizontal normal; sampled down the surface's fall line as the landscape's.
+// tm_cl_scale: computed
 vec2 tm_cl_scale(vec3 p, vec2 k, float tn, vec3 m) {
 	tn = min(tn, 6.0);
 	vec3 st = m * (0.4 / max(tn, 0.1)) - vec3(0.0, 0.4, 0.0);
@@ -2421,6 +2434,7 @@ vec2 tm_cl_scale(vec3 p, vec2 k, float tn, vec3 m) {
 	}
 	return min(k, vec2(0.8, 0.6) / max(tn * g, vec2(1e-4)));
 }
+// tm_cl_scale: end
 // Metres out of the face: k.x the cliff relief's scale, k.y the bank's.
 // tn: the face's tan(slope) (the lip rule's, at the landscape's full relief scale as Landscape3D::_cliff_point; k
 // arrives eased by Landscape3D::_cliff_scale in CUSTOM0).
@@ -3734,7 +3748,10 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 				VERTEX = (cl_inv * vec4(cl_w + cl_m * tm_cl_disp(cl_p, cl_k, cl_ml / max(cl_nw.y, 1e-3)), 1.0)).xyz;
 				// The vertex normal from the displaced surface around it, as the landscape's (the shadow map's normal
 				// bias and the triangles' own lighting go by it).
-				NORMAL = normalize(transpose(mat3(cl_inv)) * tm_cl_normal(cl_p, cl_nw, cl_k, 0.3));
+				// A pass that keeps only depth has no use for it (but to push scanned relief out along).
+				if (!IN_DEPTH_ONLY_PASS || DISPLACEMENT_SPACING > 0.0) {
+					NORMAL = normalize(transpose(mat3(cl_inv)) * tm_cl_normal(cl_p, cl_nw, cl_k, 0.3));
+				}
 			}
 		}
 	}
@@ -5588,12 +5605,16 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		_noise_from_table_code(c, "// tm_rd_near_cell: computed\n", "// tm_rd_near_cell: end\n", tm_rd_near_cell_table_code);
 		_noise_from_table_code(c, "// tm_rd_near: computed\n", "// tm_rd_near: end\n", tm_rd_near_list_code, "CURRENT_RENDERER == RENDERER_FORWARD_PLUS");
 	}
+	if (ground_deform_enabled && _relief_scale_from_map()) {
+		_noise_from_table_code(c, "// tm_cl_scale: computed\n", "// tm_cl_scale: end\n", tm_cl_scale_map_code);
+	}
 	// Setting rendering/terrain/material/compact_shader_loops (on): off, the loops written [[dont_unroll]] are left
 	// to the compiler, which may unroll them (the size before, for A/B).
 	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/compact_shader_loops", true))) {
 		c = c.replace("[[dont_unroll]] ", "");
 	}
 	perf_feature_add(PERF_GROUND_SHADERS, 1);
+	perf_feature_add(PERF_GROUND_SHADERS_SCALE_MAP, c.contains("textureLod(ground_deform_relief_scale") ? 1 : 0);
 	perf_feature_add(PERF_GROUND_SHADERS_TABLE, c.contains("texelFetch(tm_vn_table") ? 1 : 0);
 	return c;
 }

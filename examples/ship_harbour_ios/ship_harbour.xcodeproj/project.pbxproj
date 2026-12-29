@@ -309,6 +309,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/**",
 				);
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = "-weak_framework MetalFX";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.berlenga.shipharbour;
 				INFOPLIST_KEY_CFBundleDisplayName = "Harbour";
 				PRODUCT_NAME = "ship_harbour";
@@ -345,6 +346,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/**",
 				);
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = "-weak_framework MetalFX";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.berlenga.shipharbour;
 				INFOPLIST_KEY_CFBundleDisplayName = "Harbour";
 				PRODUCT_NAME = "ship_harbour";

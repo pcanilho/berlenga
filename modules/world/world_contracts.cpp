@@ -2260,6 +2260,24 @@ Vector2 WorldGround::relief_at(const Vector3 &p_position, bool p_steps, bool p_r
 	return Vector2();
 }
 
+Vector2 WorldGround::relief_and_limits_at(const Vector3 &p_position, Vector2 &r_limits) const {
+	r_limits = Vector2();
+	Vector2 r;
+	const bool scripted = GDVIRTUAL_CALL(_relief_at, p_position, r);
+	const LocalVector<WorldReliefProvider *> *list = WorldContracts::relief_providers_list();
+	if (list) {
+		for (const WorldReliefProvider *p : *list) {
+			Vector2 limits;
+			const Vector2 v = p->contract_relief_and_limits_at(p_position, limits);
+			if (Math::is_finite(v.x)) {
+				r_limits = limits;
+				return scripted ? r : Vector2(v.x, CLAMP(v.y, 0.0f, 1.0f));
+			}
+		}
+	}
+	return r;
+}
+
 void WorldContracts::register_plant_color(WorldPlantColorProvider *p_provider) {
 	if (singleton && p_provider && singleton->plant_color_providers.find(p_provider) < 0) {
 		singleton->plant_color_providers.push_back(p_provider);

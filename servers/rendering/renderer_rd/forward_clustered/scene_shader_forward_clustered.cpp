@@ -324,6 +324,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_depth_texture = gen_code.uses_depth_texture || uses_scene_depth;
 	uses_normal_texture = gen_code.uses_normal_roughness_texture;
 	uses_vertex_time = gen_code.uses_vertex_time;
+	uses_vertex_previous_frame = gen_code.uses_vertex_previous_frame;
 	uses_fragment_time = gen_code.uses_fragment_time;
 	set_shadow_inputs(gen_code, code, !mesh_cull_safe, (uses_discard && !discard_only_camera_cutout) || uses_alpha_clip || uses_alpha);
 	if (declares_displacement_max) {

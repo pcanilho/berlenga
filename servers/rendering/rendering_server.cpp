@@ -4087,6 +4087,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/gpu_driven/prepass_compute_raster", false);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_skip_cutout", true);
 	GLOBAL_DEF("rendering/forward_clustered/normals_after_depth", true);
+	// Ambient occlusion alone asks for no normals to be drawn: it rebuilds them from the depth (as Mobile always does).
+	GLOBAL_DEF("rendering/forward_clustered/ssao_normals_from_depth", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_lod_threshold_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), 0.25);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_foliage_coverage_error", PROPERTY_HINT_RANGE, "0,256,0.5,suffix:px²"), 16.0);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state", true);
@@ -4163,6 +4165,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/caustics_by_need", true);
 	GLOBAL_DEF("rendering/pathtracing/caustics_lookup_by_tile", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/caustics_own_pass", true);
+	GLOBAL_DEF("rendering/pathtracing/camera_medium_once", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_probe_light_path", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_free_flight_first", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/reflection_motion_after_paths", false);
@@ -4184,6 +4187,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/raytraced_gi/specular_occlusion", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/converged_ray_rate", PROPERTY_HINT_RANGE, "0.25,1,0.05"), 0.5);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
+	GLOBAL_DEF("rendering/pathtracing/radiance_cache_under_caustics", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_hit", false);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/radiance_cache_fine_levels", PROPERTY_HINT_RANGE, "0,4,1"), 3);

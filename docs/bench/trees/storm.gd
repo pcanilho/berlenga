@@ -405,6 +405,10 @@ func _lateral_bow(k: int) -> Vector2:
 		n += 1
 	return Vector2(drop / maxf(n, 1), bow / maxf(n, 1))
 
+# Physics steps for a new load to show: the trees read the snow and ice on them once a second, so 45 steps (0.75 s) saw it
+# or not by where in that second they began (a slow machine, 29 Dec).
+const LOAD_READ := 90
+
 # Ice storms (trees.md 5be; Hauer, Dawson and Werner 2006, Trees and Ice Storms; Jones 1998): glaze from freezing rain
 # weighs on every twig. 6-12 mm breaks small branches and weak limbs, 12-25 mm and more larger ones; birch, beech and
 # other spreading broadleaves fail first, conical conifers shed it best.
@@ -475,7 +479,7 @@ func _glaze_test() -> void:
 		return out
 	_check(kg.call().max() == 0.0, "no glaze: no ice on the crowns %s" % str(kg.call()))
 	glaze.glaze_mm = 6.0
-	for f in 60:
+	for f in LOAD_READ:
 		await get_tree().physics_frame
 	var kg6: Array = kg.call()
 	var bows := []
@@ -489,7 +493,7 @@ func _glaze_test() -> void:
 	var b6: int = wind.get_glaze_break_count()
 	# A thaw after a light glaze: the ice goes and the laterals stand up again.
 	glaze.glaze_mm = 0.0
-	for f in 45:
+	for f in LOAD_READ:
 		await get_tree().physics_frame
 	var back := []
 	for k in trees.size():
@@ -536,7 +540,7 @@ func _snow_test() -> void:
 		return tag + " " + ", ".join(parts)
 	# A fresh fall the canopy holds (spruce capacity about 15-30 kg/m2 of ground).
 	snow.load_kg_m2 = 4.0
-	for f in 45:
+	for f in LOAD_READ:
 		await get_tree().physics_frame
 	print(line.call("4 kg/m2:"))
 	var mm_nodes := []
@@ -556,7 +560,7 @@ func _snow_test() -> void:
 		light.append((_lateral_bow(k) - base[k]).y)
 	_check(light[0] > 1.0 and light[0] < 15.0 and wind.get_snow_break_count() == 0, "4 kg/m2: spruce laterals bow %.1f deg, nothing breaks (%d)" % [light[0], wind.get_snow_break_count()])
 	snow.load_kg_m2 = 15.0
-	for f in 45:
+	for f in LOAD_READ:
 		await get_tree().physics_frame
 	print(line.call("15 kg/m2:"))
 	var lv_full: Array = levels.call()

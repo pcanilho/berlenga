@@ -1315,9 +1315,11 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				_add_function_reads(E.key, visited, reads);
 				if (E.value == STAGE_VERTEX) {
 					r_gen_code.uses_vertex_time = r_gen_code.uses_vertex_time || reads.has(time_name);
+					r_gen_code.uses_vertex_previous_frame = r_gen_code.uses_vertex_previous_frame || reads.has(previous_frame_name);
 				} else if (E.value == STAGE_FRAGMENT) {
 					r_gen_code.uses_fragment_time = r_gen_code.uses_fragment_time || reads.has(time_name);
 				}
+				reads.erase(previous_frame_name); // No input: only which call this is.
 				if (E.key == SNAME("vertex")) {
 					r_gen_code.vertex_reads = reads;
 				} else if (E.key == SNAME("fragment")) {
@@ -1570,7 +1572,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				}
 			}
 
-			if (vnode->name == time_name || vnode->name == main_camera_name || shader->uniforms.has(vnode->name)) {
+			if (vnode->name == time_name || vnode->name == previous_frame_name || vnode->name == main_camera_name || shader->uniforms.has(vnode->name)) {
 				function_reads[current_func_name].insert(vnode->name);
 			}
 
@@ -1685,7 +1687,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				code += _dump_node_code(anode->assign_expression, p_level, r_gen_code, p_actions, p_default_actions, true, false);
 			}
 
-			if (anode->name == time_name || anode->name == main_camera_name || shader->uniforms.has(anode->name)) {
+			if (anode->name == time_name || anode->name == previous_frame_name || anode->name == main_camera_name || shader->uniforms.has(anode->name)) {
 				function_reads[current_func_name].insert(anode->name);
 			}
 
@@ -2346,6 +2348,7 @@ Error ShaderCompiler::compile(RSE::ShaderMode p_mode, const String &p_code, Iden
 	}
 	r_gen_code.uses_fragment_time = false;
 	r_gen_code.uses_vertex_time = false;
+	r_gen_code.uses_vertex_previous_frame = false;
 	r_gen_code.uses_global_textures = false;
 	r_gen_code.uses_screen_texture_mipmaps = false;
 	r_gen_code.uses_screen_texture = false;
@@ -2400,6 +2403,7 @@ void ShaderCompiler::initialize(DefaultIdentifierActions p_actions) {
 	actions = p_actions;
 
 	time_name = "TIME";
+	previous_frame_name = "PREVIOUS_FRAME";
 	main_camera_name = "MAIN_CAM_INV_VIEW_MATRIX";
 
 	List<String> func_list;

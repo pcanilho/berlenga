@@ -908,3 +908,32 @@ the noise nine times. Two of the four calls for its roughness had a weight of ze
 full relief. And the beds above and below were worked out everywhere, though they only show in the lip between two beds: their
 base and joint block, cheap to get, bound the step and so the lip's height, and past it their noise is skipped. Over three
 million points that leaves 6.1 calls of nine, the offset within 1.1e-6 m, and 18% less time on the processor (375 ns a sample against 456).
+
+## The near ground's relief limits from a map (28 Dec 2026)
+
+**Ask.** What else do the vertices of the ground round the player do on a cliff, in each pass that draws it?
+
+A vertex of GroundSurface3D's patch moves out by the landscape's own relief. Before it does, it asks how far it may move: where the
+relief falls fast with height the face would fold over itself, so its scale is eased (`tm_cl_scale()`, as
+`Landscape3D::_cliff_scale()`). That question is eleven samples of the relief along the slope. The move itself is one, and the
+vertex normal four more. So sixteen samples a vertex, in the depth prepass, in every shadow map and in the colour pass, for a value that
+depends on the place alone.
+
+**Established.** Work that depends on the place alone is done once and kept: Unreal reads a landscape's height and normal in the vertex
+stage from textures the processor filled, and bakes what else is static into its runtime virtual textures. This engine does it for the
+patch's landscape normals (`ground_deform_land_n`).
+
+**What we do.** `rendering/terrain/material/relief_scale_from_map` (on, read when the ground shader is built).
+
+- The landscape already works the limits out for each point of the near ground's lattice (`Landscape3D::_cliff_scale_limit()`, part of
+  the drawn ground's height there, on a worker before the player arrives). `WorldGround::relief_and_limits_at()` hands them on with
+  the height, and GroundSurface3D puts them in a map of its lattice, two half floats a point: `ground_deform_relief_scale`.
+- `tm_cl_scale()` reads that map, filtered. The points lie 0.25 m apart by default. The limit is a maximum over two metres each way,
+  so it changes slowly between them. A point without relief takes the lowest limit of its neighbours.
+- A path traced hit on the patch asked the same per pixel, and reads the map too.
+- The vertex normal is only worked out where a pass keeps more than depth.
+
+| Samples of the relief a vertex | Before | Now |
+| --- | --- | --- |
+| Colour pass | 16 | 5 |
+| Shadow maps, depth prepass | 16 | 1 |

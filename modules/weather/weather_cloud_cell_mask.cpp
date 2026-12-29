@@ -124,6 +124,7 @@ void WeatherMap3D::_free_cloud_cell_table() {
 		cell_table_viewport->queue_free();
 		cell_table_viewport = nullptr;
 	}
+	cell_table_compile.unref();
 	cell_table_material.unref();
 	cell_table_params.clear();
 	Ref<WeatherSkyMaterial> sky = WeatherSkyMaterial::find_for(this);
@@ -157,11 +158,8 @@ void WeatherMap3D::_copy_sky_params(RID p_sky, RID p_to, const LocalVector<Strin
 	}
 }
 
-// Called by _update_cloud_cell_mask() with the window it baked.
+// Called by _update_cloud_cell_mask() with the window it baked, once the table's shader is compiled.
 void WeatherMap3D::_update_cloud_cell_table(const Vector2 &p_corner, int p_cells) {
-	if (!cloud_cell_table) {
-		return;
-	}
 	Ref<WeatherSkyMaterial> sky = WeatherSkyMaterial::find_for(this);
 	if (sky.is_null()) {
 		return;
@@ -169,11 +167,6 @@ void WeatherMap3D::_update_cloud_cell_table(const Vector2 &p_corner, int p_cells
 	RenderingServer *rs = RS::get_singleton();
 	const RID sky_rid = sky->get_rid();
 	if (!cell_table_viewport) {
-		Ref<Shader> shader;
-		shader.instantiate();
-		shader->set_code(String(CELL_TABLE_HEAD) + String(WeatherClouds::GLSL) + String(CELL_TABLE_BODY));
-		cell_table_material.instantiate();
-		cell_table_material->set_shader(shader);
 		SubViewport *vp = memnew(SubViewport);
 		vp->set_name("CloudCellTable");
 		vp->set_size(Size2i(p_cells * 7, p_cells));
@@ -210,6 +203,7 @@ void WeatherMap3D::_free_cloud_cell_mask() {
 		cell_mask_viewport->queue_free();
 		cell_mask_viewport = nullptr;
 	}
+	cell_mask_compile.unref();
 	cell_mask_material.unref();
 	Ref<WeatherSkyMaterial> sky = WeatherSkyMaterial::find_for(this);
 	if (sky.is_valid()) {
@@ -229,12 +223,11 @@ void WeatherMap3D::_update_cloud_cell_mask() {
 	RenderingServer *rs = RS::get_singleton();
 	const RID sky_rid = sky->get_rid();
 	const int n = kCellMaskResolution;
+	const bool table_ready = cloud_cell_table && _table_material_ready(cell_table_material, cell_table_compile, { CELL_TABLE_HEAD, WeatherClouds::GLSL, CELL_TABLE_BODY });
+	if (!_table_material_ready(cell_mask_material, cell_mask_compile, { CELL_MASK_HEAD, WeatherClouds::GLSL, CELL_MASK_BODY })) {
+		return;
+	}
 	if (!cell_mask_viewport) {
-		Ref<Shader> shader;
-		shader.instantiate();
-		shader->set_code(String(CELL_MASK_HEAD) + String(WeatherClouds::GLSL) + String(CELL_MASK_BODY));
-		cell_mask_material.instantiate();
-		cell_mask_material->set_shader(shader);
 		SubViewport *vp = memnew(SubViewport);
 		vp->set_name("CloudCellMask");
 		vp->set_size(Size2i(n, n));
@@ -273,5 +266,7 @@ void WeatherMap3D::_update_cloud_cell_mask() {
 	rs->material_set_param(own, "cm_ahead", ahead);
 	rs->material_set_param(sky_rid, "cloud_cell_mask", cell_mask_viewport->get_texture()->get_rid());
 	rs->material_set_param(sky_rid, "cloud_cell_mask_info", Vector4(corner.x, corner.y, float(cells), 1.0f));
-	_update_cloud_cell_table(corner, cells);
+	if (table_ready) {
+		_update_cloud_cell_table(corner, cells);
+	}
 }

@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
+#include "servers/rendering/renderer_rd/renderer_canvas_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/decal_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/light_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/scene_data_inc.glsl.gen.h"
@@ -1967,6 +1968,8 @@ void RendererSceneRenderRD::_update_shader_replacements() {
 		const PendingReplacement &replacement = shader_replacements[i];
 		if (!replacement.callback.is_valid()) {
 			shader_replacements.remove_at_unordered(i); // Whoever asked is gone.
+		} else if (RendererCanvasRenderRD::is_shader_compiling(replacement.shader)) {
+			i++; // A canvas shader's pipelines: the scene renderers below only know their own.
 		} else if (replacement.mesh.is_valid() ? _shader_ready_for_mesh(replacement.shader, replacement.mesh, replacement.traced) : _shader_replacement_ready(replacement.shader, replacement.replaced_shader)) {
 			MessageQueue::get_main_singleton()->push_callable(replacement.callback);
 			shader_replacements.remove_at_unordered(i);

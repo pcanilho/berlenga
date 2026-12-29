@@ -41,6 +41,7 @@
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
 #include "scene/resources/multimesh.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 // What the bounds need of a surface's vertices, without its arrays: the renderer keeps those on the GPU only, and
@@ -84,8 +85,19 @@ static void _sway_front(const Array &p_arrays, LocalVector<SwayPoint> &r_front) 
 		}
 		p.root = verts[i].length();
 	}
-	points.sort();
 	r_front.clear();
+	if (!has_uv2 && !has_cards) {
+		// Nothing bends (most of a tree's surfaces): the vertex farthest from the root matches all the others.
+		const SwayPoint *far = nullptr;
+		for (const SwayPoint &p : points) {
+			far = !far || p.root > far->root ? &p : far;
+		}
+		if (far) {
+			r_front.push_back(*far);
+		}
+		return;
+	}
+	points.sort();
 	for (const SwayPoint &p : points) {
 		// Everything kept has at least this weight already.
 		bool matched = false;
@@ -101,14 +113,12 @@ static void _sway_front(const Array &p_arrays, LocalVector<SwayPoint> &r_front) 
 	}
 }
 
-void PlantGenerator::prime_sway(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
-	ERR_FAIL_COND(p_mesh.is_null());
+void PlantGenerator::prime_sway_front(const Ref<Mesh> &p_mesh, const TypedArray<Array> &p_arrays) {
+	ERR_FAIL_COND(p_mesh.is_null() || p_arrays.size() != p_mesh->get_surface_count());
 	PackedFloat32Array packed;
-	TypedArray<Array> read;
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		LocalVector<SwayPoint> front;
-		read.push_back(p_arrays && s < p_arrays->size() ? Array((*p_arrays)[s]) : p_mesh->surface_get_arrays(s));
-		_sway_front(read[s], front);
+		_sway_front(p_arrays[s], front);
 		packed.push_back(p_mesh->surface_get_array_len(s));
 		packed.push_back(front.size());
 		for (const SwayPoint &p : front) {
@@ -119,6 +129,15 @@ void PlantGenerator::prime_sway(const Ref<Mesh> &p_mesh, const TypedArray<Array>
 		}
 	}
 	p_mesh->set_meta(SNAME("plant_sway_front"), packed);
+}
+
+void PlantGenerator::prime_sway(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
+	ERR_FAIL_COND(p_mesh.is_null());
+	TypedArray<Array> read;
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		read.push_back(p_arrays && s < p_arrays->size() ? Array((*p_arrays)[s]) : p_mesh->surface_get_arrays(s));
+	}
+	prime_sway_front(p_mesh, read);
 	prime_pose_boxes(p_mesh, read);
 	const Ref<ArrayMesh> array_mesh = p_mesh;
 	if (!p_arrays && array_mesh.is_valid() && array_mesh->get_shadow_mesh().is_valid()) {
@@ -158,6 +177,7 @@ static void _sway_fronts(const Ref<Mesh> &p_mesh, LocalVector<LocalVector<SwayPo
 		return at == packed.size();
 	};
 	if (!unpack()) {
+		perf_feature_add(PERF_PLANT_SWAY_READ_BACK, 1);
 		if (OS::get_singleton()->is_stdout_verbose()) {
 			print_line(vformat("PlantGenerator: read back %s (%s) for its bend bounds.", p_mesh->get_name(), p_mesh->get_path()));
 		}

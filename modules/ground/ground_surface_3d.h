@@ -649,7 +649,7 @@ private:
 	int ahead_next = 0; // the next lattice point to look at
 	int ahead_left = 0; // points still to take
 	LocalVector<float> ahead_ground;
-	LocalVector<Vector2> ahead_relief;
+	LocalVector<Vector4> ahead_relief;
 	LocalVector<uint8_t> ahead_have;
 	// The points of this step (_ahead_start()): read on a worker while the step goes on, all there when it ends.
 	enum : uint32_t { AHEAD_IDLE, AHEAD_WAITING, AHEAD_RUNNING };
@@ -817,7 +817,8 @@ private:
 	// Of each ground height, the drawn ground's relief (WorldGround.relief_at, in it since mud round 23): a terrain
 	// material's patch adds that relief in its own vertex(), so it gets the heights without it (_ground_changed()).
 	// Its y is the cliffs' share there: where it is 0 no ledge moves the patch (_update_fine_tiles()).
-	LocalVector<Vector2> ground_relief;
+	// z and w what the cliffs' and the banks' scales are held to there, 0 where they don't move it (_update_relief_scale()).
+	LocalVector<Vector4> ground_relief;
 	// The landscape's reliefs (cliffs, banks, terracettes) ground_relief was asked for: changed since, it is asked again.
 	Vector3 ground_relief_of;
 	static Vector3 _land_reliefs();
@@ -1025,6 +1026,9 @@ private:
 	Vector4 land_grid; // the cliff and bank relief globals they were worked out for
 	Vector4 land_bank;
 	uint64_t land_check_usec = 0;
+	Ref<Image> relief_scale_image;
+	Ref<ImageTexture> relief_scale_texture; // ground_deform_relief_scale, over ground_deform_height_rect
+	void _update_relief_scale();
 	void _update_land_normals();
 	Ref<Image> deform_image;
 	Ref<ImageTexture> deform_texture;

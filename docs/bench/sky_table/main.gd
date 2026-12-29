@@ -39,7 +39,11 @@ func _ready() -> void:
 		cam.look_at_from_position(Vector3(0, 3, 0), v[2])
 		if weather:
 			weather.process_mode = Node.PROCESS_MODE_INHERIT
-			for i in 3:
+			# The weather's own tables compile in the background, and a weather that stands still doesn't take them up.
+			var from := Time.get_ticks_msec()
+			while Time.get_ticks_msec() - from < 200000 and int(RenderingServer.get_rendering_not_ready_reasons()) != 0:
+				await get_tree().process_frame
+			for i in 6:
 				await get_tree().physics_frame
 			if weather.has_method("update_cloud_shadow"):
 				weather.call("update_cloud_shadow")
