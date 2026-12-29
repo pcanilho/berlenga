@@ -12215,7 +12215,7 @@ const PERF_TOTALS := ["rt_slot_resets", "rt_slot_entries_reused", "rt_slot_entri
 		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
 		"downloads_large", "downloads_reused",
 		"grass_current_reads",
-		"grass_shade_grids", "grass_shade_grids_kept", "grass_flood_maps", "grass_flood_maps_dry",
+		"grass_shade_grids", "grass_shade_grids_kept", "trunk_searches", "trunk_cells_asked", "trunk_cells_passed", "grass_flood_maps", "grass_flood_maps_dry",
 		"plant_kinds_looked", "plant_kinds_built",
 		"grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
 		"shadow_views_total", "shadow_cascades_total", "shadow_near_layers_total", "shadow_near_layers_kept_total", "shadow_far_layers_total", "shadow_far_layers_kept_total", "shadow_turns_total", "shadow_turns_masked_total", "shadow_kept_movers_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_due", "sky_frames_hidden_skipped", "buffer_reads", "buffer_reads_aside"]
