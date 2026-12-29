@@ -5101,6 +5101,8 @@ Price in the ship demo's sea, all branches counted, Mali-G68: arithmetic 156 to 
 bytes 438 to 418. The load and store count moves by some 15 between equal programs. Not timed on a phone. Test:
 `docs/bench/water_surface/settled_same_test.gd` (one scene at three frame rates); the ship demo was compared at a fixed 60
 frames a second and in real time.
+Over two and a half laps of it no constant changed after the last shader, made 4.4 s in. A loading screen waits for that one
+with `is_shader_ready()`.
 
 **Counts.** Ship demo, surf and foam, loops written out, Mali-G68: 640 cycles of arithmetic, 692 of load and store and 275 of
 texture as the phone runs it; 295, 296 and 108 with the constants in. Spilled bytes 586 to 418. Not timed on a phone yet.

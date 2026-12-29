@@ -6,7 +6,7 @@ config_version=5
 config/name="Berlenga Mobile Demo: Harbour"
 config/name.ios="Harbour"
 config/icon="res://icon.svg"
-config/version="1.1"
+config/version="1.2"
 run/main_scene="res://app/app.tscn"
 
 [display]

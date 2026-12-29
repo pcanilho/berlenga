@@ -265,6 +265,12 @@
 				[code]true[/code] while the ripple layer is resting: [member ripple_rest_threshold] is set, it stayed flat for a few readbacks and nothing has disturbed it since, so its solve is skipped (see [member ripple_rest_threshold]).
 			</description>
 		</method>
+		<method name="is_shader_ready" qualifiers="const">
+			<return type="bool" />
+			<description>
+				True once the surface is drawn with the last shader it makes. On phones ([member ProjectSettings.physics/physx_3d/water/settled_uniforms]) a second one follows some seconds after the first, compiled in the background: a loading screen can wait for it, so that nothing is left to compile for the sea while the game runs. It is false again while a changed setting has its shader compiled.
+			</description>
+		</method>
 		<method name="is_wet" qualifiers="const">
 			<return type="bool" />
 			<param index="0" name="world_pos" type="Vector3" />

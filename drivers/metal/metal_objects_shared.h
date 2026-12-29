@@ -663,6 +663,7 @@ public:
 	/// Counts a pass; returns the buffer it samples into, from sample `r_first`, or null when it samples none.
 	MTL::CounterSampleBuffer *add_pass(NS::UInteger &r_first);
 	void write(MDTimestampPool *p_pool, uint32_t p_index);
+	bool is_sampling() const { return sampling; }
 	/// Before the command buffer is committed, in the order they are. `p_segment` tells frames apart.
 	void commit(MTL::CommandBuffer *p_command_buffer, uint32_t p_segment);
 };

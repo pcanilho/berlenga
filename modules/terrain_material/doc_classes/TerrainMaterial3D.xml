@@ -169,7 +169,7 @@
 		<method name="update_shader">
 			<return type="void" />
 			<description>
-				Writes the shader again. Setters that change the code call it themselves.
+				Writes the shader again now. Setters that change the code do so themselves, once for all that were called, at the end of the frame. Call this first to read the generated code from [member ShaderMaterial.shader] before that.
 			</description>
 		</method>
 		<method name="use_generator">

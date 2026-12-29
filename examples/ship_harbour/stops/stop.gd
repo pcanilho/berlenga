@@ -1,40 +1,39 @@
 class_name Stop
 extends Node3D
-## A place on the route. Its scene is there only while the ship is near, so a phone runs two or three stops at a time and
-## every lap finds them whole again.
+## A place on the route. All of them are made while the harbour loads, and only the two or three near the ship are awake,
+## so nothing is made or freed on the way: either would hold a frame.
 
-## A new stop's content stays awake this many physics steps wherever the ship is, so a kept one is set up from the start.
+## The content stays awake this many physics steps wherever the ship is, so it is set up from the start.
 const SET_UP_TICKS := 10
 
 @export var title := ""
 ## The PhysX nodes it shows, for the caption.
 @export var shows := ""
 @export var scene: PackedScene
-## Metres along the route before the stop at which its scene is made, and past it at which the scene goes.
+## Metres along the route before the stop at which it wakes, and past it at which it sleeps.
 @export var wake_ahead := 24.0
 @export var sleep_behind := 17.0
-## Made with the harbour and put to sleep out of sight instead of being freed: for a stop that costs long to make and
-## that no visit changes.
-@export var keep := false
+## A visit breaks it or moves it about, so every lap after the first needs a new one.
+@export var wears := false
 @export_group("View", "view_")
 @export var view_swing := 0.0
 @export var view_distance := 0.0
 @export var view_height := 0.0
 
 var content: Node3D
+var awake := true
+
 var _ship: Node3D
 var _route: Path3D
 var _offset := 0.0
-var _kept: Node3D
 var _ticks := 0
+var _worn := false
 
 
 func _ready() -> void:
 	add_to_group("stops")
-	if keep:
-		_kept = scene.instantiate()
-		add_child(_kept)
-		content = _kept
+	content = scene.instantiate()
+	add_child(content)
 
 
 func _physics_process(_delta: float) -> void:
@@ -45,24 +44,32 @@ func _physics_process(_delta: float) -> void:
 		return
 	_ticks += 1
 	var to_go := route_distance()
-	if content == null and to_go < wake_ahead and to_go > -sleep_behind:
-		if keep:
-			content = _kept
-			_rest(false)
-		else:
-			content = scene.instantiate()
-			add_child(content)
-	elif content != null and _ticks > SET_UP_TICKS and (to_go > wake_ahead + 4.0 or to_go < -sleep_behind - 4.0):
-		if keep:
-			_rest(true)
-		else:
-			content.queue_free()
-		content = null
+	var near := to_go < wake_ahead and to_go > -sleep_behind
+	if near and not awake:
+		renew()
+		_set_awake(true)
+	if near:
+		_worn = wears
+	elif awake and _ticks > SET_UP_TICKS and (to_go > wake_ahead + 4.0 or to_go < -sleep_behind - 4.0):
+		_set_awake(false)
 
 
-func _rest(asleep: bool) -> void:
-	_kept.visible = not asleep
-	_kept.process_mode = Node.PROCESS_MODE_DISABLED if asleep else Node.PROCESS_MODE_INHERIT
+## Makes the content again if a visit has worn it.
+func renew() -> void:
+	if not _worn:
+		return
+	_worn = false
+	_ticks = 0
+	content.queue_free()
+	content = scene.instantiate()
+	add_child(content)
+	awake = true
+
+
+func _set_awake(on: bool) -> void:
+	awake = on
+	content.visible = on
+	content.process_mode = Node.PROCESS_MODE_INHERIT if on else Node.PROCESS_MODE_DISABLED
 
 
 ## Metres the ship still has to sail along the route to be abreast of the stop, negative once it is past. The straight

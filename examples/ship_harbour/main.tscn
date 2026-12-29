@@ -8,7 +8,7 @@
 [ext_resource type="Script" path="res://stops/stop.gd" id="6_0odxb"]
 [ext_resource type="PackedScene" path="res://stops/quay.tscn" id="7_lswn8"]
 [ext_resource type="PackedScene" path="res://stops/cargo.tscn" id="8_a6jrf"]
-[ext_resource type="PackedScene" path="res://stops/fenders.tscn" id="9_xuqvo"]
+[ext_resource type="PackedScene" path="res://stops/pillars.tscn" id="9_xuqvo"]
 [ext_resource type="PackedScene" path="res://stops/gate.tscn" id="10_qsp4k"]
 [ext_resource type="PackedScene" path="res://stops/tower.tscn" id="11_kq58d"]
 [ext_resource type="PackedScene" path="res://stops/aqueduct.tscn" id="12_seu75"]
@@ -57,16 +57,17 @@ script = ExtResource("6_0odxb")
 title = "Drifting cargo"
 shows = "PhysXBuoyancy3D on RigidBody3D, a boom of buoys on PinJoint3D"
 scene = ExtResource("8_a6jrf")
+wears = true
 view_swing = -62.0
 
-[node name="Fenders" type="Node3D" parent="Stops" unique_id=287970084]
+[node name="Pillars" type="Node3D" parent="Stops" unique_id=287970084]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16, 0, 13)
 script = ExtResource("6_0odxb")
-title = "Rubber fenders"
-shows = "SoftBody3D, inflated and glued to their posts"
+title = "Rubber pillars"
+shows = "SoftBody3D: rubber pillars that bend and spring back"
 scene = ExtResource("9_xuqvo")
-view_swing = 10.0
-view_distance = -4.0
+view_swing = 32.0
+view_distance = -2.0
 view_height = -2.0
 
 [node name="Gate" type="Node3D" parent="Stops" unique_id=2083298334]
@@ -75,6 +76,7 @@ script = ExtResource("6_0odxb")
 title = "Winched gate"
 shows = "PhysXVehicle3D with PhysXWinch3D, HingeJoint3D, PhysXTank3D, PhysXMotorcycle3D"
 scene = ExtResource("10_qsp4k")
+wears = true
 view_swing = -20.0
 view_distance = -2.0
 
@@ -84,6 +86,7 @@ script = ExtResource("6_0odxb")
 title = "Old tower"
 shows = "PhysXDestructible3D: Blast breaks it where the cannon hits"
 scene = ExtResource("11_kq58d")
+wears = true
 view_swing = -32.0
 view_distance = 4.0
 view_height = 1.0
@@ -103,6 +106,7 @@ script = ExtResource("6_0odxb")
 title = "Drying sheets"
 shows = "PhysXCloth3D ripped to ribbons on the mast"
 scene = ExtResource("13_htxhm")
+wears = true
 view_swing = -138.0
 view_height = -2.0
 
@@ -112,7 +116,6 @@ script = ExtResource("6_0odxb")
 title = "Sea giant"
 shows = "PhysXHair3D hair and beard, PhysXSkinnedCloth3D cloak"
 scene = ExtResource("14_jq2sk")
-keep = true
 view_swing = -104.0
 view_height = -2.0
 

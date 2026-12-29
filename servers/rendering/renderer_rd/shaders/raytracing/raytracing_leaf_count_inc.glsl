@@ -42,6 +42,7 @@
 #define RT_LEAF_COUNT_CAUSTICS_LOOKUPS 36u // Caustics maps asked at a point inside their square.
 #define RT_LEAF_COUNT_CAUSTICS_BY_TILE 37u // Those one bit said were empty there (caustics_lookup_by_tile).
 #define RT_LEAF_COUNT_GAS_SEGMENTS 38u // Path segments from ray generation that cross the gas's bounds.
+#define RT_LEAF_COUNT_SUN_CLEAR 39u // Sun rays of light scattered in the air left out: nothing stands above the point (sun_clearance_map).
 
 #ifdef RT_LEAF_COUNT
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {

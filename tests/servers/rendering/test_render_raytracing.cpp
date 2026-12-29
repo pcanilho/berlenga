@@ -34,6 +34,7 @@ TEST_FORCE_LINK(test_render_raytracing)
 
 #ifdef RD_ENABLED
 
+#include "core/object/message_queue.h"
 #include "servers/rendering/index_list_sort.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Defines RT_VALIDATION_ENABLED.
@@ -76,9 +77,34 @@ TEST_CASE("[SceneTree][RenderRaytracing] The ground's shader discards in no came
 	Ref<TerrainMaterial3D> ground;
 	ground.instantiate();
 	REQUIRE(ground->get_shader().is_valid());
+	ground->update_shader(); // else written at the end of the frame
 	const String code = ground->get_shader()->get_code();
 	REQUIRE(code.contains("discard"));
 	CHECK(SceneShaderRaytracing::discards_only_raster_passes(code));
+}
+
+TEST_CASE("[SceneTree][TerrainMaterial3D] The shader is written once for all properties set") {
+	Ref<TerrainMaterial3D> ground;
+	ground.instantiate();
+	const Ref<Shader> shader = ground->get_shader();
+	REQUIRE(shader.is_valid());
+	MessageQueue::get_singleton()->flush();
+	const String code = shader->get_code();
+	CHECK(code == ground->get_shader_code());
+
+	ground->set_snow_enabled(!ground->is_snow_enabled());
+	ground->set_wetness_enabled(!ground->is_wetness_enabled());
+	CHECK(shader->get_code() == code);
+	MessageQueue::get_singleton()->flush();
+	CHECK(shader->get_code() != code);
+	CHECK(shader->get_code() == ground->get_shader_code());
+
+	// It costs a third of a second to write, and a copy sets every property.
+	const Ref<TerrainMaterial3D> copy = ground->duplicate();
+	REQUIRE(copy.is_valid());
+	CHECK(copy->get_shader()->get_code() != shader->get_code());
+	MessageQueue::get_singleton()->flush();
+	CHECK(copy->get_shader()->get_code() == shader->get_code());
 }
 #endif // MODULE_TERRAIN_MATERIAL_ENABLED
 

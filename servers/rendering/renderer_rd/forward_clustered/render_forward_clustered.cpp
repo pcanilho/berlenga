@@ -8182,7 +8182,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			perf_feature_set(PERF_PAGE_CLUSTERS_HIDDEN, 0);
 		} else if (perf_feature_take_readback(PERF_READBACK_PAGE_CLUSTERS)) {
 			mesh_hiz.count_pages = true;
-			RD::get_singleton()->buffer_clear(mesh_hiz.recheck_args, mesh_hiz.slot_capacity * 16, 16);
+			// Without last frame's pyramid the prepass ran in one phase and left an older frame's records.
+			const uint32_t from = mesh_hiz.prev_texture.is_valid() ? mesh_hiz.slot_capacity * 16 : 0;
+			RD::get_singleton()->buffer_clear(mesh_hiz.recheck_args, from, (mesh_hiz.slot_capacity + 1) * 16 - from);
 		}
 	}
 
@@ -9273,6 +9275,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	// cascade's own texel in every draw. 0 with the thinning off, so the blades are not widened for it.
 	const bool shadow_thinning = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning");
 	scene_data.shadow_texel = (shadow_thinning && p_projection.is_orthogonal() && viewport_size.x > 0 && p_projection.columns[0][0] != 0.0f) ? float(2.0 / (double(p_projection.columns[0][0]) * viewport_size.x)) : 0.0f;
+	scene_data.set_dither_origin(p_projection, p_transform, Rect2i(p_rect.position, viewport_size));
 	uint32_t uniform_buffer_index = _setup_environment(&render_data, true, screen_size, viewport_size, Color(), false, false, p_use_pancake);
 
 	_shadow_texel_lod(scene_data, p_projection, p_transform, p_use_dp, viewport_size.x, p_viewport_size.x, p_screen_mesh_lod_threshold);
@@ -9583,6 +9586,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		RenderSceneDataRD drawn_data;
 		_shadow_view_scene_data(view, to_rect * view.projection, drawn_data);
 		drawn_data.shadow_texel = scene_data.shadow_texel; // Not from the merged projection: its scale is the region's.
+		drawn_data.set_dither_origin(view.projection, view.transform, view.rect); // Likewise.
 		drawn_data.scene_data_out = data.ptr() + SHADOW_VIEWS_HEADER + v * scene_size;
 		RenderDataRD drawn_render_data;
 		drawn_render_data.scene_data = &drawn_data;
@@ -9907,6 +9911,8 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 		const double cy = view.flip_y ? from_top : -from_top;
 		RenderSceneDataRD drawn_data;
 		_shadow_view_scene_data(view, _shadow_view_to_rect(sx, sy, cx, cy) * view.projection, drawn_data);
+		// A face with its own target already counts its pixels from its corner (SHADOW_VIEWS_ORIGINS).
+		drawn_data.set_dither_origin(view.projection, view.transform, view.own_target ? Rect2i(Point2i(), view.rect.size) : view.rect);
 		drawn_data.scene_data_out = data.ptr() + SHADOW_VIEWS_HEADER + v * scene_size;
 		if (v == 0) {
 			RenderDataRD drawn_render_data;
@@ -12742,18 +12748,25 @@ bool RenderForwardClustered::_shader_replacement_ready(RID p_shader, RID p_repla
 	RendererRD::MaterialStorage::ShaderData *from_data = material_storage->shader_get_data(p_replaced_shader, &from_type);
 	RendererRD::MaterialStorage::ShaderType to_type = RendererRD::MaterialStorage::SHADER_TYPE_MAX;
 	RendererRD::MaterialStorage::ShaderData *to_data = material_storage->shader_get_data(p_shader, &to_type);
-	if (!from_data || !to_data) {
+	if (!to_data) {
 		return true;
 	}
+	// The new one first, whatever became of the old one: "ready" also says that freeing it waits for nothing.
 	const Pair<ShaderRD *, RID> compiled = to_data->get_native_shader_and_version();
 	if (compiled.first && compiled.second.is_valid() && !compiled.first->version_is_compile_finished(compiled.second)) {
 		return false;
 	}
-	if (from_type != RendererRD::MaterialStorage::SHADER_TYPE_3D || to_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
+	if (to_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
 		return true; // Skies, fog and particles hold no pipelines per surface.
 	}
-	ShaderData *from = static_cast<ShaderData *>(from_data);
 	ShaderData *to = static_cast<ShaderData *>(to_data);
+	if (to->pipeline_hash_map.is_compiling()) {
+		return false;
+	}
+	if (!from_data || from_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
+		return true; // Nothing to stand in for: freed meanwhile, or the new one isn't wanted any more.
+	}
+	ShaderData *from = static_cast<ShaderData *>(from_data);
 	if (from == to || from->version.is_null() || to->version.is_null()) {
 		return true;
 	}
@@ -12764,7 +12777,7 @@ bool RenderForwardClustered::_shader_replacement_ready(RID p_shader, RID p_repla
 		return true; // It failed to compile and said so: nothing will get better by waiting.
 	}
 	// The old one's too: freeing it waits for them.
-	if (from->pipeline_hash_map.is_compiling() || to->pipeline_hash_map.is_compiling()) {
+	if (from->pipeline_hash_map.is_compiling()) {
 		return false;
 	}
 
@@ -12800,11 +12813,11 @@ bool RenderForwardClustered::_shader_ready_for_mesh(RID p_shader, RID p_mesh, bo
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	SceneShaderForwardClustered::ShaderData *shader = type == RendererRD::MaterialStorage::SHADER_TYPE_3D ? static_cast<SceneShaderForwardClustered::ShaderData *>(data) : nullptr;
+	if (shader && shader->pipeline_hash_map.is_compiling()) {
+		return false; // Even if the mesh is gone: freeing the shader waits for them.
+	}
 	if (!shader || shader->version.is_null() || !shader->is_valid() || !mesh_storage->owns_mesh(p_mesh)) {
 		return true;
-	}
-	if (shader->pipeline_hash_map.is_compiling()) {
-		return false;
 	}
 	const uint32_t surface_count = mesh_storage->mesh_get_surface_count(p_mesh);
 	for (uint32_t i = 0; i < surface_count; i++) {

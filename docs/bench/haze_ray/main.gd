@@ -4,12 +4,14 @@ extends Node3D
 #
 #   godot --path docs/bench/haze_ray --rendering-driver vulkan --fixed-fps 30 -- [options]
 #   --share=on|off   the setting (on)
+#   --clearance=on|off  rendering/pathtracing/sun_clearance_map (on); with --share=off the picture is the same to the bit
 #   --sigma=S        the haze's extinction per metre (0.0003, some 13 km of visibility)
 #   --frames=N       frames averaged (64) of --spp=N samples (4)
 #   --out=FILE       the average and each value's variance between frames, raw 32 bit floats, RGB (haze_ray.bin)
 # compare.py holds one against another: the means have to agree within their noise, and the noise should hardly grow.
 
 var share := true
+var clearance := true
 var sigma := 0.0003
 var frames := 64
 var spp := 4
@@ -21,11 +23,13 @@ func _ready() -> void:
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		match kv[0]:
 			"share": share = kv[1] != "off"
+			"clearance": clearance = kv[1] != "off"
 			"sigma": sigma = float(kv[1])
 			"frames": frames = int(kv[1])
 			"spp": spp = int(kv[1])
 			"out": out = kv[1]
 	ProjectSettings.set_setting("rendering/pathtracing/haze_ray_by_share", share)
+	ProjectSettings.set_setting("rendering/pathtracing/sun_clearance_map", clearance)
 	# What WeatherMap3D publishes: extinction, albedo, scale height, base; how far rays that reach the sky carry it.
 	RenderingServer.global_shader_parameter_add("weather_haze_medium", RenderingServer.GLOBAL_VAR_TYPE_VEC4, Vector4(sigma, 0.9, 1200.0, 0.0))
 	RenderingServer.global_shader_parameter_add("weather_haze_reach", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1500.0)

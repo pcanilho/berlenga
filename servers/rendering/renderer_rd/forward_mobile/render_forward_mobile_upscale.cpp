@@ -146,6 +146,8 @@ void RenderForwardMobile::_upscale_temporally(const RenderDataRD *p_render_data,
 	if (moving > 0) {
 		RENDER_TIMESTAMP("Motion Vectors");
 		rd->draw_command_begin_label("Motion Vectors");
+		// What drew since the opaque pass can have replaced a texture of the base set, such as Flow's volume shadow.
+		_update_render_base_uniform_set();
 		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, RID(), p_samplers);
 		RenderListParameters render_list_params(opaque.elements.ptr(), opaque.element_info.ptr(), opaque.elements.size(), p_reverse_cull, PASS_MODE_MOTION_VECTORS, rp_uniform_set, p_base_specialization);
 		render_list_params.only_moving = true;
