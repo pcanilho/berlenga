@@ -487,7 +487,15 @@ ground changed; a unit test (`test_sward_rules.h`) changes every property of Pla
 whatever changes the suitability. That test found that a field kept the ground heights of its first bake: blades stood at the
 old heights after the ground was baked again. They are read again after each bake now.
 
-PERF_FEATURES counts `grass_shade_grids` and `grass_shade_grids_kept`; and `grass_flood_maps` and `grass_flood_maps_dry` for
+**The shade comes from the workers too (29 Dec).** Walking the path traced slope about 11 tiles a frame begin a fill, and
+the undergrowth's shade was the part of it left on the main thread: 2.1% of its samples (4 cloud cores). Now
+`VegetationField3D::sward_grid_begin()` takes the nodes and the species there and `sward_grid_run()` does the points in the
+tile's own task. The fill takes the tile's kept ground along and puts it back when it ends. The crowns and root pits were
+behind a lock already; the undergrowth's burn, stand and sand grids have one now, held for a tile's grid. The tiles on their
+way are joined before the undergrowth, its canopy or its map leaves or is baked again. `tile_fill_test.gd` (case 6) compares a
+walk filled by the workers with one filled at once, and frees the undergrowth with tiles on their way. Not timed on a 4090.
+
+PERF_FEATURES counts `grass_shade_grids`, `grass_shade_grids_kept` and `grass_shade_grids_worker` (off the main thread); and `grass_flood_maps` and `grass_flood_maps_dry` for
 the flood marks ([water.md](water.md), "High-water marks").
 
 ### GPU grass per frame, checked again (6 Dec 2026)

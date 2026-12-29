@@ -1582,6 +1582,7 @@ static void _copy_vector(LocalVector<T> &r_to, const LocalVector<T> &p_from) {
 }
 
 void VegetationField3D::_copy_context(const PlaceSetup &p_setup) {
+	RWLockWrite guard(context_lock);
 	_copy_vector(context.burn, p_setup.burn);
 	context.burn_nx = p_setup.burn_nx;
 	context.burn_ny = p_setup.burn_ny;
@@ -9416,36 +9417,52 @@ float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_lit
 	return _sward_point(map, other != this ? other : nullptr, p_global_position, r_litter, *p_read, nullptr, 0);
 }
 
-bool VegetationField3D::sward_grid(const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade, VegetationSwardGround &r_ground) const {
-	const uint32_t count = uint32_t(p_side * p_side);
-	r_shade.resize(count);
+void VegetationField3D::sward_grid_begin(const Vector3 &p_origin, float p_step, int p_side, SwardGrid &r_grid) const {
+	r_grid.field = this;
+	r_grid.origin = p_origin;
+	r_grid.step = p_step;
+	r_grid.side = p_side;
 	const TerrainDataMap3D *map = biome.is_null() || !is_inside_tree() ? nullptr : Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map));
-	if (!map || !map->is_baked()) {
+	r_grid.map = map && map->is_baked() ? map : nullptr;
+	if (!r_grid.map) {
+		return;
+	}
+	const VegetationField3D *other = canopy_field.is_empty() ? nullptr : Object::cast_to<VegetationField3D>(get_node_or_null(canopy_field));
+	r_grid.canopy = other != this ? other : nullptr;
+	sward_begin(r_grid.read);
+	r_grid.rules = 5381;
+	for (const PlantSpecies *sp : r_grid.read.species) {
+		// Whether it shades the sward at all decides if it is weighed; by how much, and its density, are read each time.
+		r_grid.rules = sp->hash_site_rules(hash_djb2_one_64(sp->get_sward_shade() > 0.0f, r_grid.rules));
+		r_grid.held.push_back(Ref<PlantSpecies>(const_cast<PlantSpecies *>(sp)));
+	}
+}
+
+void VegetationField3D::sward_grid_run(SwardGrid &r_grid, LocalVector<float> &r_shade) const {
+	const int side = r_grid.side;
+	const uint32_t count = uint32_t(side * side);
+	r_shade.resize(count);
+	const TerrainDataMap3D *map = r_grid.map;
+	if (!map) {
 		for (float &v : r_shade) {
 			v = 0.0f;
 		}
-		return false;
+		return;
 	}
-	const VegetationField3D *other = canopy_field.is_empty() ? nullptr : Object::cast_to<VegetationField3D>(get_node_or_null(canopy_field));
-	SwardRead read;
-	sward_begin(read);
-	uint64_t rules = 5381;
-	for (const PlantSpecies *sp : read.species) {
-		// Whether it shades the sward at all decides if it is weighed; by how much, and its density, are read each time.
-		rules = sp->hash_site_rules(hash_djb2_one_64(sp->get_sward_shade() > 0.0f, rules));
-	}
+	const SwardRead &read = r_grid.read;
+	VegetationSwardGround &ground = r_grid.ground;
 	const auto point = [&](uint32_t p_i) {
-		return p_origin + Vector3(int(p_i) % p_side * p_step, 0.0f, int(p_i) / p_side * p_step);
+		return r_grid.origin + Vector3(int(p_i) % side * r_grid.step, 0.0f, int(p_i) / side * r_grid.step);
 	};
-	const bool kept = r_ground.bake == map->get_bake_count() && r_ground.map == map->get_instance_id() && r_ground.rules == rules && r_ground.first.size() == read.species.size() && r_ground.origin == p_origin && r_ground.step == p_step && r_ground.side == p_side;
-	if (!kept) {
-		r_ground.bake = map->get_bake_count();
-		r_ground.map = map->get_instance_id();
-		r_ground.rules = rules;
-		r_ground.origin = p_origin;
-		r_ground.step = p_step;
-		r_ground.side = p_side;
-		r_ground.first.resize(read.species.size());
+	r_grid.known = ground.bake == map->get_bake_count() && ground.map == map->get_instance_id() && ground.rules == r_grid.rules && ground.first.size() == read.species.size() && ground.origin == r_grid.origin && ground.step == r_grid.step && ground.side == side;
+	if (!r_grid.known) {
+		ground.bake = map->get_bake_count();
+		ground.map = map->get_instance_id();
+		ground.rules = r_grid.rules;
+		ground.origin = r_grid.origin;
+		ground.step = r_grid.step;
+		ground.side = side;
+		ground.first.resize(read.species.size());
 		LocalVector<PlantSpecies::Site> sites;
 		sites.resize(count);
 		for (uint32_t i = 0; i < count; i++) {
@@ -9465,18 +9482,18 @@ bool VegetationField3D::sward_grid(const Vector3 &p_origin, float p_step, int p_
 			if (!any) {
 				suits.resize(first);
 			}
-			r_ground.first[s] = any ? int(first) : -1;
+			ground.first[s] = any ? int(first) : -1;
 		}
-		r_ground.suits.reset();
-		r_ground.suits.resize(suits.size());
+		ground.suits.reset();
+		ground.suits.resize(suits.size());
 		for (uint32_t i = 0; i < suits.size(); i++) {
-			r_ground.suits[i] = suits[i];
+			ground.suits[i] = suits[i];
 		}
 	}
+	RWLockRead guard(context_lock);
 	for (uint32_t i = 0; i < count; i++) {
-		r_shade[i] = _sward_point(map, other != this ? other : nullptr, point(i), nullptr, read, &r_ground, i);
+		r_shade[i] = _sward_point(map, r_grid.canopy, point(i), nullptr, read, &ground, i);
 	}
-	return kept;
 }
 
 // sward_at() at one point; p_other: the canopy field, unless it is this one. With p_ground the ground's suitability is

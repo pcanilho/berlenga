@@ -671,4 +671,5 @@ now keeps the cells that draw trees in a list of their own, by the node tree's o
 - On the PC before the change (S14): `BarkDetail` 1.3 to 2.0 ms a frame walking, 0.3 standing. One frame in a few
   pays all of it. Not timed there since.
 - Left in this walk's scripts, none a single lump: grass tiles (3 to 5 ms with every field), `Cover` 3.2, `Landscape` 1.7. Of the
-  grass, a third is the undergrowth's shade on a new tile (11 grids a frame), still on the main thread.
+  grass, a third is the undergrowth's shade on a new tile (11 grids a frame): in the tile's worker task since 29 Dec
+  ([grass.md](grass.md)).
