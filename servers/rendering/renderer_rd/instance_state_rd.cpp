@@ -36,6 +36,7 @@ void InstanceStateRD::initialize(MaterialFunction p_material_function) {
 	shader.initialize(modes, "#define SAMPLERS_BINDING_FIRST_INDEX " + itos(SAMPLERS_BINDING_FIRST_INDEX) + "\n");
 	if (!RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
 		shader.set_variant_enabled(1, false);
+		shader.set_variant_baked_if_disabled(1);
 	}
 
 	ShaderCompiler::DefaultIdentifierActions actions;

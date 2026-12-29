@@ -767,6 +767,14 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 		std::unordered_set<VariableID> active = compiler.get_active_interface_variables();
 		ShaderResources resources = compiler.get_shader_resources();
 
+		// The Metal compiler of M1-class GPUs can hang on `__restrict` buffers with MSAA (godot#115893). glslang leaves the
+		// decoration out where it is built for Apple's platforms; a shader baked on Linux or Windows still has it.
+		for (const SmallVector<Resource> *buffers : { &resources.storage_buffers, &resources.storage_images }) {
+			for (const Resource &res : *buffers) {
+				compiler.unset_decoration(res.id, spv::DecorationRestrict);
+			}
+		}
+
 		std::string source;
 		try {
 			source = compiler.compile();
