@@ -4145,7 +4145,9 @@ void Main::setup_boot_logo() {
 			MAIN_PRINT("Main: ClearColor");
 			RenderingServer::get_singleton()->set_default_clear_color(boot_bg_color);
 			MAIN_PRINT("Main: Image");
-			RenderingServer::get_singleton()->set_boot_image_with_stretch(splash, boot_bg_color, RSE::SPLASH_STRETCH_MODE_DISABLED);
+			// Berlenga: the game's default splash scales with the window (BootSplash::get_ui_scale()).
+			const bool scaled = !editor && !project_manager;
+			RenderingServer::get_singleton()->set_boot_image_with_stretch(scaled ? BootSplash::make_default_image(splash, DisplayServer::get_singleton()->window_get_size()) : splash, boot_bg_color, RSE::SPLASH_STRETCH_MODE_DISABLED);
 			boot_splash_image = splash;
 			boot_splash_image_bg = boot_bg_color;
 			boot_splash_image_stretch = RSE::SPLASH_STRETCH_MODE_DISABLED;

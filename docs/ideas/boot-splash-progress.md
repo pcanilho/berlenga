@@ -244,3 +244,32 @@ Built:
   colour set in the preset still wins; the legacy (non-Gradle) build keeps the launcher icon's background colour for
   the system splash, which it cannot change.
 - `splash_screen/disable_godot_boot_splash` keeps Godot's behaviour (the system splash until the engine runs).
+
+## One scale for every screen (28 Dec 2026)
+
+Asked, from an iPhone: "the letters stating what is being loaded are too small. Maybe the whole thing should scale with
+screen size?" The default mark was drawn at 800 x 600 window pixels whatever the screen, and the caption at 11 pixels,
+stepping up only with the window's height: 11 pixels on a 460 ppi phone is under 4 points.
+
+What others do, checked 28 Dec:
+
+- **Unreal Engine** ([DPI scaling](https://dev.epicgames.com/documentation/en-us/unreal-engine/dpi-scaling-in-unreal-engine)):
+  the interface is laid out once and scaled by a curve over the window; its page calls the shortest side the most
+  common rule.
+- **Xbox Accessibility Guideline 101** ([text display](https://devdocs.xbox.com/build/game-principles/accessibility/xag-deep-dives/xag-101-text-display.md)):
+  text at least 18 pixels tall on a PC at 1080p and 36 at 4K, and on phones growing with the screen's density.
+- **Apple, Designing for games** ([text sizes](https://developer.apple.com/design/human-interface-guidelines/designing-for-games)):
+  at least 11 points on iPhone and iPad, 10 on the Mac.
+
+Built:
+
+- One scale for the whole splash (`BootSplash::get_ui_scale()`): the window's shorter side over 1080, or the display's
+  density where that is larger (phones, tablets, HiDPI laptops), never below 1, and never more than fits the 800 x 600
+  canvas in the window. Mark, ring, lamp, lettering, caption and the custom image's line all use it.
+- The caption is 20 pixels at scale 1 (was 11). A 2868 x 1320 phone gets 44 pixels (14.7 points) on its side
+  and 33 (11 points) upright; 4K gets 40.
+- `main/splash.png` holds the canvas at three times its size (`misc/scripts/make_boot_splash_image.py`), and the engine
+  resizes it once (Lanczos) to the pixels it covers, so it is sharp at every scale. The live mark's view follows.
+- The Web page, Android's `BootSplashView` and the iOS launch screen repeat the rule, so each hand-over stays in place.
+  On iOS the launch image is a box of at most 800 x 600 points that fits the screen, the same rule in points.
+- The editor's and the project manager's own splash are unchanged, and a custom image keeps its stretch mode.
