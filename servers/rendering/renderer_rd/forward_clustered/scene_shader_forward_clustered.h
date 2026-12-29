@@ -393,6 +393,9 @@ public:
 		bool discard_only_bake_or_cutout = false;
 		// The shader has the camera cut-out (BaseMaterial3D camera_cutout, get_camera_cutout_functions_code()).
 		bool has_camera_cutout = false;
+		// The light water mirrors onto the surface (BaseMaterial3D water_light, get_water_light_shader_code()): the path
+		// tracer runs the shader's own lines for it.
+		bool has_water_light = false;
 		bool uses_roughness = false;
 		bool uses_normal = false;
 		bool uses_tangent = false;

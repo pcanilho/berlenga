@@ -55,6 +55,12 @@
 				Returns shader code for the rain a face catches, for use in a [ShaderMaterial]. It declares the [WeatherMap3D] globals it reads and [code]weather_surface_rain(world_pos, world_normal[, air])[/code], which returns a [Vector4]: x the rain the face catches (mm/h; the vertical rain on faces that look up plus the wind-driven rain of ISO 15927-3 on faces turned into the wind, nothing on leeward faces and undersides), y the surface film (0 to 1, how long the rain has been at it), zw the wind's push on a drop along the face (world xz, in units of the drop's weight). The optional [code]air[/code] is the surface's own motion through the air, negated (world m/s), added to the wind. [code]rain_surface_fall_line(normal, push)[/code] turns the push into the way water runs down the face. [code]weather_surface_puddle(world_pos, world_normal)[/code] returns the water standing on the face (mm over its mean): the weather's pooled water on faces level enough to hold it, for a relief to fill from its lowest points. All zero with no [WeatherMap3D]. The path tracer reads the same maps. Do not combine it with [method get_wetness_shader_code], which also declares [code]weather_state_map[/code].
 			</description>
 		</method>
+		<method name="get_water_light_shader_code" qualifiers="static">
+			<return type="String" />
+			<description>
+				Returns the shader code [BaseMaterial3D] uses for [member water_light], for use in a [ShaderMaterial]. It declares the global uniforms [code]water_light_map[/code], [code]water_light_ray[/code], [code]water_light_sun_light[/code] and [code]water_light_bounds[/code] (set by [member PhysXWaterSurface3D.reflected_light_enabled]) and the function [code]water_light(world_pos, world_normal)[/code]: the sunlight water mirrors onto that point. Multiply it by the albedo and add it to [code]EMISSION[/code]. Black with no such water.
+			</description>
+		</method>
 		<method name="get_wetness_shader_code" qualifiers="static">
 			<return type="String" />
 			<description>
@@ -625,6 +631,9 @@
 		</member>
 		<member name="vertex_color_use_as_albedo" type="bool" setter="set_flag" getter="get_flag" default="false">
 			If [code]true[/code], the vertex color is used as albedo color.
+		</member>
+		<member name="water_light" type="bool" setter="set_water_light" getter="is_water_light" default="false">
+			If [code]true[/code], the sunlight that water mirrors falls on this surface: the moving net of light on a hull, a quay's wall or the underside of a bridge. The water sends it with [member PhysXWaterSurface3D.reflected_light_enabled]. Turn it on only for what stands in or near water, since each lit pixel reads one more texture and the sun's shadow once more. Surfaces that face away from the mirrored rays, and all of them while the sun is high, get little: water mirrors about 2.5% of the sun's light at 42 degrees over the horizon and 20% at 15. Unshaded materials ignore it. The path tracer runs the same lines and traces the shadow. A [ShaderMaterial] takes part with [method get_water_light_shader_code].
 		</member>
 		<member name="wetness_amount" type="float" setter="set_wetness_amount" getter="get_wetness_amount" default="1.0">
 			How wet the surface is, from 0 to 1. With [member wetness_from_weather], it scales the wetness of the weather map; without, it is the wetness, for a script to set (a prop pulled out of water, a sprinkled lawn).

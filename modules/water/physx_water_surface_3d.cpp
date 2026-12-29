@@ -3686,6 +3686,10 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_caustics_sun_direction"), &PhysXWaterSurface3D::get_caustics_sun_direction);
 	ClassDB::bind_method(D_METHOD("set_caustics_reference_depth", "depth"), &PhysXWaterSurface3D::set_caustics_reference_depth);
 	ClassDB::bind_method(D_METHOD("get_caustics_reference_depth"), &PhysXWaterSurface3D::get_caustics_reference_depth);
+	ClassDB::bind_method(D_METHOD("set_reflected_light_enabled", "enabled"), &PhysXWaterSurface3D::set_reflected_light_enabled);
+	ClassDB::bind_method(D_METHOD("is_reflected_light_enabled"), &PhysXWaterSurface3D::is_reflected_light_enabled);
+	ClassDB::bind_method(D_METHOD("set_reflected_light_energy", "energy"), &PhysXWaterSurface3D::set_reflected_light_energy);
+	ClassDB::bind_method(D_METHOD("get_reflected_light_energy"), &PhysXWaterSurface3D::get_reflected_light_energy);
 	ClassDB::bind_method(D_METHOD("set_foam_shade", "shade"), &PhysXWaterSurface3D::set_foam_shade);
 	ClassDB::bind_method(D_METHOD("get_foam_shade"), &PhysXWaterSurface3D::get_foam_shade);
 	ClassDB::bind_method(D_METHOD("get_caustics_texture"), &PhysXWaterSurface3D::get_caustics_texture);
@@ -3875,6 +3879,10 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "caustics_sun_direction"), "set_caustics_sun_direction", "get_caustics_sun_direction");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "caustics_reference_depth", PROPERTY_HINT_RANGE, "0.1,50,0.1,or_greater"), "set_caustics_reference_depth", "get_caustics_reference_depth");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "foam_shade", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_foam_shade", "get_foam_shade");
+
+	ADD_GROUP("Reflected Light", "reflected_light_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reflected_light_enabled"), "set_reflected_light_enabled", "is_reflected_light_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "reflected_light_energy", PROPERTY_HINT_RANGE, "0,8,0.01,or_greater"), "set_reflected_light_energy", "get_reflected_light_energy");
 }
 
 void PhysXWaterSurface3D::set_step_mode(StepMode p_mode) {
@@ -9624,6 +9632,46 @@ void PhysXWaterSurface3D::_update_water_light(const Camera3D *cam) {
 	water_material->set_shader_parameter("underwater_sky_radiance", water_light_sky);
 }
 
+void PhysXWaterSurface3D::set_reflected_light_enabled(bool p_enabled) {
+	reflected_light_enabled = p_enabled;
+	if (!p_enabled) {
+		reflected_light.clear();
+	}
+}
+
+void PhysXWaterSurface3D::_update_reflected_light() {
+	if (!reflected_light_enabled) {
+		return;
+	}
+	if (!is_visible_in_tree()) {
+		reflected_light.clear(); // another water may have the light meanwhile
+		return;
+	}
+	WaterLightMap::Sea sea;
+	sea.wind_speed = wind_speed;
+	sea.wind_direction = wind_direction;
+	sea.amplitude = wave_amplitude;
+	sea.fetch = get_effective_fetch();
+	sea.depth = depth;
+	Vector3 travel(0, -1, 0);
+	Color light(0, 0, 0);
+	const DirectionalLight3D *sun = raster_reflection_state.find_sun(this);
+	if (sun != nullptr && sun->is_visible_in_tree()) {
+		travel = -sun->get_global_transform().basis.get_column(2).normalized();
+		float energy = sun->get_param(Light3D::PARAM_ENERGY) * reflected_light_energy;
+		if (GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/use_physical_light_units")) {
+			energy *= sun->get_param(Light3D::PARAM_INTENSITY) / float(Math::PI); // lux
+			light = sun->get_correlated_color().srgb_to_linear();
+		} else {
+			light = Color(1, 1, 1);
+		}
+		light = light * sun->get_color().srgb_to_linear() * energy;
+	}
+	const Vector2 size = _open_beyond() ? Vector2(render_extent, render_extent) : domain_size;
+	const Ref<World3D> world = get_world_3d();
+	reflected_light.update(sea, water_time, travel, light, get_global_position().y + _level(), Rect2(grid_center - size * 0.5f, size), Math::SQRT2 * _shore_wind_sea_height(), world.is_valid() ? world->get_scenario() : RID());
+}
+
 void PhysXWaterSurface3D::set_caustics_enabled(bool p_enabled) {
 	caustics_enabled = p_enabled;
 	_rebuild();
@@ -9677,6 +9725,7 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			set_physics_process_internal(false);
 			set_process_internal(false);
 			_set_underwater_shown(false);
+			reflected_light.clear();
 			// The solver's textures go with this node (or are rebuilt on the
 			// way back in): let go of them first.
 			_detach_textures();
@@ -9726,6 +9775,7 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
+			_update_reflected_light();
 			// The lips started on this frame's physics tick: drawn this frame, as when the tick built them.
 			_breakers_join();
 			_breakers_apply();

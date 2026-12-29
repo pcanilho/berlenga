@@ -133,6 +133,37 @@ float sky_visibility = 1.0; // SKY_VISIBILITY: as GROUND_BOUNCE
 vec3 sun_direction() {
 	return vec3(0.0);
 }
+// sun_visibility(world_position), sun_visibility_off_screen(): a ray toward the first light when it is directional, and
+// its projector (the clouds' shadow), as the raster's shadow map answers. The point is absolute, the trace is not.
+// Black in a compute shade kernel (rendering/pathtracing/path_core 2), which can trace nothing.
+vec3 sun_visibility(vec3 p_world) {
+#ifdef RT_STAGE_SHADE
+	return vec3(0.0);
+#else
+#ifdef RT_STAGE_CLOSEST_HIT
+	if (uint(get_rt_param(RT_PARAM_LIGHT_COUNT)) > 0u && lights_get_type(0u) == RT_LIGHT_TYPE_DIRECTIONAL) {
+		RTLightData sun = lights_get(0u);
+		vec3 lit = lights_directional_projector_color(sun, p_world - rt_origin.xyz);
+		if (sun.shadow_opacity > 0.001) {
+			uvec3 at = floatBitsToUint(p_world);
+			uint rng = pcg_hash(at.x ^ pcg_hash(at.y ^ pcg_hash(at.z))); // the path's own random numbers do not move
+			vec3 to_sun = -normalize(sun.position);
+			// Not lights_shadow_transmittance(): that one moves its origin off the surface that was hit.
+			vec3 from = p_world - rt_origin.xyz + to_sun * 0.01;
+			vec3 traced = lights_trace_shadow_ray(from, to_sun, 10000.0, sun.light_masks >> 24u, rng);
+			traced *= rt_volume_transmittance(from, to_sun, 10000.0, rng);
+			lit *= mix(vec3(1.0), traced, sun.shadow_opacity);
+		}
+		return lit;
+	}
+#endif
+	return vec3(1.0);
+#endif
+}
+
+vec3 sun_visibility_off_screen(vec3 p_world) {
+	return sun_visibility(p_world);
+}
 // relief_sun_direction(): toward the first light when it is directional (the sun the raster's SUN_SHADOW means).
 vec3 relief_sun_direction() {
 #ifdef RT_STAGE_CLOSEST_HIT

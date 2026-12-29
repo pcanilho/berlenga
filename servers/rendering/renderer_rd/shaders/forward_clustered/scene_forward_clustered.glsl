@@ -463,6 +463,44 @@ vec3 sun_visibility(vec3 p_world) {
 	return shadow * directional_cloud_projector(0u, vertex);
 }
 
+// sun_visibility_off_screen(world_position): sun_visibility() for points that may lie beside or behind the camera, as
+// the water that lights a wall from there. A cascade picked by depth alone does not reach those; this takes the first
+// that covers the point, and a point none covers counts as lit.
+bool sun_cascade_covers(mat4 p_matrix, vec3 p_vertex, uint p_cascade, out vec3 r_coord) {
+	uint cells = directional_lights.data[0].blend_splits; // light_data_inc.glsl
+	vec4 coord = p_matrix * vec4(p_vertex, 1.0);
+	r_coord = coord.xyz / coord.w;
+	r_coord.z = max(r_coord.z, 0.0); // Past the map's far end, all it holds lies toward the sun.
+	uint cell = cells >> (5u + 6u * p_cascade);
+	vec2 inside = r_coord.xy * vec2(float(1u << ((cells >> 1u) & 3u)), float(1u << ((cells >> 3u) & 3u))) - vec2(float(cell & 7u), float((cell >> 3u) & 7u));
+	return all(greaterThan(inside, vec2(0.002))) && all(lessThan(inside, vec2(0.998))) && r_coord.z < 1.0;
+}
+vec3 sun_visibility_off_screen(vec3 p_world) {
+	if (scene_data_block.data.directional_light_count == 0u) {
+		return vec3(1.0);
+	}
+	mat4 view = transpose(mat4(scene_data_block.data.view_matrix[0], scene_data_block.data.view_matrix[1], scene_data_block.data.view_matrix[2], vec4(0.0, 0.0, 0.0, 1.0)));
+	vec3 vertex = (view * vec4(p_world, 1.0)).xyz;
+	float shadow = 1.0;
+	if (directional_lights.data[0].shadow_opacity > 0.001) {
+		float depth_z = -vertex.z;
+		vec4 splits = directional_lights.data[0].shadow_split_offsets; // The last one repeats where there are fewer.
+		vec3 dir = directional_lights.data[0].direction;
+		vec4 bias = directional_lights.data[0].shadow_bias;
+		vec3 coord;
+		bool covered = depth_z < splits.x && sun_cascade_covers(directional_lights.data[0].shadow_matrix1, vertex + dir * bias.x, 0u, coord);
+		covered = covered || (depth_z < splits.y && splits.y > splits.x && sun_cascade_covers(directional_lights.data[0].shadow_matrix2, vertex + dir * bias.y, 1u, coord));
+		covered = covered || (depth_z < splits.z && splits.z > splits.y && sun_cascade_covers(directional_lights.data[0].shadow_matrix3, vertex + dir * bias.z, 2u, coord));
+		covered = covered || (depth_z < splits.w && splits.w > splits.z && sun_cascade_covers(directional_lights.data[0].shadow_matrix4, vertex + dir * bias.w, 3u, coord));
+		if (covered) {
+			shadow = textureProj(sampler2DShadow(directional_shadow_atlas, shadow_sampler), vec4(coord, 1.0));
+			shadow = mix(shadow, 1.0, smoothstep(directional_lights.data[0].fade_from, directional_lights.data[0].fade_to, vertex.z));
+			shadow = mix(1.0, shadow, directional_lights.data[0].shadow_opacity);
+		}
+	}
+	return shadow * directional_cloud_projector(0u, vertex);
+}
+
 // sun_direction() (spatial fragment and light): the first directional light's direction, toward the light, in
 // world space; zero without one. For a surface that shadows itself per pixel and hands the result to SUN_SHADOW.
 vec3 sun_direction() {
@@ -2396,7 +2434,7 @@ void fragment_shader(in SceneData scene_data) {
 					//version with soft shadows, more expensive
 					if (sc_use_directional_soft_shadows() && directional_lights.data[i].softshadow_angle > 0) {
 						uint blend_count = 0;
-						const uint blend_max = directional_lights.data[i].blend_splits ? 2 : 1;
+						const uint blend_max = (directional_lights.data[i].blend_splits & 1u) != 0u ? 2 : 1;
 						const float tex_tan = directional_lights.data[i].softshadow_angle * directional_lights.data[i].soft_shadow_scale;
 
 						if (depth_z < directional_lights.data[i].shadow_split_offsets.x) {
@@ -2526,9 +2564,9 @@ void fragment_shader(in SceneData scene_data) {
 
 						pssm_coord /= pssm_coord.w;
 
-						shadow = sample_directional_pcf_shadow_rp(directional_shadow_atlas, scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale * (blur_factor + (1.0 - blur_factor) * float(directional_lights.data[i].blend_splits)), pssm_coord, scene_data.taa_frame_count, rp_plane * rp_on);
+						shadow = sample_directional_pcf_shadow_rp(directional_shadow_atlas, scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale * (blur_factor + (1.0 - blur_factor) * float(directional_lights.data[i].blend_splits & 1u)), pssm_coord, scene_data.taa_frame_count, rp_plane * rp_on);
 
-						if (directional_lights.data[i].blend_splits) {
+						if ((directional_lights.data[i].blend_splits & 1u) != 0u) {
 							float pssm_blend;
 							float blur_factor2;
 
@@ -2563,7 +2601,7 @@ void fragment_shader(in SceneData scene_data) {
 
 							pssm_coord /= pssm_coord.w;
 
-							float shadow2 = sample_directional_pcf_shadow_rp(directional_shadow_atlas, scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale * (blur_factor2 + (1.0 - blur_factor2) * float(directional_lights.data[i].blend_splits)), pssm_coord, scene_data.taa_frame_count, rp_plane * rp_on);
+							float shadow2 = sample_directional_pcf_shadow_rp(directional_shadow_atlas, scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale * (blur_factor2 + (1.0 - blur_factor2) * float(directional_lights.data[i].blend_splits & 1u)), pssm_coord, scene_data.taa_frame_count, rp_plane * rp_on);
 							shadow = mix(shadow, shadow2, pssm_blend);
 						}
 					}

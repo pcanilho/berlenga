@@ -1629,6 +1629,9 @@ layout(location = 0) out vec4 motion_vectors;
 vec3 sun_visibility(vec3 p_world) {
 	return vec3(1.0);
 }
+vec3 sun_visibility_off_screen(vec3 p_world) {
+	return vec3(1.0);
+}
 
 // sun_direction(): zero here, so a per-pixel shadow march (SUN_SHADOW) is skipped.
 vec3 sun_direction() {

@@ -69,7 +69,7 @@ struct DirectionalLightData {
 	uint mask;
 	float softshadow_angle; // The tangent of the angular radius (0: no size).
 	float soft_shadow_scale;
-	bool blend_splits;
+	uint blend_splits; // Bit 0: on. The rest: where the cascades lie in the shadow atlas (sun_visibility_off_screen()).
 	float shadow_opacity;
 	float fade_from;
 	float fade_to;

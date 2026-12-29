@@ -40,6 +40,10 @@ for _glsl in (
 # water_caustics_map.glsl's own header for why). Self-contained.
 env_water.GLSL_HEADER("water_caustics_map.glsl")
 
+# The sunlight water reflects onto what stands by it (WaterLightMap): its waves, the map, the sun's width, the map's mip levels.
+for _glsl in ("water_light_slopes.glsl", "water_light_map.glsl", "water_light_blur.glsl", "water_light_mips.glsl"):
+    env_water.GLSL_HEADER(_glsl)
+
 # PhysXLiveWater3D's virtual pipes on the GPU (physics/physx_3d/water/live_water_gpu). Self-contained.
 env_water.GLSL_HEADER("live_water.glsl")
 

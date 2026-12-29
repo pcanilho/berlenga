@@ -5069,6 +5069,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["GROUND_SUN"] = "ground_sun";
 		actions.renames["SKY_VISIBILITY"] = "sky_visibility";
 		actions.renames["sun_direction"] = "sun_direction";
+		actions.renames["sun_visibility"] = "sun_visibility";
+		actions.renames["sun_visibility_off_screen"] = "sun_visibility_off_screen";
 		actions.renames["relief_sun_direction"] = "relief_sun_direction";
 		actions.renames["vertex_sun_direction"] = "vertex_sun_direction";
 		actions.renames["vertex_sun_light"] = "vertex_sun_light";
