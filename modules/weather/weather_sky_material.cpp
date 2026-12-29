@@ -123,6 +123,7 @@ uniform bool cloud_light_grid_enabled = true;
 uniform sampler3D cloud_skip_grid : filter_nearest, repeat_disable;
 uniform vec3 cloud_skip_info = vec3(0.0);
 uniform float cloud_skip = 1.0;
+uniform bool cloud_clear_loop = true; // Mobile: clear air in a small loop of its own, false for profiling
 // 0: the light march leaves out its two detailed near samples (an A/B switch for profiling the cost split).
 uniform float cloud_light_near = 1.0;
 // The bake before, faded out over a second after each new bake is swapped in (as probe updates are blended in over
@@ -947,6 +948,12 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	int empty = 0;
 	// The empty-space grid holds while the clouds' evolve is inside the span it was baked for.
 	bool skip_on = cloud_skip > 0.5 && cloud_skip_info.z > 0.5 && cloud_light_grid_box.w > 0.5 && (cloud_skip_info.x > cloud_skip_info.y || (cloud_evolve >= cloud_skip_info.x && cloud_evolve <= cloud_skip_info.y));
+	// The long steps through clear air in a small loop of their own, where wc_clear_air() can tell it.
+#if CURRENT_RENDERER == RENDERER_MOBILE
+	bool clear_loop = cloud_clear_loop && wc_clear_air_known();
+#else
+	const bool clear_loop = false;
+#endif
 	// Where the short steps last ended: a long step's hit goes back no further, so it never walks the same clear
 	// stretch twice (with the cheap sample below, a long step in a hole the erosion opened inside the shape would
 	// otherwise have sent the march back over that hole for ever).
@@ -997,6 +1004,28 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	vec3 lit_q = vec3(0.0);
 	bool lit_own_ct = false;
 	[[dont_unroll]] for (int i = 0; i <= max_iter; i++) {
+		if (clear_loop && !fine && !lighting && !done) {
+			// The long steps through clear air in a loop of their own, small enough for a phone's instruction cache; the
+			// density's turns are far past it, and a phone's time goes with the code each turn fetches (docs/ideas/clouds.md,
+			// "Clear air in a small loop"). It passes only what the density would return zero for, on the same lattice, so the
+			// frame is unchanged: a voxel of the empty-space grid with a distance above zero (jumped in whole long steps, as
+			// below), or a point outside every single cloud's outline with no deck.
+			float st = cloud_sample_budget > 0.0 && float(n_lit) >= cloud_sample_budget ? st_grow : ds;
+			[[dont_unroll]] for (int k = 0; k < 512 && t <= seg_t1; k++) {
+				vec3 p = vec3(cam.x + rd.x * t, length(ro + rd * t) - PLANET_RADIUS, cam.z + rd.z * t);
+				float jump = 0.0;
+				if (skip_on) {
+					vec3 su = vec3((p.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (p.y - cloud_light_grid_y.x) / (cloud_light_grid_y.y - cloud_light_grid_y.x), (p.z - cloud_light_grid_box.y) / cloud_light_grid_box.z);
+					if (all(greaterThanEqual(su, vec3(0.0))) && all(lessThan(su, vec3(1.0)))) {
+						jump = texelFetch(cloud_skip_grid, ivec3(su.xzy * vec3(128.0, 128.0, 32.0)), 0).r;
+					}
+				}
+				if (jump <= 0.0 && !wc_clear_air(p)) {
+					break;
+				}
+				t += max(st, floor(jump / ds) * ds);
+			}
+		}
 		done = done || i == max_iter || t > seg_t1;
 #ifdef CLOUD_MERGED_MARCH
 		if (done && !lighting) {
@@ -1046,7 +1075,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 							fine = false;
 							t_back = t + st;
 						}
-					} else if (skip_on) {
+					} else if (skip_on && !clear_loop) {
 						// Clear air: jump the empty-space grid's distance where it is longer than a step (Nubis Cubed's
 						// max(sdf, step); Hart 1995), the nearest voxel's value (a Chebyshev bound, so any direction is safe).
 						vec3 su = vec3((p.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (p.y - cloud_light_grid_y.x) / (cloud_light_grid_y.y - cloud_light_grid_y.x), (p.z - cloud_light_grid_box.y) / cloud_light_grid_box.z);
