@@ -3885,6 +3885,7 @@ void RenderingServer::init() {
 	// restore 0 writes a cached layer's depth inside the moving casters' render pass, 1 copies it in first as Forward+ does.
 	GLOBAL_DEF("rendering/lights_and_shadows/mobile/cached_shadows", true);
 	GLOBAL_DEF("rendering/shading/shade_once/enabled", true);
+	GLOBAL_DEF("rendering/shading/shade_once/lab_keep", 0); // Phone lab only: 1 a quarter of the pixels, 2 none, all the vertices in both.
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/mobile/screen_space_shadows", PROPERTY_HINT_ENUM, "Disabled,With Depth Prepass,Always"), 1);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/mobile/cached_shadow_restore", PROPERTY_HINT_ENUM, "Draw In Pass,Copy"), 0);
 

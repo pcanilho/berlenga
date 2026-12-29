@@ -2373,6 +2373,12 @@ void RenderForwardMobile::_shade_once_keep(const RenderDataRD *p_render_data, Re
 	const Vector<Color> clear = { Color(0, 0, 0, 0) };
 	const BitField<RD::DrawFlags> flags = RD::DRAW_CLEAR_COLOR_0 | RD::DRAW_IGNORE_COLOR_1 | RD::DRAW_IGNORE_COLOR_2 | RD::DRAW_IGNORE_COLOR_3 | RD::DRAW_CLEAR_DEPTH;
 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(fb, flags, clear, 0.0f, 0, Rect2(p_render_data->render_region));
+	const int lab_keep = GLOBAL_GET_CACHED(int, "rendering/shading/shade_once/lab_keep");
+	if (lab_keep == 1) {
+		RD::get_singleton()->draw_list_set_viewport(draw_list, Rect2(Point2(), p_render_data->render_buffers->get_internal_size() / 2));
+	} else if (lab_keep == 2) {
+		RD::get_singleton()->draw_list_enable_scissor(draw_list, Rect2(0, 0, 8, 8));
+	}
 	_render_list(draw_list, params.framebuffer_format, &params, element, element + 1);
 	RD::get_singleton()->draw_list_end();
 
