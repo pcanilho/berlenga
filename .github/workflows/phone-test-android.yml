@@ -74,13 +74,39 @@ jobs:
       - name: Build
         run: scons ${{ matrix.options }} optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=7
 
+      # (Its own key: this builds any branch, and the release must not take files from it.)
+      - name: Gradle cache
+        if: matrix.name == 'android'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: phone-test-gradle-${{ hashFiles('platform/android/java/**/*.gradle', 'platform/android/java/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            phone-test-gradle-
+            release-android-gradle-
+
+      # Maven Central answers hosted runners with 429 for up to half an hour at times: Google's copy of it is asked first, as in
+      # release.yml. Files that the copy lacks still come from Maven Central.
+      - name: Maven Central mirror
+        if: matrix.name == 'android'
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
+          def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+          gradle.beforeSettings { it.pluginManagement.repositories { maven { url mirror } } }
+          gradle.allprojects { repositories { maven { url mirror } } }
+          EOF
+
       - name: Android template
         if: matrix.name == 'android'
         run: |
           export JAVA_HOME=$JAVA_HOME_17_X64
           cd platform/android/java
-          # (Maven Central turns hosted runners away now and then.)
+          # (Maven Central turns hosted runners away now and then: the last two tries go without its copy.)
           for wait in 60 120 180 0; do
+            [ $wait != 180 ] || rm -f ~/.gradle/init.d/maven-mirror.gradle
             ./gradlew generateGodotTemplates --no-daemon && break
             [ $wait != 0 ] || exit 1
             sleep $wait
