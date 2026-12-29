@@ -2,7 +2,6 @@
 // shader; its code is in scene_forward_clustered_vertex_inc.glsl. The visibility resolve includes this one with the
 // fragment stage's varyings and the code after the material's globals (VS_IN_FRAGMENT, docs/ideas/visibility-buffer.md).
 
-
 // MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): a culled draw's instances are the survivors of
 // its view, listed by record; INSTANCE_INDEX (and so INSTANCE_ID, the record read, the instance state) is the record.
 layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
@@ -348,6 +347,23 @@ VS_OUT(14, vec2, point_coord_interp)
 VS_INVARIANT_POSITION
 
 #ifndef VS_IN_FRAGMENT
+// The light a material works out in vertex() (sun_and_sky_in_vertex): the Mobile renderer's. Here the fragment stage has it.
+vec3 vertex_sun_direction() {
+	return vec3(0.0);
+}
+
+vec3 vertex_sun_light(vec3 p_world) {
+	return vec3(0.0);
+}
+
+vec3 vertex_sky_light(vec3 p_world, vec3 p_normal) {
+	return vec3(0.0);
+}
+
+vec3 vertex_sky_reflection(vec3 p_world, vec3 p_direction, float p_roughness) {
+	return vec3(0.0);
+}
+
 #GLOBALS
 #endif
 

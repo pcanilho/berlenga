@@ -61,6 +61,9 @@ void GodotPhysXProjectSettings::register_settings() {
 	// Times every PhysXHair3D's lod_strands_per_pixel. Phones: docs/ideas/hair.md, "Fewer strands on phones".
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/hair/strands_per_pixel_scale", PROPERTY_HINT_RANGE, "0.1,4,0.05,or_greater"), 1.0);
 	GLOBAL_DEF("physics/physx_3d/hair/strands_per_pixel_scale.mobile", 0.5);
+	// The sun's and the sky's light once per strand point (Mobile renderer): docs/ideas/hair.md, "Light per strand point".
+	GLOBAL_DEF("physics/physx_3d/hair/light_per_point", false);
+	GLOBAL_DEF("physics/physx_3d/hair/light_per_point.mobile", true);
 #ifdef GODOT_PHYSX_GPU
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/gpu_dynamics"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/soft_body/mode", PROPERTY_HINT_ENUM, "Auto,CPU,GPU"), 0);

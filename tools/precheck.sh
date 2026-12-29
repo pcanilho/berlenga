@@ -1579,6 +1579,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	BENCH_ENGINE="--rendering-method mobile" run_suite hidden_fluid HIDDENFLUID docs/bench/hidden_fluid 1
 	# Blended surfaces at half resolution against the picture with every pixel shaded, and no pass without them (29 Dec).
 	BENCH_ENGINE="--rendering-method mobile" run_suite half_resolution HALFRES docs/bench/half_resolution 1
+	# Hair lit once per strand point against hair lit at every pixel, under each kind of light (29 Dec).
+	BENCH_ENGINE="--rendering-method mobile" run_suite hair_point_light HAIRPOINT docs/bench/hair_point_light 1
 	# Meshes made on 32 worker threads at once, whatever this machine has (a plant set loading from the world cache):
 	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
 	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1

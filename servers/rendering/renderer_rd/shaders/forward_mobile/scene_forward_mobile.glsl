@@ -272,6 +272,8 @@ layout(location = 14) out vec2 point_coord_interp;
 
 invariant gl_Position;
 
+#include "scene_forward_mobile_vertex_light_inc.glsl"
+
 #GLOBALS
 
 #define scene_data scene_data_block.data
@@ -1054,8 +1056,8 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 // Before the material's own functions, which name them too.
 #define global_time scene_data_block.data.time // TIME
 #define global_previous_frame false // PREVIOUS_FRAME
-#include "../six_way_inc.glsl"
 #include "../float_color_dither_inc.glsl"
+#include "../six_way_inc.glsl"
 
 /* Varyings */
 
@@ -1292,48 +1294,7 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 #include "../ground_bounce_inc.glsl"
 #endif
 
-// sun_visibility(world_position) (spatial fragment and light): the first directional light's shadow,
-// with its projector (the cloud shadow), at any world position. One hardware PCF tap from the cascade
-// that covers the point; callers that march through a medium jitter their steps instead.
-vec3 sun_visibility(vec3 p_world) {
-	if (scene_data_block.data.directional_light_count == 0u) {
-		return vec3(1.0);
-	}
-	mat4 view = transpose(mat4(scene_data_block.data.view_matrix[0], scene_data_block.data.view_matrix[1], scene_data_block.data.view_matrix[2], vec4(0.0, 0.0, 0.0, 1.0)));
-	vec3 vertex = (view * vec4(p_world, 1.0)).xyz;
-	float shadow = 1.0;
-	if (directional_lights.data[0].shadow_opacity > 0.001) {
-		float depth_z = -vertex.z;
-		vec4 splits = directional_lights.data[0].shadow_split_offsets;
-		vec4 coord = vec4(-1.0);
-		if (depth_z < splits.x) {
-			coord = directional_lights.data[0].shadow_matrix1 * vec4(vertex + directional_lights.data[0].direction * directional_lights.data[0].shadow_bias.x, 1.0);
-		} else if (depth_z < splits.y) {
-			coord = directional_lights.data[0].shadow_matrix2 * vec4(vertex + directional_lights.data[0].direction * directional_lights.data[0].shadow_bias.y, 1.0);
-		} else if (depth_z < splits.z) {
-			coord = directional_lights.data[0].shadow_matrix3 * vec4(vertex + directional_lights.data[0].direction * directional_lights.data[0].shadow_bias.z, 1.0);
-		} else if (depth_z < splits.w) {
-			coord = directional_lights.data[0].shadow_matrix4 * vec4(vertex + directional_lights.data[0].direction * directional_lights.data[0].shadow_bias.w, 1.0);
-		}
-		if (coord.w > 0.0) {
-			coord /= coord.w;
-			shadow = textureProj(sampler2DShadow(directional_shadow_atlas, shadow_sampler), vec4(coord.xy, coord.z, 1.0));
-			shadow = mix(shadow, 1.0, smoothstep(directional_lights.data[0].fade_from, directional_lights.data[0].fade_to, vertex.z));
-			shadow = mix(1.0, shadow, directional_lights.data[0].shadow_opacity);
-		}
-	}
-	return shadow * directional_cloud_projector(0u, vertex);
-}
-
-// sun_direction() (spatial fragment and light): the first directional light's direction, toward the light, in
-// world space; zero without one. For a surface that shadows itself per pixel and hands the result to SUN_SHADOW.
-vec3 sun_direction() {
-	if (scene_data_block.data.directional_light_count == 0u) {
-		return vec3(0.0);
-	}
-	mat3 inv_view = mat3(transpose(mat4(scene_data_block.data.inv_view_matrix[0], scene_data_block.data.inv_view_matrix[1], scene_data_block.data.inv_view_matrix[2], vec4(0.0, 0.0, 0.0, 1.0))));
-	return normalize(inv_view * directional_lights.data[0].direction);
-}
+#include "scene_forward_mobile_sun_inc.glsl"
 
 // relief_sun_direction(): sun_direction() for relief without geometry (parallax); the path tracer's is nonzero.
 vec3 relief_sun_direction() {
@@ -1386,9 +1347,9 @@ layout(location = 0) out vec4 frag_color;
 
 // Mobile's viewport_size is already the rendered part with dynamic resolution.
 #define VIEWPORT_SIZE_IS_RENDERED_PART
-#include "../smoke_shadow_lamps_inc.glsl"
 #include "../scene_forward_lights_inc.glsl"
 #include "../smoke_shadow_inc.glsl"
+#include "../smoke_shadow_lamps_inc.glsl"
 
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(USE_VERTEX_LIGHTING)
 
@@ -2118,7 +2079,9 @@ void main() {
 
 #ifndef MODE_UNSHADED
 	// Used in regular draw pass and when drawing SDFs for SDFGI and materials for VoxelGI.
+#ifndef SUN_AND_SKY_IN_VERTEX // There, EMISSION brings the scene's light, which has the exposure already.
 	emission *= half(scene_data.emissive_exposure_normalization);
+#endif
 #endif
 
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
@@ -2138,6 +2101,12 @@ void main() {
 #endif
 
 #ifndef AMBIENT_LIGHT_DISABLED
+#ifdef SUN_AND_SKY_IN_VERTEX
+	// The material's vertex() lit the point with the sky already (vertex_sky_light(), vertex_sky_reflection()).
+	bool sky_in_fragment = !sc_sky_in_vertex();
+#else
+	const bool sky_in_fragment = true;
+#endif
 #ifdef BENT_NORMAL_MAP_USED
 	hvec3 indirect_normal = bent_normal_vector;
 #else
@@ -2145,10 +2114,9 @@ void main() {
 #endif
 
 	// The sky's light through the clouds over this point (cloud_sky_light()).
-	float sky_light_clouds = cloud_sky_light(vec3(dot(scene_data.inv_view_matrix[0], vec4(vertex, 1.0)), dot(scene_data.inv_view_matrix[1], vec4(vertex, 1.0)), dot(scene_data.inv_view_matrix[2], vec4(vertex, 1.0))),
-			vec3(scene_data.inv_view_matrix[0].w, scene_data.inv_view_matrix[1].w, scene_data.inv_view_matrix[2].w));
+	float sky_light_clouds = !sky_in_fragment ? 1.0 : cloud_sky_light(vec3(dot(scene_data.inv_view_matrix[0], vec4(vertex, 1.0)), dot(scene_data.inv_view_matrix[1], vec4(vertex, 1.0)), dot(scene_data.inv_view_matrix[2], vec4(vertex, 1.0))), vec3(scene_data.inv_view_matrix[0].w, scene_data.inv_view_matrix[1].w, scene_data.inv_view_matrix[2].w));
 
-	if (sc_scene_use_reflection_cubemap()) {
+	if (sky_in_fragment && sc_scene_use_reflection_cubemap()) {
 #ifdef LIGHT_ANISOTROPY_USED
 		// https://google.github.io/filament/Filament.html#lighting/imagebasedlights/anisotropy
 		hvec3 anisotropic_direction = anisotropy >= 0.0 ? binormal : tangent;
@@ -2187,7 +2155,7 @@ void main() {
 
 #ifndef USE_LIGHTMAP
 	//lightmap overrides everything
-	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT)) {
+	if (sky_in_fragment && bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT)) {
 		ambient_light = hvec3(scene_data.ambient_light_color_energy.rgb);
 
 		if (sc_scene_use_ambient_cubemap()) {
@@ -2552,7 +2520,7 @@ void main() {
 #endif
 
 #ifndef AMBIENT_LIGHT_DISABLED
-	{
+	if (sky_in_fragment) {
 #if defined(DIFFUSE_TOON)
 		//simplify for toon, as
 		indirect_specular_light *= specular * metallic * albedo * half(2.0);
@@ -2604,8 +2572,13 @@ void main() {
 	direct_specular_light += hvec3(specular_light_interp.rgb) * f0;
 #endif
 
+#ifdef SUN_AND_SKY_IN_VERTEX
+#define FIRST_DIRECTIONAL_LIGHT 1u // The material's vertex() has the first one's light (vertex_sun_light()).
+#else
+#define FIRST_DIRECTIONAL_LIGHT 0u
+#endif
 	uint directional_lights_count = sc_directional_lights(scene_data.directional_light_count);
-	if (directional_lights_count > 0) {
+	if (directional_lights_count > FIRST_DIRECTIONAL_LIGHT) {
 #ifndef SHADOWS_DISABLED
 		// Do shadow and lighting in two passes to reduce register pressure
 		half shadows[8];
@@ -2639,7 +2612,7 @@ void main() {
 			// Only process the first light's shadow for vertex lighting.
 			for (uint i = 0; i < 1; i++) {
 #else
-		for (uint i = 0; i < directional_lights_count; i++) {
+		for (uint i = FIRST_DIRECTIONAL_LIGHT; i < directional_lights_count; i++) {
 #endif
 				if (!bool(directional_lights.data[i].mask & instances.data[draw_call.instance_index].layer_mask)) {
 					continue; //not masked
@@ -2659,9 +2632,9 @@ void main() {
 					hvec3 light_dir = hvec3(directional_lights.data[i].direction);
 					hvec3 base_normal_bias = geo_normal * (half(1.0) - max(half(0.0), dot(light_dir, -geo_normal)));
 
-#define BIAS_FUNC(m_var, m_idx) \
-	hvec3 normal_bias = base_normal_bias * half(directional_lights.data[i].shadow_normal_bias[m_idx]); \
-	normal_bias -= light_dir * dot(light_dir, normal_bias); \
+#define BIAS_FUNC(m_var, m_idx)                                                                                 \
+	hvec3 normal_bias = base_normal_bias * half(directional_lights.data[i].shadow_normal_bias[m_idx]);          \
+	normal_bias -= light_dir * dot(light_dir, normal_bias);                                                     \
 	normal_bias += light_dir * half(directional_lights.data[i].shadow_bias[m_idx] + directional_shadow_offset); \
 	m_var.xyz += vec3(normal_bias);
 
@@ -2795,7 +2768,7 @@ void main() {
 
 #ifndef USE_VERTEX_LIGHTING
 		uint directional_lights_count = sc_directional_lights(scene_data.directional_light_count);
-		for (uint i = 0; i < directional_lights_count; i++) {
+		for (uint i = FIRST_DIRECTIONAL_LIGHT; i < directional_lights_count; i++) {
 			if (!bool(directional_lights.data[i].mask & instances.data[draw_call.instance_index].layer_mask)) {
 				continue; //not masked
 			}

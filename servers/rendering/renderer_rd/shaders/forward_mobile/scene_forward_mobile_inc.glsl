@@ -247,6 +247,18 @@ bool sc_use_ssao() {
 	return (sc_packed_3() & 2U) != 0;
 }
 
+#ifdef SUN_AND_SKY_IN_VERTEX
+// Whether the material's vertex() takes the sky's light: not where a lightmap, SDFGI, a reflection probe or ambient
+// occlusion changes it at each pixel. Both stages must agree.
+bool sc_sky_in_vertex() {
+#ifdef USE_LIGHTMAP
+	return false;
+#else
+	return !sc_use_sdfgi() && !sc_use_ssao() && sc_reflection_probes(8) == 0u;
+#endif
+}
+#endif
+
 // Screen-space sun shadows (rendering/lights_and_shadows/mobile/screen_space_shadows), from the depth prepass.
 bool sc_use_screen_space_shadows() {
 	return (sc_packed_3() & 4U) != 0;

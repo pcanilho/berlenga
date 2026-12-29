@@ -244,6 +244,72 @@ void fibre_look(float p_seed, float p_along, out vec3 r_sigma, out vec3 r_color)
 	}
 }
 
+#ifdef HAIR_SCATTERING
+// Unreal Engine's hair shading (Karis, "Physically Based Hair Shading in Unreal", SIGGRAPH 2016):
+// Marschner et al.'s three lobes (R reflection, TT through the fibre, TRT the coloured second
+// highlight) in d'Eon's form, with Unreal's fits for the azimuthal terms, plus its approximation
+// of multiple scattering so the side away from the light is lit through the hair, tinted deeper
+// the more hair the light crosses. Widths and tilt follow the path tracer's fibre (Chiang 2016) so
+// the highlights sit where the path tracer puts them.
+float hair_g(float b, float x) {
+	b = max(b, 1e-3);
+	return exp(-0.5 * x * x / (b * b)) / (2.5066283 * b);
+}
+
+float hair_f(float c) {
+	const float f0 = 0.0465; // n = 1.55
+	return f0 + (1.0 - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
+}
+
+// The light a fibre along T scatters from L toward V, for one unit of light. shadow: how much of it the hair in front
+// lets through, which tints the light scattered many times.
+vec3 hair_scatter(vec3 T, vec3 base, vec3 L, vec3 V, float shadow, out float r_cos_phi) {
+	float sin_l = clamp(dot(T, L), -1.0, 1.0);
+	float sin_v = clamp(dot(T, V), -1.0, 1.0);
+	float cos_d = max(cos(0.5 * abs(asin(sin_v) - asin(sin_l))), 0.05);
+	vec3 lp = L - sin_l * T;
+	vec3 vp = V - sin_v * T;
+	r_cos_phi = dot(lp, vp) * inversesqrt(dot(lp, lp) * dot(vp, vp) + 1e-4);
+	float cos_half_phi = sqrt(clamp(0.5 + 0.5 * r_cos_phi, 0.0, 1.0));
+	float n_prime = 1.19 / cos_d + 0.36 * cos_d;
+	// Longitudinal width: Chiang's mapping of the fibre roughness, as the path tracer.
+	float bm = fibre_roughness.x;
+	float b = 0.726 * bm + 0.812 * bm * bm + 3.7 * pow(bm, 20.0);
+	const float tilt = 0.035; // cuticle scales, 2 degrees
+
+	vec3 s = vec3(0.0);
+	// R
+	float sa = sin(-2.0 * tilt);
+	float ca = cos(-2.0 * tilt);
+	float shift = 2.0 * sa * (ca * cos_half_phi * sqrt(1.0 - sin_v * sin_v) + sa * sin_v);
+	s += vec3(hair_g(b * 1.41421 * cos_half_phi, sin_l + sin_v - shift) * 0.25 * cos_half_phi * hair_f(sqrt(clamp(0.5 + 0.5 * dot(V, L), 0.0, 1.0))));
+	// TT
+	float a = 1.0 / n_prime;
+	float h = cos_half_phi * (1.0 + a * (0.6 - 0.8 * r_cos_phi));
+	float f = hair_f(cos_d * sqrt(clamp(1.0 - h * h, 0.0, 1.0)));
+	vec3 tp = pow(base, vec3(0.5 * sqrt(clamp(1.0 - h * h * a * a, 0.0, 1.0)) / cos_d));
+	s += hair_g(0.5 * b, sin_l + sin_v - tilt) * exp(-3.65 * r_cos_phi - 3.98) * (1.0 - f) * (1.0 - f) * tp;
+	// TRT
+	f = hair_f(0.5 * cos_d);
+	tp = pow(base, vec3(0.8 / cos_d));
+	s += hair_g(2.0 * b, sin_l + sin_v - 4.0 * tilt) * exp(17.0 * r_cos_phi - 16.78) * (1.0 - f) * (1.0 - f) * f * tp;
+	// Multiple scattering: wrapped light around a normal facing the viewer, blended with
+	// Kajiya-Kay's diffuse, tinted by the hair's colour the deeper it is in shadow. Only a
+	// directional light's attenuation is its shadow alone.
+	vec3 vn = V - T * sin_v;
+	vn = dot(vn, vn) > 1e-8 ? normalize(vn) : V;
+	float wrap = clamp((dot(vn, L) + 1.0) * 0.25, 0.0, 1.0);
+	float scatter = (1.0 / PI) * mix(wrap, 1.0 - abs(sin_l), 0.33);
+	float luma = max(dot(base, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+	s += sqrt(base) * scatter * pow(base / luma, vec3(1.0 - shadow));
+	return max(s, vec3(0.0));
+}
+#endif
+
+#ifdef HAIR_POINT_LIGHT
+varying vec3 point_light; // the sun's and the sky's light off this strand point
+#endif
+
 void vertex() {
 	strand_seed = fract(sin(floor((CUSTOM0.x + 0.5) / float(max(slot_points, 1))) * 12.9898) * 43758.5453);
 	vec4 here = hair_point(CUSTOM0.x);
@@ -279,6 +345,9 @@ void vertex() {
 	strand_tangent = normalize(mat3(MODELVIEW_MATRIX) * t);
 	dom_trans = vec4(1.0);
 	dom_past = vec4(-1.0);
+#ifdef HAIR_POINT_LIGHT
+	point_light = vec3(0.0);
+#endif
 	// A second strip draws nothing in raster (collapsed below), so it skips the lookups.
 	if (dom_maps > 0 && !IN_PATH_TRACER && !IN_SHADOW_PASS && !PREVIOUS_FRAME && CUSTOM1.w < 0.5) {
 		vec4 lt;
@@ -315,8 +384,49 @@ void vertex() {
 		// The second strip is not needed facing the camera: collapsed to a line, it draws nothing.
 		float side = CUSTOM1.w > 0.5 ? 0.0 : strand_across;
 		POSITION = PROJECTION_MATRIX * vec4(pv + right * (drawn * side), 1.0);
-		NORMAL = normalize(transpose(mat3(MODELVIEW_MATRIX)) * cross(right, tv));
+		NORMAL = normalize(transpose(mat3(MODELVIEW_MATRIX)) * cross(tv, right)); // facing the viewer
 		TANGENT = normalize(transpose(mat3(MODELVIEW_MATRIX)) * right);
+#ifdef HAIR_POINT_LIGHT
+		// Light per strand point (docs/ideas/hair.md; Indiana Jones and the Great Circle, SIGGRAPH 2025): the light
+		// changes little between two points, while each pixel under the hair is drawn by many strands.
+		if (drawn > 0.0 && side != 0.0 && !IN_SHADOW_PASS && !PREVIOUS_FRAME) {
+			vec3 sigma;
+			vec3 mass;
+			fibre_look(strand_seed, UV.y, sigma, mass);
+			mat3 to_world = mat3(INV_VIEW_MATRIX);
+			vec3 world = (MODEL_MATRIX * vec4(p, 1.0)).xyz;
+			vec3 view = to_world * -eye;
+			vec3 tangent = to_world * tv;
+			vec3 normal = to_world * cross(tv, right); // facing the viewer
+			// The sun, past the hair in front (its deep opacity map) and what stands beyond it (the shadow map).
+			vec3 sun = vertex_sun_direction();
+			float through = 1.0;
+			float past = 0.0;
+			for (int k = 0; k < 4; k++) {
+				if (k < dom_maps && k != dom_snow_slot && dom_slot[k * 4 + 1].w < 0.5 && dot(sun, dom_slot[k * 4 + 3].xyz) > 0.999) {
+					through = clamp(dom_trans[k], 0.0, 1.0);
+					past = dom_past[k] >= 0.0 ? dom_past[k] + 0.005 : 0.0;
+					break;
+				}
+			}
+			if (through > 0.0) {
+				vec3 light = vertex_sun_light(world + sun * past);
+				if (light != vec3(0.0)) {
+					float cos_phi;
+					point_light = hair_scatter(tangent, mass, sun, view, through, cos_phi) * light * through;
+				}
+			}
+			// The sky, as the fragment stage lights a rough dielectric (its split-sum fit and specular occlusion).
+			float rough = fibre_roughness.x;
+			vec3 ambient = vertex_sky_light(world, normal);
+			vec3 mirrored = mix(reflect(-view, normal), normal, rough * rough);
+			vec4 fit = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+			float grazing = min(fit.x * fit.x, exp2(-9.28 * clamp(dot(normal, view), 0.0, 1.0))) * fit.x + fit.y;
+			vec2 env = vec2(-1.04, 1.04) * grazing + fit.zw;
+			float reflected = (env.x * 0.04 + env.y) * min(8.0 * dot(ambient, vec3(0.3, 0.59, 0.11)), 1.0);
+			point_light += ambient * mass + vertex_sky_reflection(world, mirrored, rough) * reflected;
+		}
+#endif
 	}
 }
 
@@ -330,11 +440,15 @@ void fragment() {
 	fibre_look(strand_seed, UV.y, sigma, mass);
 	ALBEDO = mass;
 	ROUGHNESS = fibre_roughness.x;
+#ifdef HAIR_POINT_LIGHT
+	EMISSION = point_light;
+#else
 	ANISOTROPY = 0.8;
 	ANISOTROPY_FLOW = vec2(1.0, 0.0); // The highlight runs across the strands.
 	HAIR = 1.0;
 	HAIR_ABSORPTION = sigma;
 	HAIR_ROUGHNESS = fibre_roughness;
+#endif
 	float coverage = 1.0;
 	if (!IN_PATH_TRACER) {
 		// TressFX coverage: the share of this pixel the strand covers. A strand wider than a pixel
@@ -406,62 +520,9 @@ void fragment() {
 }
 
 #ifdef HAIR_SCATTERING
-// Unreal Engine's hair shading (Karis, "Physically Based Hair Shading in Unreal", SIGGRAPH 2016):
-// Marschner et al.'s three lobes (R reflection, TT through the fibre, TRT the coloured second
-// highlight) in d'Eon's form, with Unreal's fits for the azimuthal terms, plus its approximation
-// of multiple scattering so the side away from the light is lit through the hair, tinted deeper
-// the more hair the light crosses. Widths and tilt follow the path tracer's fibre (Chiang 2016) so
-// the highlights sit where the path tracer puts them.
-float hair_g(float b, float x) {
-	b = max(b, 1e-3);
-	return exp(-0.5 * x * x / (b * b)) / (2.5066283 * b);
-}
-
-float hair_f(float c) {
-	const float f0 = 0.0465; // n = 1.55
-	return f0 + (1.0 - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
-}
-
 void light() {
 	vec3 T = normalize(light_tangent);
 	vec3 base = ALBEDO;
-	float sin_l = clamp(dot(T, LIGHT), -1.0, 1.0);
-	float sin_v = clamp(dot(T, VIEW), -1.0, 1.0);
-	float cos_d = max(cos(0.5 * abs(asin(sin_v) - asin(sin_l))), 0.05);
-	vec3 lp = LIGHT - sin_l * T;
-	vec3 vp = VIEW - sin_v * T;
-	float cos_phi = dot(lp, vp) * inversesqrt(dot(lp, lp) * dot(vp, vp) + 1e-4);
-	float cos_half_phi = sqrt(clamp(0.5 + 0.5 * cos_phi, 0.0, 1.0));
-	float n_prime = 1.19 / cos_d + 0.36 * cos_d;
-	// Longitudinal width: Chiang's mapping of the fibre roughness, as the path tracer.
-	float bm = fibre_roughness.x;
-	float b = 0.726 * bm + 0.812 * bm * bm + 3.7 * pow(bm, 20.0);
-	const float tilt = 0.035; // cuticle scales, 2 degrees
-
-	vec3 s = vec3(0.0);
-	// R
-	float sa = sin(-2.0 * tilt);
-	float ca = cos(-2.0 * tilt);
-	float shift = 2.0 * sa * (ca * cos_half_phi * sqrt(1.0 - sin_v * sin_v) + sa * sin_v);
-	s += vec3(hair_g(b * 1.41421 * cos_half_phi, sin_l + sin_v - shift) * 0.25 * cos_half_phi * hair_f(sqrt(clamp(0.5 + 0.5 * dot(VIEW, LIGHT), 0.0, 1.0))));
-	// TT
-	float a = 1.0 / n_prime;
-	float h = cos_half_phi * (1.0 + a * (0.6 - 0.8 * cos_phi));
-	float f = hair_f(cos_d * sqrt(clamp(1.0 - h * h, 0.0, 1.0)));
-	vec3 tp = pow(base, vec3(0.5 * sqrt(clamp(1.0 - h * h * a * a, 0.0, 1.0)) / cos_d));
-	s += hair_g(0.5 * b, sin_l + sin_v - tilt) * exp(-3.65 * cos_phi - 3.98) * (1.0 - f) * (1.0 - f) * tp;
-	// TRT
-	f = hair_f(0.5 * cos_d);
-	tp = pow(base, vec3(0.8 / cos_d));
-	s += hair_g(2.0 * b, sin_l + sin_v - 4.0 * tilt) * exp(17.0 * cos_phi - 16.78) * (1.0 - f) * (1.0 - f) * f * tp;
-	// Multiple scattering: wrapped light around a normal facing the viewer, blended with
-	// Kajiya-Kay's diffuse, tinted by the hair's colour the deeper it is in shadow. Only a
-	// directional light's attenuation is its shadow alone.
-	vec3 vn = VIEW - T * sin_v;
-	vn = dot(vn, vn) > 1e-8 ? normalize(vn) : VIEW;
-	float wrap = clamp((dot(vn, LIGHT) + 1.0) * 0.25, 0.0, 1.0);
-	float scatter = (1.0 / PI) * mix(wrap, 1.0 - abs(sin_l), 0.33);
-	float luma = max(dot(base, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
 	// A light with a deep opacity map: its shadow through the hair is the map's (the shadow map
 	// lookup skipped the hair's own layers). The map is found by the light's direction: a
 	// directional light's own, an omni or spot light's toward its position.
@@ -493,6 +554,8 @@ void light() {
 			}
 		}
 	}
+	float cos_phi;
+	vec3 scattered = hair_scatter(T, base, LIGHT, VIEW, shadow, cos_phi);
 	attenuation *= hair_clump.x;
 	if (hair_clump.y > 0.0 && cos_phi > 0.0) {
 		// Thick strands' shadowing-masking (Huang et al. 2025, Eqs. 12-15): with light and view on
@@ -503,12 +566,11 @@ void light() {
 		float p_m = (1.0 - hair_clump.y) * 0.2;
 		attenuation *= p_s * a_f + max(1.0 - p_m - p_s, 0.0);
 	}
-	s += sqrt(base) * scatter * pow(base / luma, vec3(1.0 - shadow));
 	if (hair_snow > 0.5) {
 		// Snow on a card: matte (Lambert; ALBEDO is the snow's), as the snow's own clumps.
 		DIFFUSE_LIGHT += max(dot(NORMAL, LIGHT), 0.0) * ATTENUATION * LIGHT_COLOR / PI;
 	} else {
-		SPECULAR_LIGHT += max(s, vec3(0.0)) * LIGHT_COLOR * attenuation;
+		SPECULAR_LIGHT += scattered * LIGHT_COLOR * attenuation;
 	}
 }
 #endif
@@ -851,7 +913,7 @@ void fragment() {
 }
 )";
 
-Ref<Shader> PhysXHair3D::render_shaders[2];
+Ref<Shader> PhysXHair3D::render_shaders[3];
 Ref<Shader> PhysXHair3D::card_shaders[2];
 Ref<Shader> PhysXHair3D::snow_shader;
 Ref<Shader> PhysXHair3D::shadow_shaders[2];
@@ -859,6 +921,7 @@ Ref<Shader> PhysXHair3D::shadow_shaders[2];
 void PhysXHair3D::free_shared() {
 	render_shaders[0].unref();
 	render_shaders[1].unref();
+	render_shaders[2].unref();
 	card_shaders[0].unref();
 	card_shaders[1].unref();
 	snow_shader.unref();
@@ -1181,10 +1244,12 @@ void PhysXHair3D::_make_material() {
 	if (render_material.is_valid() && render_material->get_shader().is_valid()) {
 		copy_material = render_material->duplicate();
 	} else {
-		Ref<Shader> &shader = render_shaders[hair_shading ? 1 : 0];
+		// Only the Mobile renderer gives vertex() the sun's and the sky's light.
+		const bool point_light = hair_shading && OS::get_singleton()->get_current_rendering_method() == "mobile" && bool(GLOBAL_GET("physics/physx_3d/hair/light_per_point"));
+		Ref<Shader> &shader = render_shaders[point_light ? 2 : (hair_shading ? 1 : 0)];
 		if (shader.is_null()) {
 			shader.instantiate();
-			shader->set_code(String(HAIR_RENDER_HEAD) + (hair_shading ? "#define HAIR_SCATTERING\n" : "") + HAIR_RENDER_SHADER);
+			shader->set_code(String(HAIR_RENDER_HEAD) + (point_light ? "render_mode sun_and_sky_in_vertex;\n#define HAIR_POINT_LIGHT\n" : "") + (hair_shading ? "#define HAIR_SCATTERING\n" : "") + HAIR_RENDER_SHADER);
 		}
 		copy_material.instantiate();
 		copy_material->set_shader(shader);
@@ -1212,8 +1277,8 @@ void PhysXHair3D::_make_material() {
 		if (shader.is_null()) {
 			// The strand shader's uniforms, varyings and light(), with the cards' own vertex() and fragment().
 			const String strand = HAIR_RENDER_SHADER;
-			const int body = strand.find("void vertex() {");
-			const int light = strand.find("#ifdef HAIR_SCATTERING\n// Unreal Engine's hair shading");
+			const int body = strand.find("#ifdef HAIR_POINT_LIGHT");
+			const int light = strand.find("#ifdef HAIR_SCATTERING\nvoid light() {");
 			shader.instantiate();
 			shader->set_code(String(HAIR_CARD_HEAD) + (hair_shading ? "#define HAIR_SCATTERING\n" : "") + strand.substr(0, body) + HAIR_CARD_FUNCS + (light >= 0 ? strand.substr(light) : String()));
 		}
