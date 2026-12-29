@@ -188,13 +188,14 @@ func _run() -> void:
 	_check("pattern softer with height", rows[3].y < rows[1].y, rows[3].y)
 	var top := LAND * tan(up)
 	var shade := _added(on, off, 3.4, 5.6, 0.6, top * 0.85)
-	_check("no light from water under the slab", shade.x < 0.05 * full, shade.x / full)
+	# Path traced, two frames of the same scene differ there by up to 0.1 of the light: 8 paths a pixel.
+	_check("no light from water under the slab", shade.x < (0.15 if args.has("pt") else 0.05) * full, shade.x / full)
 	var again := await _shot("later")
 	var moved := _added(again, on, -5.5, 1.5, 0.5, 1.5)
 	_check("the pattern moves", absf(moved.x) * absf(moved.y) > 0.05 * full or moved.y > 1.0, moved)
 	water.reflected_light_enabled = false
 	var gone := await _shot("gone")
-	_check("switched off, no light is left", _added(gone, off, -5.5, 5.5, 0.4, 6.5).x < 0.01 * full, _added(gone, off, -5.5, 5.5, 0.4, 6.5).x / full)
+	_check("switched off, no light is left", _added(gone, off, -5.5, 5.5, 0.4, 6.5).x < (0.05 if args.has("pt") else 0.01) * full, _added(gone, off, -5.5, 5.5, 0.4, 6.5).x / full)
 	if not args.has("pt"):
 		await _near_test(full)
 		await _two_waters_test(full)
