@@ -73,7 +73,9 @@ func _ready() -> void:
 	print("without clouds: plain %.3f, sun_visibility %.3f" % [plain, seen])
 	_check(plain > 0.2 and seen > 0.4, "both sides are lit without clouds")
 
-	sun.light_projector = _flat(Color(0.25, 0.25, 0.25))
+	var projected := _flat(Color(0.25, 0.25, 0.25)) # (Kept: a texture freed while the light still has it is an error.)
+	sun.projector_offset = Vector2(-50, -50) # (Its rect is 100 m wide and starts there.)
+	sun.light_projector = projected
 	var shaded := await _picture()
 	print("under a projector: plain %.3f, sun_visibility %.3f" % [_light(shaded, 0.25), _light(shaded, 0.75)])
 	_check(_light(shaded, 0.25) < plain - 0.05 and _light(shaded, 0.75) < seen - 0.1, "a projector on the sun darkens both")
