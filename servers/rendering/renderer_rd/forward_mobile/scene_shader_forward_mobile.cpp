@@ -95,6 +95,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_world_coordinates = false;
 	uses_billboard_transform = false;
 	uses_particle_trails = false;
+	half_resolution = false;
 	thin_shadow_caster = false;
 
 	int depth_drawi = DEPTH_DRAW_OPAQUE;
@@ -135,6 +136,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["unshaded"] = &unshaded;
 	actions.render_mode_flags["wireframe"] = &wireframe;
 	actions.render_mode_flags["particle_trails"] = &uses_particle_trails;
+	actions.render_mode_flags["half_resolution"] = &half_resolution;
 	actions.render_mode_flags["thin_shadow_caster"] = &thin_shadow_caster;
 	actions.render_mode_flags["world_vertex_coords"] = &uses_world_coordinates;
 	for (const char *mode : { "billboard", "billboard_y", "billboard_particles", "fixed_size" }) {
@@ -275,6 +277,14 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 
 	uses_blend_alpha = blend_mode_uses_blend_alpha(BlendMode(blend_mode));
 
+	if (half_resolution) {
+		// What a color and one alpha can hold, and nothing that writes depth or stencil, or counts in pixels.
+		half_resolution = (((blend_mode == BLEND_MODE_MIX || blend_mode == BLEND_MODE_PREMULTIPLIED_ALPHA) && uses_alpha) || blend_mode == BLEND_MODE_ADD) && !uses_alpha_clip && !uses_depth_prepass_alpha && depth_draw != DEPTH_DRAW_ALWAYS && !writes_depth && !stencil_enabled && !uses_point_size && !wireframe;
+		if (!half_resolution) {
+			WARN_PRINT(vformat("%s: render_mode half_resolution is left out. It takes a blended surface (blend_mix or blend_premul_alpha with ALPHA, or blend_add) without alpha scissor or hash, depth writes, stencil, points or wireframe.", path.is_empty() ? String("Shader") : path));
+		}
+	}
+
 	SceneShaderForwardMobile::singleton->instance_state_pass.compile(instance_state, code, path, ubo_size, texture_uniforms.size());
 }
 
@@ -326,6 +336,10 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 #endif
 
 	RD::PipelineColorBlendState::Attachment blend_attachment = blend_mode_to_blend_attachment(BlendMode(blend_mode));
+	if (half_resolution && blend_mode == BLEND_MODE_ADD) {
+		// The half-size target's alpha is what it covers of the picture: added light covers nothing.
+		blend_attachment.src_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
+	}
 	RD::PipelineColorBlendState blend_state_blend;
 	blend_state_blend.attachments.push_back(blend_attachment);
 	RD::PipelineColorBlendState blend_state_opaque = RD::PipelineColorBlendState::create_disabled(1);

@@ -325,6 +325,11 @@
 		<member name="hair_roughness" type="float" setter="set_hair_roughness" getter="get_hair_roughness" default="0.3">
 			Roughness along the fibre (longitudinal): the width of the highlights. Also the rasterizer's roughness where the surface is hair.
 		</member>
+		<member name="half_resolution" type="bool" setter="set_flag" getter="get_flag" default="false">
+			If [code]true[/code], a blended surface is drawn at half the pixels each way in the Mobile renderer, then laid over the picture with a depth-aware upscale. For soft surfaces that overlap many times, such as smoke, dust, mist and fire, whose shading then costs about a quarter.
+			All surfaces drawn so are sorted among themselves and come after every other transparent surface, so glass or water in front of them is drawn behind them, and only opaque surfaces hide them. It takes an extra pass and a copy of the depth in frames where such a surface is in view, so it only pays where they overlap.
+			It needs [member transparency] [constant TRANSPARENCY_ALPHA] with [member blend_mode] [constant BLEND_MODE_MIX] or [constant BLEND_MODE_PREMULT_ALPHA], or [constant BLEND_MODE_ADD], and no effect that writes depth or stencil. It is ignored otherwise, and in the Forward+ and Compatibility renderers. See also [member ProjectSettings.rendering/shading/half_resolution/enabled]. In shaders, it is [code]render_mode half_resolution[/code].
+		</member>
 		<member name="heightmap_deep_parallax" type="bool" setter="set_heightmap_deep_parallax" getter="is_heightmap_deep_parallax_enabled" default="false">
 			If [code]true[/code], uses parallax occlusion mapping to represent depth in the material instead of simple offset mapping (see [member heightmap_enabled]). This results in a more convincing depth effect, but is much more expensive on the GPU. Only enable this on materials where it makes a significant visual difference.
 		</member>
@@ -964,7 +969,10 @@
 		<constant name="FLAG_USE_FOV_OVERRIDE" value="24" enum="Flags">
 			Enables using [member fov_override].
 		</constant>
-		<constant name="FLAG_MAX" value="25" enum="Flags">
+		<constant name="FLAG_HALF_RESOLUTION" value="25" enum="Flags">
+			Enables [member half_resolution].
+		</constant>
+		<constant name="FLAG_MAX" value="26" enum="Flags">
 			Represents the size of the [enum Flags] enum.
 		</constant>
 		<constant name="DIFFUSE_BURLEY" value="0" enum="DiffuseMode">

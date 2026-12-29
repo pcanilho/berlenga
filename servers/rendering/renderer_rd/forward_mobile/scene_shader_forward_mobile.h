@@ -175,7 +175,8 @@ public:
 				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
 				uint32_t assembly : 1; // A mesh part (draw_call.assembly).
 				uint32_t bake_pass : 1; // render_material()'s bake pass (IN_BAKE_PASS), which needs none of the material's code for the view.
-				uint32_t padding_3 : 10;
+				uint32_t half_size : 1; // Drawn at half the size each way (render_mode half_resolution): the depth copy has four pixels to this one.
+				uint32_t padding_3 : 9;
 			};
 		};
 	};
@@ -307,6 +308,7 @@ public:
 		bool uses_tangent = false;
 		bool writes_tangent = false;
 		bool uses_particle_trails = false;
+		bool half_resolution = false; // render_mode half_resolution, on a surface that can be drawn so (HalfSizeBlend).
 		bool thin_shadow_caster = false; // Its pixels are marked for the screen-space sun shadows (ScreenSpaceShadows).
 		bool uses_normal_map = false;
 		bool uses_bent_normal_map = false;

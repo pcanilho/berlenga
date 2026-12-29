@@ -36,6 +36,7 @@
 #ifdef METAL_ENABLED
 #include "servers/rendering/renderer_rd/effects/metal_fx.h"
 #endif
+#include "servers/rendering/renderer_rd/effects/half_size_blend.h"
 #include "servers/rendering/renderer_rd/effects/screen_space_shadows.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/forward_mobile/cluster_compact_rd.h"
@@ -51,6 +52,8 @@
 #define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
 #define RB_TEX_THIN_CASTERS SNAME("thin_casters")
 #define RB_TEX_SSS_DIFFUSE SNAME("sss_diffuse")
+#define RB_TEX_HALF_SIZE_COLOR SNAME("half_size_color")
+#define RB_TEX_HALF_SIZE_DEPTH SNAME("half_size_depth")
 #define RB_TEX_SSS_DIFFUSE_MSAA SNAME("sss_diffuse_msaa")
 
 class ClusterBuilderRD;
@@ -133,6 +136,8 @@ private:
 #endif
 		// Split lighting: the light under skin (its strength in the alpha), tested against the main pass's depth.
 		RID get_sss_fb();
+		// Blended surfaces of render_mode half_resolution: color and coverage, and the depth they are tested against.
+		RID get_half_size_fb();
 		// The camera's depth prepass (screen-space ambient occlusion): the main pass's depth buffer, resolved into the
 		// single-sample depth texture when MSAA is on.
 		RID get_depth_prepass_fb();
@@ -266,6 +271,12 @@ private:
 			use_material_feedback = p_use_material_feedback;
 		}
 	};
+
+	// Blended surfaces of render_mode half_resolution (docs/ideas/half-resolution-blended.md): the last of the alpha list,
+	// drawn before the transparent pass, which lays them over the picture at its end.
+	bool _half_size_possible(const RenderDataRD *p_render_data) const;
+	void _half_size_render(RenderDataRD *p_render_data, RenderBufferDataForwardMobile *p_buffers, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_reverse_cull, SceneShaderForwardMobile::ShaderSpecialization p_specialization, const Size2i &p_render_size, const Color &p_default_bg_color);
+	void _half_size_blend(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RenderDataRD *p_render_data, const Size2i &p_render_size, bool p_float_color_dither);
 
 	/* Render shadows */
 
@@ -482,6 +493,8 @@ private:
 		bool used_thin_casters = false; // an opaque surface of render_mode thin_shadow_caster
 		bool used_sss = false; // an opaque surface with split lighting is in view
 		Rect2 sss_bounds; // where on the screen, 0 to 1, over all views
+		uint32_t half_size_count = 0; // the last of the alpha list: blended surfaces drawn at half resolution
+		Rect2 half_size_bounds; // likewise
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -586,6 +599,18 @@ private:
 			}
 		};
 
+		// Then those of render_mode half_resolution, last, for one range each to draw.
+		struct SortByHalfSizeReverseDepthAndPriority {
+			_FORCE_INLINE_ bool operator()(const GeometryInstanceSurfaceDataCache *A, const GeometryInstanceSurfaceDataCache *B) const {
+				return A->shader->half_resolution == B->shader->half_resolution ? SortByReverseDepthAndPriority()(A, B) : B->shader->half_resolution;
+			}
+		};
+
+		void sort_by_half_size_reverse_depth_and_priority() {
+			SortArray<GeometryInstanceSurfaceDataCache *, SortByHalfSizeReverseDepthAndPriority> sorter;
+			sorter.sort(elements.ptr(), elements.size());
+		}
+
 		void sort_by_reverse_depth_and_priority() { //used for alpha
 
 			SortArray<GeometryInstanceSurfaceDataCache *, SortByReverseDepthAndPriority> sorter;
@@ -653,6 +678,7 @@ protected:
 
 	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
+	RendererRD::HalfSizeBlend *half_size_blend = nullptr;
 	void _ensure_screen_space_shadows();
 	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
 	bool _process_screen_space_shadows(RenderDataRD *p_render_data, RID p_thin_casters);
