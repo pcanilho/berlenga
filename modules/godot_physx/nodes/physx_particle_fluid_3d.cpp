@@ -1733,6 +1733,14 @@ void PhysXParticleFluid3D::_notification(int p_what) {
 				}
 			}
 		} break;
+		case NOTIFICATION_VISIBILITY_CHANGED: {
+			// The liquid of a hidden node isn't drawn; it comes back with the next step after the node is shown.
+			if (screen_space && is_visible_in_tree()) {
+				_screen_space_attach();
+			} else {
+				_screen_space_detach();
+			}
+		} break;
 		case NOTIFICATION_EXIT_WORLD: {
 			water_fluids.erase(this);
 			_screen_space_detach();
@@ -2089,7 +2097,7 @@ void PhysXParticleFluid3D::set_surface_anisotropy(bool p_enabled) {
 }
 
 void PhysXParticleFluid3D::_screen_space_attach() {
-	if (screen_space_world.is_valid() || !is_inside_world() || Engine::get_singleton()->is_editor_hint()) {
+	if (screen_space_world.is_valid() || !is_inside_world() || !is_visible_in_tree() || Engine::get_singleton()->is_editor_hint()) {
 		return;
 	}
 	World3D *world = get_world_3d().ptr();
@@ -2110,6 +2118,9 @@ void PhysXParticleFluid3D::_screen_space_detach() {
 }
 
 void PhysXParticleFluid3D::_screen_space_publish(const float *p_transforms, int p_count) {
+	if (screen_space_world.is_null()) {
+		return; // Hidden.
+	}
 	PhysXFluidRenderEffect::Snapshot s;
 	s.points.resize(p_count * 4);
 	float *w = s.points.ptrw();
