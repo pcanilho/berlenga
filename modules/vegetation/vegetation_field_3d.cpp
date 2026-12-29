@@ -11965,7 +11965,9 @@ VegetationField3D *VegetationField3D::contact_trample_owner = nullptr;
 // kept shadows all drew anew in it.
 void VegetationField3D::_motion_bound_step(double p_delta) {
 	motion_bound_clock -= p_delta;
-	if (motion_bound_clock <= 0.0 || motion_bound_speed < 0.0f) {
+	// Not while cells still wait for the last bound: wind that changes at every look would start over each time, and the
+	// cells at the end never have their turn.
+	if ((motion_bound_clock <= 0.0 && motion_bound_sweep.is_empty()) || motion_bound_speed < 0.0f) {
 		motion_bound_clock = 0.5;
 		const float speed = VegetationMotionBound::wind_speed_bound();
 		if (speed != motion_bound_speed || VegetationMotionBound::wind_response() != motion_bound_response) {
