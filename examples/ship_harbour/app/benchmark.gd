@@ -70,19 +70,12 @@ func warm_up(world: Node3D, temporal := false) -> void:
 	cancelled = false
 	_take_over(world)
 	var ship: Ship = world.ship
-	var route: Path3D = world.autopilot.route
 	world.autopilot.process_mode = Node.PROCESS_MODE_DISABLED
 	ship.freeze = true
 	var stops := get_tree().get_nodes_in_group("stops")
 	for i in stops.size():
 		var stop: Stop = stops[i]
-		var offset := route.curve.get_closest_offset(route.to_local(stop.global_position))
-		var at := route.to_global(route.curve.sample_baked(offset, true))
-		var ahead := route.to_global(route.curve.sample_baked(fposmod(offset + 1.0, route.curve.get_baked_length()), true))
-		at.y = ship.global_position.y
-		ahead.y = at.y
-		ship.look_at_from_position(at, ahead, Vector3.UP, true)
-		ship.reset_physics_interpolation()
+		place_at(world, stop)
 		var start := Time.get_ticks_msec()
 		var shoots: bool = stop == world.tower_stop
 		var until := start + int((WARM_UP_SHOT_TIME if shoots else WARM_UP_TIME) * 1000.0)
@@ -114,6 +107,19 @@ func warm_up(world: Node3D, temporal := false) -> void:
 		if cancelled:
 			break
 	world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
+
+
+## The ship on its route beside a stop, facing along the route.
+func place_at(world: Node3D, stop: Stop) -> void:
+	var ship: Ship = world.ship
+	var route: Path3D = world.autopilot.route
+	var offset := route.curve.get_closest_offset(route.to_local(stop.global_position))
+	var at := route.to_global(route.curve.sample_baked(offset, true))
+	var ahead := route.to_global(route.curve.sample_baked(fposmod(offset + 1.0, route.curve.get_baked_length()), true))
+	at.y = ship.global_position.y
+	ahead.y = at.y
+	ship.look_at_from_position(at, ahead, Vector3.UP, true)
+	ship.reset_physics_interpolation()
 
 
 ## Whether the sea is still drawn with a shader it will replace: a second one, made for its settings, follows some
