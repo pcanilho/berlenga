@@ -23,8 +23,15 @@ const PART_FRAMES := 30
 ## Timings arrive a few frames late.
 const LAG := 6
 
-## Upscaler to {seconds, frames, gpu: ms summed, parts: {pass: ms summed}, part_frames}.
+## A step of the frame outside the upscaler is listed where its time is this far from the first upscaler's.
+const DIFFERS_MS := 0.2
+
+## Upscaler to {seconds, frames, gpu: ms summed, parts: {pass: ms summed}, rest: {step: ms summed}, part_frames,
+## overlap: ms summed, overlap_frames}. The overlap is how long before the last frame's end a frame began on the graphics
+## chip: that time is in both frames' GPU ms.
 var measured := {}
+var _last_frame := -1
+var _last_end := 0
 
 
 static func choose(viewport: Viewport, upscaler: String) -> void:
@@ -61,7 +68,7 @@ func run(benchmark: Benchmark) -> void:
 
 func _measure(upscaler: String) -> void:
 	if not measured.has(upscaler):
-		measured[upscaler] = {seconds = 0.0, frames = 0, gpu = 0.0, parts = {}, part_frames = 0}
+		measured[upscaler] = {seconds = 0.0, frames = 0, gpu = 0.0, parts = {}, rest = {}, part_frames = 0, overlap = 0.0, overlap_frames = 0}
 	var sums: Dictionary = measured[upscaler]
 	var screen := get_viewport().get_viewport_rid()
 	var start := Time.get_ticks_usec()
@@ -74,6 +81,7 @@ func _measure(upscaler: String) -> void:
 	if not RenderingServer.has_method("set_frame_profiling_enabled"):
 		return
 	RenderingServer.call("set_frame_profiling_enabled", true)
+	_last_frame = -1
 	for i in LAG + PART_FRAMES:
 		await get_tree().process_frame
 		if i >= LAG:
@@ -85,13 +93,28 @@ func _measure(upscaler: String) -> void:
 
 func _read_parts(sums: Dictionary) -> void:
 	var device := RenderingServer.get_rendering_device()
+	var frame := device.get_captured_timestamps_frame()
+	var count := device.get_captured_timestamps_count()
+	if frame == _last_frame or count < 2:
+		return
 	sums.part_frames += 1
-	for i in device.get_captured_timestamps_count() - 1:
+	for i in count - 1:
 		var part := device.get_captured_timestamp_name(i)
-		for known in PASSES:
-			if part.begins_with(known):
-				var ms := (device.get_captured_timestamp_gpu_time(i + 1) - device.get_captured_timestamp_gpu_time(i)) / 1e6
-				sums.parts[part] = sums.parts.get(part, 0.0) + ms
+		var ms := (device.get_captured_timestamp_gpu_time(i + 1) - device.get_captured_timestamp_gpu_time(i)) / 1e6
+		var into: Dictionary = sums.parts if _is_upscaler_pass(part) else sums.rest
+		into[part] = into.get(part, 0.0) + ms
+	if _last_frame >= 0 and frame == _last_frame + 1:
+		sums.overlap += maxf((_last_end - device.get_captured_timestamp_gpu_time(0)) / 1e6, 0.0)
+		sums.overlap_frames += 1
+	_last_frame = frame
+	_last_end = device.get_captured_timestamp_gpu_time(count - 1)
+
+
+func _is_upscaler_pass(part: String) -> bool:
+	for known in PASSES:
+		if part.begins_with(known):
+			return true
+	return false
 
 
 func to_text() -> String:
@@ -101,8 +124,30 @@ func to_text() -> String:
 		text += "%-24s%8.1f%8.2f\n" % [upscaler, sums.frames / sums.seconds, sums.gpu / sums.frames]
 		for part: String in sums.parts:
 			text += "  %-22s%8s%8.2f\n" % [part, "", sums.parts[part] / sums.part_frames]
+		if sums.part_frames:
+			var rest := 0.0
+			for part: String in sums.rest:
+				rest += sums.rest[part] / sums.part_frames
+			text += "  %-22s%8s%8.2f\n" % ["Rest of the frame", "", rest]
+			text += _differences(sums)
+		if sums.overlap_frames:
+			text += "  %-22s%8s%8.2f\n" % ["Beside the last frame", "", sums.overlap / sums.overlap_frames]
 		if not _supported(upscaler):
 			text += "  Not on this device: the engine drew with another.\n"
+	return text
+
+
+## The steps outside the upscaler that take longer or shorter than with the first one.
+func _differences(sums: Dictionary) -> String:
+	var first: Dictionary = measured.values()[0]
+	if first == sums or not first.part_frames:
+		return ""
+	var text := ""
+	var steps: Dictionary = first.rest.merged(sums.rest)
+	for part: String in steps:
+		var ms: float = sums.rest.get(part, 0.0) / sums.part_frames - first.rest.get(part, 0.0) / first.part_frames
+		if absf(ms) >= DIFFERS_MS:
+			text += "    %-20s%8s%+8.2f\n" % [part.left(20), "", ms]
 	return text
 
 

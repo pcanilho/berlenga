@@ -12,7 +12,9 @@
 # phone that warms up slows them alike. About 20 seconds for two modes in two scenes at 60 fps, and the shaders' first compiling.
 #
 # Then a still view of each mode, at a fixed size, against the same view at twice the size: how close it is soon after it
-# starts and once it has settled. A temporal upscaler that gets the right jitter ends well above bilinear scaling.
+# starts and once it has settled. A temporal upscaler that gets the right jitter ends well above bilinear scaling. Then a
+# panning view with things that move in it, each picture against the same frame at twice the size: a trail or a wrong motion
+# vector ends below bilinear scaling.
 extends Node
 
 ## Of main.gd's --mode. "off" is the full size.
@@ -27,19 +29,20 @@ var arguments := {}
 
 ## Mode, with ", heavy" after it in the heavy scene, to {gpu: ms a frame, fps, frames, upscaled: frames, parts: {pass: ms}}. A time the phone doesn't report is 0.
 var measured := {}
-## Mode to {early, late}: PSNR in dB against the view at twice the size.
+## Mode to {early, late, moving}: PSNR in dB against the view at twice the size.
 var pictures := {}
 
 const PICTURE_SIZE := Vector2i(960, 540)
 const EARLY_FRAME := 3
 const LATE_FRAMES := 60
+const MOVING_FRAMES := 8 # Compared one by one, after LATE_FRAMES of the pan.
 
 const SETTLE_FRAMES := 30 # With no shader compiling, before the first time is read.
 const FRAME_LIMIT := 1200
 const WHOLE_FRAMES := 90 # For the whole frame, without the passes' own times, which cost a little to read.
 const PART_FRAMES := 30
 const LAG := 6 # Times arrive some frames late.
-const PARTS: PackedStringArray = ["Motion Vectors", "Camera Motion", "MetalFX Temporal", "GSR 2 Convert", "GSR 2 Upscale"]
+const PARTS: PackedStringArray = ["Motion Vectors", "Camera Motion", "MetalFX Temporal", "GSR 2 Convert", "GSR 2 Upscale", "GSR 1 Upscale"]
 
 
 func run() -> void:
@@ -72,9 +75,9 @@ func to_text() -> String:
 			text += "  GSR 2 took MetalFX's place; the engine's log says why.\n"
 		elif mode.begins_with("metalfx") and not m.parts.has("MetalFX Temporal"):
 			text += "  No MetalFX among the %d passes read.\n" % m.passes
-	text += "\nStill view, dB against twice the size\n%-18s%8s%8s\n" % ["", "early", "settled"]
+	text += "\nPicture, dB against twice the size\n%-18s%8s%8s%8s\n" % ["", "early", "settled", "panning"]
 	for mode: String in pictures:
-		text += "%-18s%8.1f%8.1f\n" % [mode, pictures[mode].early, pictures[mode].late]
+		text += "%-18s%8.1f%8.1f%8.1f\n" % [mode, pictures[mode].early, pictures[mode].late, pictures[mode].moving]
 	return text
 
 
@@ -108,6 +111,7 @@ func _settle() -> void:
 func _compare_pictures() -> void:
 	pictures.clear()
 	var reference: Image
+	var moving_reference: Array[Image] = []
 	for mode: String in PackedStringArray(["reference", "bilinear"]) + modes:
 		var still_view := {"move": "still", "no-movers": "true"}
 		var viewport := _add_view(mode, PICTURE_SIZE, still_view) # Compiles the shaders.
@@ -121,10 +125,31 @@ func _compare_pictures() -> void:
 			await RenderingServer.frame_post_draw
 		var late := viewport.get_texture().get_image()
 		viewport.queue_free()
+		var moving := await _panning_pictures(mode)
 		if mode == "reference":
 			reference = late
-		else:
-			pictures[mode] = {early = _psnr(early, reference), late = _psnr(late, reference)}
+			moving_reference = moving
+			continue
+		var moving_psnr := 0.0
+		for i in MOVING_FRAMES:
+			moving_psnr += _psnr(moving[i], moving_reference[i]) / MOVING_FRAMES
+		pictures[mode] = {early = _psnr(early, reference), late = _psnr(late, reference), moving = moving_psnr}
+
+
+## main.gd poses by its frame number, so the same frames of two modes show the same moment.
+func _panning_pictures(mode: String) -> Array[Image]:
+	var viewport := _add_view(mode, PICTURE_SIZE, {"move": "pan"}) # Compiles what moves.
+	await _settle()
+	viewport.queue_free()
+	viewport = _add_view(mode, PICTURE_SIZE, {"move": "pan"})
+	for i in LATE_FRAMES:
+		await RenderingServer.frame_post_draw
+	var images: Array[Image] = []
+	for i in MOVING_FRAMES:
+		await RenderingServer.frame_post_draw
+		images.append(viewport.get_texture().get_image())
+	viewport.queue_free()
+	return images
 
 
 func _psnr(picture: Image, reference: Image) -> float:
