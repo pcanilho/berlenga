@@ -1575,6 +1575,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite shader_replacement SHADERSWAP docs/bench/shader_replacement 1
 	# Particles stay in the picture when a temporal upscaler starts (28 Dec).
 	BENCH_ENGINE="--rendering-method mobile" run_suite particles_upscaler PARTUPSCALE docs/bench/particles_upscaler 1
+	# A hidden node's liquid isn't drawn, nor do its passes run (29 Dec).
+	BENCH_ENGINE="--rendering-method mobile" run_suite hidden_fluid HIDDENFLUID docs/bench/hidden_fluid 1
 	# Meshes made on 32 worker threads at once, whatever this machine has (a plant set loading from the world cache):
 	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
 	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1
