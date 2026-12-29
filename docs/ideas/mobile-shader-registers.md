@@ -16,15 +16,15 @@ cloud shadow past it and the sky light under the clouds. All three left early on
 `clouds_off` (word 3, bit 24 of the Mobile renderer's specialization), set while no directional light has a projector and no
 cloud sky map is published. When clouds arrive, the pipelines with their code are made as for any other change.
 
-Counted with Arm's offline compiler for the Mali-G68 (Galaxy A35), the sea's fragment shader as a harbour without clouds or
-lamps settles it, its loop of four steps under water written out; cycles, and bytes spilled a pixel:
+Counted with Arm's offline compiler for the Mali-G68 (Galaxy A35), the sea's fragment shader as the harbour demo settles it, its
+loop of four steps under water written out in both; cycles, and bytes spilled a pixel:
 
 | | arithmetic | load/store (the limit) | texture | spilled |
 | --- | --- | --- | --- | --- |
-| before | 155 | 310 | 39.5 | 408 |
-| without the clouds' code | 146 | 258 | 34.5 | 420 |
+| before | 167.5 | 354 | 39 | 418 |
+| without the clouds' code | 158.75 | 299 | 33.5 | 400 |
 
-These are all the instructions in the shader. A pixel runs only some of them, so the frame gains less than the 17%.
+These are all the instructions in the shader. A pixel runs only some of them, so the frame gains less than the 16%.
 
 Forward+ keeps the code: its shaders run on GPUs with registers to spare, and its scenes mostly have clouds. The includes
 take the constant from `CLOUDS_OFF`, so it is one line there if it is ever wanted.
