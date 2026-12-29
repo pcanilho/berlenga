@@ -122,7 +122,7 @@ func _compare() -> void:
 		result.save()
 		costs.queue_free()
 	if PaceCheck.applies() and not _benchmark.cancelled:
-		_run_progress.text = "Benchmark: timing the frame pacing for a minute"
+		_run_progress.text = "Benchmark: timing the frame pacing for a minute and a half"
 		var pace := PaceCheck.new()
 		add_child(pace)
 		await pace.run(_world, _benchmark)

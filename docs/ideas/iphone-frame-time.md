@@ -27,8 +27,10 @@ Now, where only the GPU's time speaks against the next faster rate, that rate is
 its frames are late. Where it never fits, that is under a second of uneven frames after 2, 4, 8, 16 and then every 30 seconds. iOS has no public call for the
 GPU's clock, so trying is the only way to know.
 
-The harbour's `pace_check.gd` (test builds) times three stops as shipped, with frames shown at once, and as shipped again. Fewer GPU ms in
-the middle confirm the cause on the phone; equal ones refute it.
+The harbour's `pace_check.gd` (test builds) times three stops that ran at 80 to 93 fps: as shipped, with frames shown at once, held at 60
+with `Engine.max_fps`, and at once again. Clearly more GPU ms at 60 than at once confirm the lowered clock; the same or fewer speak
+against it. "As shipped" can't tell, since the cure is in it. Overlap with the frame before (below) only lengthens the times at once, so
+a small difference may hide.
 
 ## 2. What the GPU times can't tell
 
