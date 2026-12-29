@@ -11580,6 +11580,7 @@ func _load_shots() -> bool:
 	_log("shots: %d from %s; shot 1: %s" % [_shots.size(), path, str(_shots[0])])
 	print("LANDSCAPE_SHOT 1 of %d out=%s" % [_shots.size(), args.get("out", "")])
 	_apply_shot_sets(_shots[0])
+	_ground_written = _ground_settings() # the ground's shader is written after this, with them
 	return true
 
 
@@ -11617,6 +11618,27 @@ func _apply_mat_props() -> void:
 		_log("ground material: %s = %s" % [pn, str(landscape.material.get(pn))])
 
 
+# rendering/terrain/material/* is read when the ground's shader is written, so a shot that sets one has it written again
+# (and the shot after it, which puts it back). The first shot of each kind compiles: give it a warm-up shot of its own.
+var _ground_written := ""
+
+
+func _ground_settings() -> String:
+	var parts := PackedStringArray()
+	for sn in ["noise_from_table", "relief_scale_from_map"]:
+		parts.append("%s=%s" % [sn, str(ProjectSettings.get_setting("rendering/terrain/material/" + sn, true))])
+	return " ".join(parts)
+
+
+func _ground_follow_settings() -> void:
+	var wanted := _ground_settings()
+	if wanted == _ground_written or landscape == null or not landscape.material is TerrainMaterial3D:
+		return
+	_ground_written = wanted
+	landscape.material.update_shader()
+	print("GROUND_SHADER written again: %s" % wanted)
+
+
 func _more_shots() -> void:
 	for si in range(1, _shots.size()):
 		var t0 := Time.get_ticks_msec()
@@ -11626,6 +11648,7 @@ func _more_shots() -> void:
 		_log("shot %d of %d: %s" % [si + 1, _shots.size(), str(_shots[si])])
 		_apply_shot_sets(_shots[si])
 		_apply_mat_props()
+		_ground_follow_settings()
 		_shot_dlss(_shots[si])
 		await _shot_setup()
 		_log("shot %d set up in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
