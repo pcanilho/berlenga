@@ -197,7 +197,12 @@ run has yet to confirm the cure). Now:
   tree. Each weighs a body by its own blades, so a lawn and a meadow hold different prints of it;
 - a map a steady current holds is sent once, and a field gives the globals back when it stops processing;
 - the globals reach only where there is a press (`RenderingServer.global_shader_parameter_set_region`), so a walker's
-  trail wakes the plants beside it and no others.
+  trail wakes the plants beside it and no others;
+- the plants and tiles whose kept shadows are drawn anew are those near a texel that changed (`BendMapMarks`, 1 m squares,
+  29 Dec), and no longer all within the rect round every change. Beside water that rect was the whole map in every frame: a
+  press on the edge of a map that moves is read from the opposite edge too. Walking the valley slope past its streams (700
+  frames): 120 plant cells a frame for 1,010, 33 squares of 1,131. `test_bend_map.h` moves and presses a map at random and
+  wants a mark wherever a filtered, repeated read differs. Counter: `plants_pressed_anew`. Not timed on a 4090.
 
 Bench `docs/bench/trample_walk`.
 

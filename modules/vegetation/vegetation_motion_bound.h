@@ -91,8 +91,52 @@ inline void bump(GeometryInstance3D *p_instance) {
 	}
 }
 
-// Every pressable plant whose box meets the ground rect (x, z).
-void bump_pressable_in(SceneTree *p_tree, const Rect2 &p_rect);
+// Where a bend map reads otherwise than the one last sent, on 1 m squares of the ground: the rect round all of it is most
+// of the map as soon as two far apart texels change, as they do along any water.
+struct BendMapMarks {
+	Vector2i origin; // The first square (world, m).
+	Vector2i size; // Squares; none: everywhere.
+	LocalVector<uint8_t> squares;
+
+	void begin(const Rect2 &p_rect) {
+		origin = Vector2i(p_rect.position.floor());
+		size = Vector2i(p_rect.get_end().ceil()) - origin;
+		if (int64_t(size.x) * size.y > 1 << 16) { // A map that leapt far away.
+			size = Vector2i();
+		}
+		squares.resize(size.x * size.y);
+		for (uint8_t &s : squares) {
+			s = 0;
+		}
+	}
+	void mark(const Rect2 &p_rect) {
+		const Vector2i lo = (Vector2i(p_rect.position.floor()) - origin).maxi(0);
+		const Vector2i hi = (Vector2i(p_rect.get_end().floor()) - origin).min(size - Vector2i(1, 1));
+		for (int z = lo.y; z <= hi.y; z++) {
+			for (int x = lo.x; x <= hi.x; x++) {
+				squares[z * size.x + x] = 1;
+			}
+		}
+	}
+	bool meets(const Rect2 &p_rect) const {
+		if (squares.is_empty()) {
+			return true;
+		}
+		const Vector2i lo = (Vector2i(p_rect.position.floor()) - origin).maxi(0);
+		const Vector2i hi = (Vector2i(p_rect.get_end().floor()) - origin).min(size - Vector2i(1, 1));
+		for (int z = lo.y; z <= hi.y; z++) {
+			for (int x = lo.x; x <= hi.x; x++) {
+				if (squares[z * size.x + x]) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+};
+
+// Every pressable plant whose box meets the ground rect (x, z); with p_marks only those within p_reach of a marked square.
+void bump_pressable_in(SceneTree *p_tree, const Rect2 &p_rect, const BendMapMarks *p_marks = nullptr, float p_reach = 0.0f);
 
 // Every swaying caster whose box meets one of the ground rects (x, z).
 void shape_changed_in(SceneTree *p_tree, const LocalVector<Rect2> &p_rects);
@@ -130,8 +174,9 @@ inline bool bend_map_pressed(const LocalVector<Vector2> &p_map) {
 
 // The world rect (x, z) of the texels of a bend map (trample) that differ from the copy last sent, then the copy
 // updated. A map that moved is compared where it lies in the world, nothing being pressed outside either rect: what
-// follows the camera changes nothing by itself. False when nothing changed.
-inline bool bend_map_changed(const LocalVector<Vector2> &p_now, Vector2i p_origin, int p_res, float p_texel, LocalVector<Vector2> &r_sent, Vector2i &r_sent_origin, Rect2 &r_rect) {
+// follows the camera changes nothing by itself. False when nothing changed. r_marks: the squares in that rect where a read
+// of the map, filtered and repeated as the shaders do it, can differ.
+inline bool bend_map_changed(const LocalVector<Vector2> &p_now, Vector2i p_origin, int p_res, float p_texel, LocalVector<Vector2> &r_sent, Vector2i &r_sent_origin, Rect2 &r_rect, BendMapMarks *r_marks = nullptr) {
 	if (r_sent.size() == p_now.size() && r_sent_origin == p_origin && memcmp(r_sent.ptr(), p_now.ptr(), p_now.size() * sizeof(Vector2)) == 0) {
 		return false; // The common case: nothing pressed or rising.
 	}
@@ -139,6 +184,9 @@ inline bool bend_map_changed(const LocalVector<Vector2> &p_now, Vector2i p_origi
 	bool any = false;
 	if ((int)r_sent.size() != p_res * p_res) {
 		r_rect = Rect2(Vector2(p_origin) * p_texel, Vector2(size, size));
+		if (r_marks) {
+			r_marks->squares.clear();
+		}
 		any = true;
 	} else {
 		const Vector2i shift = p_origin - r_sent_origin; // A texel of the map now, in the sent one.
@@ -147,10 +195,36 @@ inline bool bend_map_changed(const LocalVector<Vector2> &p_now, Vector2i p_origi
 		const auto inside = [&](int p_x, int p_z) {
 			return p_x >= 0 && p_z >= 0 && p_x < p_res && p_z < p_res;
 		};
+		if (r_marks) {
+			r_marks->begin(Rect2(Vector2(p_origin) * p_texel, Vector2(size, size)).merge(Rect2(Vector2(r_sent_origin) * p_texel, Vector2(size, size))).grow(p_texel * 2.0f));
+		}
+		const auto mark_read = [&](const Vector2i &p_at) {
+			if (r_marks) {
+				r_marks->mark(Rect2(Vector2(p_at) * p_texel, Vector2(p_texel, p_texel)).grow(p_texel * 0.5f)); // As far as the filter reads it.
+			}
+		};
+		// An edge texel is read from the opposite edge too, as far as the filter goes. Its own ground past the edge reads
+		// nothing, until the map moves there.
+		const auto mark_edge = [&](const Vector2i &p_at, const Vector2i &p_origin_of) {
+			const Vector2i t = p_at - p_origin_of;
+			const int ox = t.x == 0 ? p_res : (t.x == p_res - 1 ? -p_res : 0);
+			const int oz = t.y == 0 ? p_res : (t.y == p_res - 1 ? -p_res : 0);
+			mark_read(p_at);
+			if (ox) {
+				mark_read(p_at + Vector2i(ox, 0));
+			}
+			if (oz) {
+				mark_read(p_at + Vector2i(0, oz));
+			}
+			if (ox && oz) {
+				mark_read(p_at + Vector2i(ox, oz));
+			}
+		};
 		const auto mark = [&](const Vector2i &p_at) {
 			lo = lo.min(p_at);
 			hi = hi.max(p_at);
 			any = true;
+			mark_read(p_at);
 		};
 		for (int z = 0; z < p_res; z++) {
 			for (int x = 0; x < p_res; x++) {
@@ -163,13 +237,22 @@ inline bool bend_map_changed(const LocalVector<Vector2> &p_now, Vector2i p_origi
 				if (sent != Vector2() && !inside(x - shift.x, z - shift.y)) {
 					mark(r_sent_origin + Vector2i(x, z)); // Left behind.
 				}
-				if (shift != Vector2i() && (x == 0 || z == 0 || x == p_res - 1 || z == p_res - 1)) {
-					wraps = wraps || now != Vector2() || sent != Vector2();
+				if (x == 0 || z == 0 || x == p_res - 1 || z == p_res - 1) {
+					// Moved: a press here is read from the opposite edge, or no longer. Not moved: only where it changed.
+					if (now != Vector2() && (shift != Vector2i() || now != sent)) {
+						wraps = true;
+						mark_edge(p_origin + Vector2i(x, z), p_origin);
+					}
+					if (sent != Vector2() && (shift != Vector2i() || now != sent)) {
+						wraps = true;
+						mark_edge(r_sent_origin + Vector2i(x, z), r_sent_origin);
+					}
 				}
 			}
 		}
 		if (wraps) {
-			// A press on the edge of a map that moved: the global's sampler repeats, so the opposite edge reads it too.
+			// A press on the edge of a map that moved, or one that changed there: the global's sampler repeats, so the
+			// opposite edge reads it too.
 			r_rect = Rect2(Vector2(p_origin) * p_texel, Vector2(size, size)).merge(Rect2(Vector2(r_sent_origin) * p_texel, Vector2(size, size)));
 			any = true;
 		} else if (any) {

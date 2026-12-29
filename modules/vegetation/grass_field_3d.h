@@ -42,6 +42,10 @@ class MultiMeshInstance3D;
 class MeshInstance3D;
 class TerrainDataMap3D;
 
+namespace VegetationMotionBound {
+struct BendMapMarks;
+}
+
 // Grass blades around the camera (docs/ideas/grass.md), after Ghost of Tsushima (Wohllaib,
 // GDC 2021): blades on a jittered grid seeded by world position, clumps that share height,
 // lean and colour, a quadratic Bezier blade bent by the wind in the vertex shader, density
@@ -831,7 +835,7 @@ private:
 	void _motion_bound_step(double p_delta);
 	void _publish_wind();
 	void _motion_bump_tiles() const;
-	void _motion_bump_rect(const Rect2 &p_rect);
+	void _motion_bump_rect(const Rect2 &p_rect, const VegetationMotionBound::BendMapMarks &p_marks, float p_reach);
 
 protected:
 	void _notification(int p_what);

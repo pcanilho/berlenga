@@ -9963,13 +9963,14 @@ void GrassField3D::_motion_bump_tiles() const {
 	}
 }
 
-void GrassField3D::_motion_bump_rect(const Rect2 &p_rect) {
+void GrassField3D::_motion_bump_rect(const Rect2 &p_rect, const VegetationMotionBound::BendMapMarks &p_marks, float p_reach) {
 	const auto meets = [&](GeometryInstance3D *p_gi) {
 		if (!p_gi || !p_gi->is_inside_tree()) {
 			return false;
 		}
 		const AABB box = p_gi->get_global_transform().xform(p_gi->get_aabb());
-		return Rect2(box.position.x, box.position.z, box.size.x, box.size.z).intersects(p_rect, true);
+		const Rect2 ground(box.position.x, box.position.z, box.size.x, box.size.z);
+		return ground.intersects(p_rect, true) && p_marks.meets(ground.grow(p_reach));
 	};
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
 		if (meets(kv.value.mmi)) {
@@ -9982,7 +9983,7 @@ void GrassField3D::_motion_bump_rect(const Rect2 &p_rect) {
 		}
 	}
 	if (is_inside_tree()) {
-		VegetationMotionBound::bump_pressable_in(get_tree(), p_rect);
+		VegetationMotionBound::bump_pressable_in(get_tree(), p_rect, &p_marks, p_reach);
 	}
 }
 
@@ -10010,9 +10011,11 @@ void GrassField3D::_trample_upload() {
 		// and every pressable plant (PlantGenerator's shader reads the same map). A bent blade reaches past its root
 		// by its height.
 		Rect2 dirty;
-		changed = VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty);
+		VegetationMotionBound::BendMapMarks marks;
+		changed = VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty, &marks);
 		if (changed) {
-			_motion_bump_rect(dirty.grow(MAX(blade_height.x, blade_height.y) * 1.2f));
+			const float reach = MAX(blade_height.x, blade_height.y) * 1.2f;
+			_motion_bump_rect(dirty.grow(MAX(reach, 0.5f * trample_size / res)), marks, reach); // The filter reads half a texel past a change.
 		}
 	}
 	// The texture is sent only when it differs: a steady current keeps the field active without changing it. A map that
