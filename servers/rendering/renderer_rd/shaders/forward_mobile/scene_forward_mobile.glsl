@@ -1047,6 +1047,7 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 #include "scene_forward_mobile_inc.glsl"
 
 #define global_shadow_texel scene_data_block.data.shadow_texel // SHADOW_TEXEL
+#define global_time scene_data_block.data.time // TIME. Before the material's own functions, which name it too.
 #include "../six_way_inc.glsl"
 #include "../float_color_dither_inc.glsl"
 
@@ -1332,7 +1333,6 @@ vec3 relief_sun_direction() {
 float positional_shadow_offset = 0.0;
 
 #define scene_data scene_data_block.data
-#define global_time scene_data_block.data.time
 
 /* clang-format on */
 
