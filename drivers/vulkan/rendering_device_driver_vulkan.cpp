@@ -11288,6 +11288,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return true;
 		case SUPPORTS_MULTI_DRAW_INDIRECT:
 			return physical_device_features.multiDrawIndirect;
+		case SUPPORTS_DEPTH_CLAMP:
+			return physical_device_features.depthClamp;
 		case SUPPORTS_BUFFER_INT64_ATOMICS:
 			return buffer_int64_atomics_support;
 		case SUPPORTS_RASTER_SETS_IN_COMPUTE:

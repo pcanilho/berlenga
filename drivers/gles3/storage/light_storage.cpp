@@ -1397,6 +1397,11 @@ void LightStorage::shadow_atlas_set_size(RID p_atlas, int p_size, bool p_16_bits
 	shadow_atlas->use_16_bits = p_16_bits;
 }
 
+float LightStorage::shadow_atlas_get_spot_near(RID p_atlas, float p_range) {
+	const ShadowAtlas *shadow_atlas = shadow_atlas_owner.get_or_null(p_atlas);
+	return spot_shadow_near(p_range, shadow_atlas && shadow_atlas->use_16_bits && Config::get_singleton()->depth_clamp_supported);
+}
+
 void LightStorage::shadow_atlas_set_quadrant_subdivision(RID p_atlas, int p_quadrant, int p_subdivision) {
 	ShadowAtlas *shadow_atlas = shadow_atlas_owner.get_or_null(p_atlas);
 	ERR_FAIL_NULL(shadow_atlas);

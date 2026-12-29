@@ -117,6 +117,22 @@ public:
 	virtual bool light_instances_can_render_shadow_cube() const {
 		return true;
 	}
+	// The near plane every lamp's casters are looked for from.
+	static constexpr float LAMP_SHADOW_NEAR = 0.025f;
+	// The near plane a spot light's shadow map is drawn from; what lies before it still casts, its depth clamped to the
+	// plane's (p_16_bits_clamped: a map of 16 bits, on a device that clamps). The map holds near / distance (reversed Z),
+	// so one step of 16 bits is distance^2 / (near * 65536): at 200 m, 24 m with the near plane at 2.5 cm, and the
+	// ground's shadow test falls into bands. The step has to stay under what the bias lifts, a share of the distance
+	// (SHADOW_BIAS / 100 / LAMP_SHADOW_NEAR, 1.2 % by default), up to the light's range: near = range / (65536 * 0.012)
+	// = range / 786, taken with room to spare. The near plane sets the map's precision, so it goes as far out as it can
+	// (Microsoft, Common Techniques to Improve Shadow Depth Maps). 32 bit floats keep enough at any range.
+	static float spot_shadow_near(float p_range, bool p_16_bits_clamped) {
+		const float near_plane = MIN(LAMP_SHADOW_NEAR, p_range);
+		return p_16_bits_clamped ? MAX(near_plane, p_range / 512.0f) : near_plane;
+	}
+	virtual float shadow_atlas_get_spot_near(RID p_atlas, float p_range) {
+		return spot_shadow_near(p_range, false);
+	}
 	virtual bool light_instance_is_shadow_visible_at_position(RID p_light, const Vector3 &p_position) const = 0;
 
 	/* PROBE API */

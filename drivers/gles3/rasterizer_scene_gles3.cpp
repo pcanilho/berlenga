@@ -32,6 +32,8 @@
 
 #ifdef GLES3_ENABLED
 
+#define _GL_DEPTH_CLAMP 0x864F // GL_EXT_depth_clamp has the same value
+
 #include "core/config/project_settings.h"
 #include "core/templates/sort_array.h"
 #include "drivers/gles3/effects/copy_effects.h"
@@ -2567,6 +2569,7 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 
 	float zfar = 0.0;
 	bool use_pancake = false;
+	bool clamp_depth = false;
 	float shadow_bias = 0.0;
 	bool reverse_cull = false;
 	bool needs_clear = false;
@@ -2682,6 +2685,8 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 			shadow_bias = light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_BIAS) / 10.0;
 			// Prebake range into bias so we can scale based on distance easily.
 			shadow_bias *= light_storage->light_get_param(base, RSE::LIGHT_PARAM_RANGE);
+			// Drawn from past its nearest casters (RendererLightStorage::spot_shadow_near()).
+			clamp_depth = light_projection.get_z_near() > RendererLightStorage::LAMP_SHADOW_NEAR * 1.001f;
 		}
 		atlas_rect.size.x = shadow_size;
 		atlas_rect.size.y = shadow_size;
@@ -2750,9 +2755,23 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 		spec_constant_base_flags |= SceneShaderGLES3::RENDER_SHADOWS_LINEAR;
 	}
 
+	if (clamp_depth) {
+		glEnable(_GL_DEPTH_CLAMP);
+		// The bias above is a length, and falls under a step of the map (which grows with the distance) far from the
+		// light: one step more, away from the light.
+		glEnable(GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset(0.0f, -1.0f);
+	}
+
 	RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), reverse_cull, spec_constant_base_flags, false);
 
 	_render_list_template<PASS_MODE_SHADOW>(&render_list_params, &render_data, 0, render_list[RENDER_LIST_SECONDARY].elements.size());
+
+	if (clamp_depth) {
+		glDisable(_GL_DEPTH_CLAMP);
+		glDisable(GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset(0.0f, 0.0f);
+	}
 
 	glColorMask(1, 1, 1, 1);
 	scene_state.enable_gl_depth_test(false);

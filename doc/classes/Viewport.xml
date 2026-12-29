@@ -412,6 +412,7 @@
 		</member>
 		<member name="positional_shadow_atlas_16_bits" type="bool" setter="set_positional_shadow_atlas_16_bits" getter="get_positional_shadow_atlas_16_bits" default="true">
 			Use 16 bits for the omni/spot shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
+			A [SpotLight3D] with a range of over about 13 meters is then drawn from a near plane that grows with its range, so that its shadow stays free of bands; casters closer than that plane still cast, but not on each other. On the few devices that cannot clamp depth it is not, and surfaces from about 20 meters from the light on can show bands of shadow: use 32 bits for such lights there.
 		</member>
 		<member name="positional_shadow_atlas_quad_0" type="int" setter="set_positional_shadow_atlas_quadrant_subdiv" getter="get_positional_shadow_atlas_quadrant_subdiv" enum="Viewport.PositionalShadowAtlasQuadrantSubdiv" default="2">
 			The subdivision amount of the first quadrant on the shadow atlas.
