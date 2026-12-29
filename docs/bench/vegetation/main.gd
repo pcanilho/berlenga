@@ -560,6 +560,7 @@ func _physics_process(_d: float) -> void:
 		_checks()
 		await _stream_checks()
 		await _streaming_source_check()
+		await _climate_rebake_check()
 		await _rock_field_check()
 		await _climate_bare_check()
 		_deer_bed_check()
@@ -5321,6 +5322,71 @@ func _sward_settled(g: GrassField3D, eye: Vector3) -> void:
 			last = g.get_tile_count()
 			since = Time.get_ticks_msec()
 			still = 0
+
+# A climate baked anew while plants stream in and grass tiles are on the workers (TerrainDataMap3D.climate_applying): the
+# streamed plants end up where a fresh field puts them, by the new climate.
+func _climate_rebake_check() -> void:
+	var had: ClimateRecipe = dm.climate_recipe
+	dm.climate_recipe = ClimateRecipe.new()
+	dm.bake_climate()
+	var sp: PlantSpecies = field.biome.species[0]
+	field.populate()
+	var temps: Array = []
+	for p in field.get_placements(0):
+		temps.append(dm.get_temperature_at(p))
+	temps.sort()
+	sp.set_rule_range(PlantSpecies.RULE_TEMPERATURE, Vector2(temps[temps.size() / 2], 100.0))
+	var target := Node3D.new()
+	add_child(target)
+	var sf := VegetationField3D.new()
+	sf.far_volume = false
+	sf.populate_on_ready = false
+	sf.biome = field.biome
+	add_child(sf)
+	sf.data_map = sf.get_path_to(dm)
+	sf.stream_target = sf.get_path_to(target)
+	sf.stream_radius = 40.0
+	var g := GrassField3D.new()
+	g.radius = 16.0
+	g.far_shell = false
+	g.rules = PlantSpecies.new()
+	add_child(g)
+	g.data_map = g.get_path_to(dm)
+	# Fields wait for READY to follow the map: in the tree again with their paths set.
+	for f: Node in [sf, g]:
+		remove_child(f)
+		f.request_ready()
+		add_child(f)
+	sf.streaming = true
+	var base: float = dm.climate_recipe.temperature_january
+	var said := [0, 0]
+	var on_applying := func() -> void: said[0] += 1
+	var on_baked := func() -> void: said[1] += 1
+	dm.climate_applying.connect(on_applying)
+	dm.climate_baked.connect(on_baked)
+	for i in 24:
+		await get_tree().process_frame
+		if i % 3 == 0:
+			dm.climate_recipe.temperature_january = base + (0.05 if i % 2 == 0 else -0.05)
+			dm.bake_climate()
+	dm.climate_recipe.temperature_january = base + 0.1
+	dm.bake_climate()
+	var ok := await _stream_wait(sf) >= 0
+	await _sward_settled(g, Vector3.ZERO)
+	field.populate()
+	var want := _streamed_set(field.get_placements(0), Vector2.ZERO, 40.0, sf.tile_size)
+	var same := _same(sf.get_placements(0), want, Vector2.ZERO, 40.0, sf.tile_size)
+	ok = ok and same and want.size() > 0 and said == [9, 9] and g.get_tile_count() > 0
+	_check("climate baked anew while plants stream in: they grow where the new climate lets them, and the grass is whole",
+			ok, [same, want.size(), said, g.get_tile_count()])
+	dm.climate_applying.disconnect(on_applying)
+	dm.climate_baked.disconnect(on_baked)
+	g.free()
+	sf.free()
+	target.free()
+	sp.set_rule_range(PlantSpecies.RULE_TEMPERATURE, Vector2(-100.0, 100.0))
+	dm.climate_recipe = had
+	field.populate()
 
 func _streaming_source_check() -> void:
 	field.populate()

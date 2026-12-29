@@ -4403,6 +4403,7 @@ bool GrassField3D::_fill_start(TileFill *p_job, bool p_at_once) {
 	// Nor may the map's data be replaced under it.
 	if (p_job->map && !p_job->map->is_connected(SNAME("bake_applying"), drop)) {
 		p_job->map->connect(SNAME("bake_applying"), drop);
+		p_job->map->connect(SNAME("climate_applying"), drop);
 	}
 	p_job->due = fill_clock + FILL_DUE;
 	p_job->wanted = fill_clock;
