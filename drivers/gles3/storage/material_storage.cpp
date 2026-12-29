@@ -1407,6 +1407,10 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["sun_visibility_off_screen"] = "sun_visibility_off_screen";
 		actions.renames["sun_direction"] = "sun_direction";
 		actions.renames["relief_sun_direction"] = "relief_sun_direction";
+		actions.renames["vertex_sun_direction"] = "vertex_sun_direction";
+		actions.renames["vertex_sun_light"] = "vertex_sun_light";
+		actions.renames["vertex_sky_light"] = "vertex_sky_light";
+		actions.renames["vertex_sky_reflection"] = "vertex_sky_reflection";
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
 		actions.renames["GROUND_BOUNCE"] = "ground_bounce";
 		actions.renames["GROUND_SUN"] = "ground_sun";

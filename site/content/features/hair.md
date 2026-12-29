@@ -60,6 +60,7 @@ summary: "Fibre shading, strand grooms, TressFX strand simulation with body coll
   *Distance LOD: fewer, wider strands far away, with the same look.*
 
 - **Far hair for crowds** (`cards_enabled`, `card_count`): far strand hair hands over to one thick strand per clump, a clump at a time once it is 2 pixels across, simulating only the guides once the whole head has handed over. Raster only; path tracing keeps the strands.
+- **Light per strand point on phones** (`physics/physx_3d/hair/light_per_point`): on Mobile, the sun's and the sky's light on strands is worked out at each point of a strand instead of at every pixel, with the same look; lamps stay per pixel.
 - **Motion vectors for strands**: TAA, FSR 2 and DLSS follow moving hair instead of smearing it; shaders get `PREVIOUS_FRAME` and `render_mode alpha_motion_vectors`.
 
   ![Moving strand hair: motion vectors before and after, then TAA before and after](media/hair-motion-vectors.jpg)

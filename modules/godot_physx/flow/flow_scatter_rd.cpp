@@ -30,6 +30,7 @@
 
 #include "flow_scatter_rd.h"
 
+#include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -769,6 +770,9 @@ layout(set = 0, binding = 13, std140) uniform GasColour {
 	vec4 light_inv; // xyz: 1 / (its voxel size x its texture's size)
 } colour;
 
+#endif
+
+#if defined(LIGHT_PASS) || defined(DRAW_PASS) || defined(SHADOW_PASS)
 // Per brick of BRICK cells of the density atlas, how many bricks away the nearest gas is, 0 where it holds some
 // (OCCUPANCY_SHADER).
 layout(set = 0, binding = 15) uniform sampler3D occupancy_tex;
@@ -1001,49 +1005,64 @@ void main() {
 	float ds = length(box.axis_w.xyz) / float(steps); // meters
 	float sigma_ds = p.misc.x * ds;
 	vec3 rd = box.axis_w.xyz * upm;
+	rd = mix(rd, vec3(1e-6), lessThan(abs(rd), vec3(1e-6))); // straight down: no infinite distances below
 	vec3 rd_inv = 1.0 / rd;
 	// The texel's mean transmittance over its footprint, not the one column through its middle: four columns
 	// on a rotated grid (a prefiltered shadow map, as Unreal's cloud shadow map is filtered spatially). One
 	// column per texel aliased the gas's edge into a stair-stepped, hard-edged shadow on the ground.
-	float trans[SHADOW_SLICES_MAX];
-	for (int k = 0; k < slices; k++) {
-		trans[k] = 0.0;
-	}
 	const vec2 SUB[4] = vec2[](vec2(-0.125, -0.375), vec2(0.375, -0.125), vec2(0.125, 0.375), vec2(-0.375, 0.125));
+	// All four go down together, a slice at a time: one after the other they kept every slice in an array, more than a
+	// phone's registers hold.
+	vec3 ro[4];
+	int at[4];
+	float od[4];
 	for (int j = 0; j < 4; j++) {
 		vec2 uv = (vec2(px) + 0.5 + SUB[j]) / float(box.res.x);
-		vec3 base = box.origin.xyz + box.axis_u.xyz * uv.x + box.axis_v.xyz * uv.y;
-		Accessor a;
-		a.location = ivec4(0x40000000);
-		a.valid = false;
-		// Fixed steps along the light, jumping over the blocks Flow's sparse table holds no gas in (the
-		// view march does the same); each slice takes the optical depth up to its middle.
-		vec3 ro = base * upm;
-		int i = 0;
-		float od = 0.0;
-		for (int k = 0; k < slices; k++) {
-			float wk = (float(k) + 0.5) / float(slices);
-			while (i < steps && (float(i) + 0.5) / float(steps) < wk) {
-				float w = (float(i) + 0.5) / float(steps);
-				float smoke;
-				if (!smoke_at(ro + rd * w, cell_inv, a, smoke)) {
-					// An empty block: on to the first sample past where the column leaves it.
-					vec3 bmin = vec3(a.location.xyz) * p.block_size.xyz;
-					float b0;
-					float b1;
-					intersect_box(ro, rd_inv, bmin, bmin + p.block_size.xyz, b0, b1);
-					i = max(i + 1, int(ceil(b1 * float(steps) - 0.5)));
-					continue;
-				}
-				od += min(smoke, SMOKE_MAX) * sigma_ds;
-				i++;
-			}
-			trans[k] += 0.25 * exp(-od);
-		}
+		ro[j] = (box.origin.xyz + box.axis_u.xyz * uv.x + box.axis_v.xyz * uv.y) * upm;
+		at[j] = 0;
+		od[j] = 0.0;
 	}
-	// Stored as optical depth again (the readers take exp(-od)).
+	Accessor a;
+	a.location = ivec4(0x40000000);
+	a.valid = false;
+	ivec3 brick = ivec3(-1);
+	float empty = 0.0;
+	bvec3 up = greaterThan(rd, vec3(0.0));
+	// Fixed steps along the light, jumping over the blocks Flow's sparse table holds no gas in, and in the others over
+	// the bricks with none (the view march does the same); each slice takes the optical depth up to its middle.
 	for (int k = 0; k < slices; k++) {
-		imageStore(shadow_img, ivec3(px, k), vec4(-log(max(trans[k], 1e-6))));
+		int end = int(ceil((float(k) + 0.5) / float(slices) * float(steps) - 0.5)); // the first sample past the slice's middle
+		float trans = 0.0;
+		for (int j = 0; j < 4; j++) {
+			int i = at[j];
+			while (i < min(end, steps)) {
+				float w = (float(i) + 0.5) / float(steps);
+				vec3 pos = ro[j] + rd * w;
+				vec3 vidxf = pos * cell_inv;
+				accessor_update(a, ivec4(ivec3(floor(vidxf)) >> ivec3(BLOCK_DIM_BITS), p.counts.x));
+				vec3 leave = (mix(vec3(a.location.xyz), vec3(a.location.xyz + 1), up) * p.block_size.xyz - pos) * rd_inv;
+				if (a.valid) {
+					vec3 atlas = vidxf + vec3(a.offset);
+					ivec3 here = ivec3(atlas) / BRICK;
+					if (here != brick) {
+						brick = here;
+						empty = texelFetch(occupancy_tex, brick, 0).r;
+					}
+					if (empty < 0.5) {
+						od[j] += min(textureLod(density_tex, atlas * DIM_INV, 0.0).a, SMOKE_MAX) * sigma_ds;
+						i++;
+						continue;
+					}
+					leave = min(leave, (mix(vec3(brick) - empty + 1.0, vec3(brick) + empty, up) * float(BRICK) - atlas) * cell * rd_inv);
+				}
+				// No gas in this block, or in this brick and the ones round it: on to the first sample past them.
+				i = max(i + 1, int(ceil((w + min(min(leave.x, leave.y), leave.z)) * float(steps) - 0.5)));
+			}
+			at[j] = i;
+			trans += 0.25 * exp(-od[j]);
+		}
+		// Stored as optical depth again (the readers take exp(-od)).
+		imageStore(shadow_img, ivec3(px, k), vec4(-log(max(trans, 1e-6))));
 	}
 }
 #elif defined(GLOW_PASS)
@@ -1762,6 +1781,15 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 	const RID dir_atlas = (sun && p_params.directional_shadow_atlas.is_valid()) ? p_params.directional_shadow_atlas : ts->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_DEPTH);
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 9, Vector<RID>({ shadow_sampler, dir_atlas })));
 	RENDER_TIMESTAMP("Gas light maps");
+	if (p_draw || (sun_map && !sun_slot.kept) || (sky_map && !sky_slot.kept)) {
+		_run_occupancy(p_rd, p_source, p_params);
+		if (!occupancy[1].is_valid()) {
+			sun_slot.gas = 0; // not made for this step: don't keep them
+			sky_slot.gas = 0;
+			ERR_FAIL_MSG("PhysXFlow3D: the map of where the gas is could not be made.");
+		}
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 15, Vector<RID>({ linear_sampler, occupancy[1] })));
+	}
 	if (r_shadow != nullptr && r_shadow->enabled) {
 		if (sun_map) {
 			_run_shadow(p_rd, uniforms, *r_shadow, sun_slot);
@@ -1796,9 +1824,6 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 		p_rd->buffer_update(colour_buffer, 0, sizeof(colour), colour);
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 13, colour_buffer));
 		RENDER_TIMESTAMP("Gas light grid");
-		_run_occupancy(p_rd, p_source, p_params);
-		ERR_FAIL_COND(!occupancy[1].is_valid());
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 15, Vector<RID>({ linear_sampler, occupancy[1] })));
 		if (light_voxels.x > 0) {
 			_run_light(p_rd, uniforms, light_voxels);
 		}
@@ -2015,7 +2040,8 @@ bool FlowScatterRD::_fit_shadow(const FlowBackend::ScatterSource &p_source, cons
 	// The gas hasn't stepped since this map was made: the same map, also for a sun that has crept on by up to a tenth of
 	// a degree (the next step, a fraction of a second away, takes its new place).
 	constexpr real_t SAME_SUN = 0.0017; // radians
-	r_slot.kept = p_params.gas != 0 && r_slot.gas == p_params.gas && r_slot.gas_steps == p_params.gas_steps && r_slot.sigma == p_params.sigma && r_slot.texture.is_valid() && r_slot.to_light.distance_squared_to(to_light) < SAME_SUN * SAME_SUN;
+	const int per_texel = MAX(GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/light_map_cells"), 1);
+	r_slot.kept = p_params.gas != 0 && r_slot.gas == p_params.gas && r_slot.gas_steps == p_params.gas_steps && r_slot.sigma == p_params.sigma && r_slot.cells == per_texel && r_slot.texture.is_valid() && r_slot.to_light.distance_squared_to(to_light) < SAME_SUN * SAME_SUN;
 	if (r_slot.kept) {
 		r_shadow.world_to_shadow = r_slot.world_to_shadow;
 		return true;
@@ -2023,6 +2049,7 @@ bool FlowScatterRD::_fit_shadow(const FlowBackend::ScatterSource &p_source, cons
 	r_slot.gas = p_params.gas;
 	r_slot.gas_steps = p_params.gas_steps;
 	r_slot.sigma = p_params.sigma;
+	r_slot.cells = per_texel;
 	r_slot.to_light = to_light;
 	const Vector3 along = -to_light; // away from the sun
 	const Vector3 u_axis = (Math::abs(along.y) < 0.99f ? along.cross(Vector3(0, 1, 0)) : along.cross(Vector3(1, 0, 0))).normalized();
@@ -2048,7 +2075,7 @@ bool FlowScatterRD::_fit_shadow(const FlowBackend::ScatterSource &p_source, cons
 		r_slot.box_data[a * 4 + 3] = 0.0f;
 	}
 	int32_t *bi = reinterpret_cast<int32_t *>(r_slot.box_data + 16);
-	// A step per gas cell along the light, a slice per two (at least the asked-for counts): coarser, each
+	// A step per gas cell along the light, a slice per light_map_cells (at least the asked-for counts at 2): coarser, each
 	// step adds a dense cell's whole optical depth at once and the shading steps in bands across the gas.
 	float cell = 1e30f;
 	for (int a = 0; a < 3; a++) {
@@ -2056,11 +2083,12 @@ bool FlowScatterRD::_fit_shadow(const FlowBackend::ScatterSource &p_source, cons
 	}
 	const float cells_along = cell < 1e29f ? size.z / MAX(cell, 1e-4f) : 0.0f;
 	// A texel per two gas cells across at least (each texel averages four columns over its footprint): a
-	// coarser map stair-steps the gas's edge on the ground.
+	// coarser map stair-steps the gas's edge on the ground. Phones take four, a quarter of the columns
+	// (light_map_cells): the gas's shadow is a little softer.
 	const float cells_across = cell < 1e29f ? MAX(size.x, size.y) / MAX(cell, 1e-4f) : 0.0f;
-	bi[0] = CLAMP(MAX(r_shadow.resolution, (int)Math::ceil(cells_across * 0.5f)), 16, 256);
+	bi[0] = CLAMP((int)Math::ceil(MAX(r_shadow.resolution * 2.0f, cells_across) / per_texel), 16, 256);
 	bi[1] = CLAMP(MAX(r_shadow.steps, (int)Math::ceil(cells_along)), 4, 512);
-	bi[2] = CLAMP(MAX(r_shadow.slices, (int)Math::ceil(cells_along * 0.5f)), 2, 128);
+	bi[2] = CLAMP((int)Math::ceil(MAX(r_shadow.slices * 2.0f, cells_along) / per_texel), 2, 128);
 	bi[3] = 0;
 
 	// World -> (u, v, depth) in 0..1.

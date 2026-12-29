@@ -1,6 +1,6 @@
 # Animated impostors for far crowd figures
 
-Status: 28 Dec 2026, built (issue #1217); timings on an RTX 4090 not settled; no phone timed yet. The last LOD of an animated `MultiMesh` (mobile-animated-crowds.md).
+Status: 29 Dec 2026, built (issue #1217); faster frames on a Galaxy A35 when every figure is a card; GPU times on an RTX 4090 and an iPhone still to come. The last LOD of an animated `MultiMesh` (mobile-animated-crowds.md).
 
 ## Why
 
@@ -177,9 +177,34 @@ mesh with its levels 0.67. At 10 pixels 0.15, 0.24 and 0.57. Its clock moved too
 `docs/bench/crowds/main.gd --impostor=off,16,32 --laps=6 --load=12` settles it: the sizes in turn in one launch, beside work
 that never changes, which keeps the clock up and shows whether it held.
 
+## Galaxy S25 and A35 (29 Dec 2026)
+
+`docs/bench/phone_crowds`, Mobile, 720 lines, 5,000 figures, all of them cards, against the full mesh with its levels and against a
+54-triangle mesh. Two rounds. Every check passed on both phones; the cards were 1.01 times as bright as the mesh in the sun and 0.999 beside a lamp.
+
+Frames a second on the A35 (Mali-G68), both rounds. Its screen shows whole steps, so 40 may hide a faster crowd:
+
+| nearest figures | full mesh | 54 triangles | cards |
+| --- | --- | --- | --- |
+| 40 px | 23, 24 | 40, 40 | 40, 40 |
+| 20 px | 22, 30 | 40, 40 | 39, 34 |
+| 10 px | 40, 40 | 40, 40 | 39, 40 |
+| 20 px, sun shadows | 24, 24 | 40, 30 | 40, 26 |
+
+- **From 20 pixels up the cards beat the full mesh** in every round there, by little in the second one with shadows. They do not beat the
+  54-triangle mesh.
+- The S25 (Adreno 830) held its screen's 120 in every row, so its frame rates show no difference.
+- **GPU times of this run don't rank the ways.** Both phones waited for the screen, and a chip that waits lowers its clock. The S25 shows
+  it: cards took 5.7 ms without shadows and 4.4 with them, which is more work.
+- Cards posed no figure; the meshes posed 2,800 to 4,100 a frame.
+- Baking the impostor took 198 ms on the S25 and 554 on the A35; it holds 34.7 MB.
+
+`crowd_impostor_pixels` stays at 16: nothing here asks for a smaller size, and a larger one would show.
+The scene now ends with two rounds beside constant work, whose GPU times can be compared; they haven't run on a phone.
+
 ## Open: from which size it pays
 
 `docs/bench/phone_crowds` draws 5,000 figures as cards, as a 54-triangle mesh and as the full mesh with its levels, in turn, at 40, 20 and 10
 pixels, with and without the sun's shadows. A software driver draws the 54-triangle figures faster than the cards (its
-texture reads and late depth tests are dear), which says nothing about a phone or a graphics card. Runs on a Mali, an Adreno and a desktop
-card decide whether `crowd_impostor_pixels` moves from 16.
+texture reads and late depth tests are dear), which says nothing about a phone or a graphics card. The rounds beside constant
+work, on phones and a desktop card, decide whether `crowd_impostor_pixels` moves from 16.

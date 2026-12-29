@@ -308,6 +308,34 @@ Sources: Deakin and Knoll, "Accelerated Volume Rendering with Chebyshev Distance
 lower rate than density where it shows less: Mueller, "Smolder", SIGGRAPH 2026; the light grid: Schneider, "Nubis Cubed",
 SIGGRAPH Advances 2023, and Unreal's [heterogeneous volumes](https://dev.epicgames.com/documentation/en-us/unreal-engine/heterogeneous-volumes-in-unreal-engine).
 
+**Fewer map columns (29 Dec).** After the one march, the maps of the sun and sky light the gas blocks were the dearest gas
+pass at a fire on a tower: 56 to 63 ms on the cloud software GPU, against 7 for the march. They are made anew each time the gas steps,
+30 times a second on phones, so they also made frames uneven. Now:
+
+- A column skips the bricks without gas by the march's own distance map, as well as Flow's empty blocks.
+- A texel's four columns go down together, a slice at a time. One after the other, they kept every slice in an array of 128
+  numbers: Arm's compiler counted 512 bytes of memory a thread for it, now 96 (Mali G925).
+- `physics/physx_3d/flow/light_map_cells`: gas cells to a texel each way, 2 as before, 4 on phones. The gas's shadow is
+  a little softer.
+
+| Cloud software GPU, fire on a tower | "Gas light maps" |
+| --- | --- |
+| Before | 56 to 63 ms |
+| Skipping bricks, columns together, 2 cells | 47 to 52 ms |
+| 4 cells (phones) | 12 ms |
+
+With the gas frozen, 4 cells differ from 2 by 0.02 levels in the test's picture and no more than two pictures at 2 cells do
+in the harbour demo.
+
+**The fire's shadow (29 Dec).** `fire_light` is a lamp, and a lamp with something moving in its reach draws its shadow each
+frame: six cube faces, copied from their kept parts, then two passes into the atlas. `physics/physx_3d/flow/fire_light_shadows`
+picks a cube, dual paraboloid (Brabec, Annen and Seidel, "Shadow Mapping for Hemispherical and Omnidirectional Light
+Sources", 2002), the default on phones, or none. Dual paraboloid draws straight into the atlas in two passes: 31 to 20 ms of
+shadow passes on the cloud software GPU. It keeps nothing between frames, so it draws more (62 against 27 draws at the demo's
+fire). Large triangles near the fire bend; the demo's quay and tower don't show it.
+
+Neither is timed on a phone yet. Test: `docs/bench/gas_light_maps`.
+
 With `heat_shimmer` on, the gas is still drawn at the frame's resolution: hot air bends all of what is behind it.
 
 ## Phone worker threads (22 Dec)

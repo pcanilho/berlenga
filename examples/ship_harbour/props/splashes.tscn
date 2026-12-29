@@ -157,6 +157,7 @@ rings = 3
 script = ExtResource("1_2rxnn")
 
 [node name="Burst1" type="GPUParticles3D" parent="." unique_id=489882066]
+cast_shadow = 0
 emitting = false
 amount = 48
 lifetime = 1.1
@@ -167,6 +168,7 @@ process_material = SubResource("ParticleProcessMaterial_jp0mj")
 draw_pass_1 = SubResource("SphereMesh_hwmb4")
 
 [node name="Burst2" type="GPUParticles3D" parent="." unique_id=514509592]
+cast_shadow = 0
 emitting = false
 amount = 48
 lifetime = 1.1
@@ -177,6 +179,7 @@ process_material = SubResource("ParticleProcessMaterial_06vw2")
 draw_pass_1 = SubResource("SphereMesh_4b6fc")
 
 [node name="Burst3" type="GPUParticles3D" parent="." unique_id=1812904991]
+cast_shadow = 0
 emitting = false
 amount = 48
 lifetime = 1.1
@@ -187,6 +190,7 @@ process_material = SubResource("ParticleProcessMaterial_b48pv")
 draw_pass_1 = SubResource("SphereMesh_b800h")
 
 [node name="Burst4" type="GPUParticles3D" parent="." unique_id=1200367834]
+cast_shadow = 0
 emitting = false
 amount = 48
 lifetime = 1.1
@@ -197,6 +201,7 @@ process_material = SubResource("ParticleProcessMaterial_lik8v")
 draw_pass_1 = SubResource("SphereMesh_orp5k")
 
 [node name="Burst5" type="GPUParticles3D" parent="." unique_id=1041117621]
+cast_shadow = 0
 emitting = false
 amount = 48
 lifetime = 1.1
@@ -207,6 +212,7 @@ process_material = SubResource("ParticleProcessMaterial_irvqc")
 draw_pass_1 = SubResource("SphereMesh_tk1et")
 
 [node name="Burst6" type="GPUParticles3D" parent="." unique_id=45799057]
+cast_shadow = 0
 emitting = false
 amount = 48
 lifetime = 1.1
