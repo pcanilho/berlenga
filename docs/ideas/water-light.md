@@ -80,6 +80,8 @@ The path tracer's photons only find light bent into water; light mirrored up was
 
 - The pattern is a patch of the sea, not the waves drawn at that spot. Wakes and splashes do not bend it.
 - What stands between the water and the lit surface does not shade the light.
+- `tighter_shadow_caster_culling` (on by default) leaves out what casts no shadow into the camera's view. A ship wholly behind
+  the camera may then miss from the shadow map, and the water it shades still lights the wall.
 - The first water that turns it on has the light; a second one sends none, until the first is hidden or switched off.
 - Path traced, a swell higher than the wind waves can dim the light: the ray to the sun may pass through its crest.
 - Faces see it by their geometric normal, not their normal map.
