@@ -24,6 +24,7 @@
 #include "scene/resources/3d/world_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 #include "modules/modules_enabled.gen.h"
@@ -54,7 +55,7 @@ void set_wind_response(float p_response) {
 
 // The scenes' box trees name the few instances over the rect. Asking every pressable plant for its box took half of the
 // grass's step on foot, as a body's prints change the map every frame.
-static void _pressable_in(SceneTree *p_tree, const Rect2 &p_rect, LocalVector<GeometryInstance3D *> &r_plants) {
+static void _pressable_in(SceneTree *p_tree, const Rect2 &p_rect, const BendMapMarks *p_marks, float p_reach, LocalVector<GeometryInstance3D *> &r_plants) {
 	constexpr float TALL = 1e6f; // Any height.
 	const AABB column(Vector3(p_rect.position.x, -TALL, p_rect.position.y), Vector3(p_rect.size.x, 2.0f * TALL, p_rect.size.y));
 	LocalVector<RID> scenarios; // The bend map's globals reach every world.
@@ -72,22 +73,24 @@ static void _pressable_in(SceneTree *p_tree, const Rect2 &p_rect, LocalVector<Ge
 				continue;
 			}
 			const AABB box = gi->get_global_transform().xform(gi->get_aabb()); // The tree's may be larger.
-			if (Rect2(box.position.x, box.position.z, box.size.x, box.size.z).intersects(p_rect, true)) {
+			const Rect2 ground(box.position.x, box.position.z, box.size.x, box.size.z);
+			if (ground.intersects(p_rect, true) && (!p_marks || p_marks->meets(ground.grow(p_reach)))) {
 				r_plants.push_back(gi);
 			}
 		}
 	}
 }
 
-void bump_pressable_in(SceneTree *p_tree, const Rect2 &p_rect) {
+void bump_pressable_in(SceneTree *p_tree, const Rect2 &p_rect, const BendMapMarks *p_marks, float p_reach) {
 	if (!p_tree || p_rect.size.x <= 0.0f || p_rect.size.y <= 0.0f) {
 		return;
 	}
 	LocalVector<GeometryInstance3D *> plants;
-	_pressable_in(p_tree, p_rect, plants);
+	_pressable_in(p_tree, p_rect, p_marks, p_reach, plants);
 	for (GeometryInstance3D *gi : plants) {
 		bump(gi);
 	}
+	perf_feature_add(PERF_PLANTS_PRESSED_ANEW, plants.size());
 }
 
 void shape_changed_in(SceneTree *p_tree, const LocalVector<Rect2> &p_rects) {
