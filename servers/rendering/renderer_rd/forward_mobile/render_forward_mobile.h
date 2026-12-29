@@ -497,6 +497,8 @@ private:
 			Rect2i rect;
 			bool clear_depth;
 
+			bool near_casters = false; // Some lie before a lamp's near plane: RenderGeometryInstanceBase::shadow_view_has_near_casters().
+
 			// Its index among the scene data uploads of this shadow batch (one per drawn pass, none for a copy): what
 			// _setup_render_pass_uniform_set's offset counts back from.
 			uint32_t uniform_index = 0;

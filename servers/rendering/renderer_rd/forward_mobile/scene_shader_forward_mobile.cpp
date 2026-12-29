@@ -35,7 +35,6 @@
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
-#include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/shader_types.h"
@@ -415,7 +414,7 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 	RD::PipelineRasterizationState raster_state;
 	raster_state.cull_mode = p_pipeline_key.cull_mode;
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
-	raster_state.enable_depth_clamp = p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS && RendererRD::LightStorage::shadow_format_clamps_depth(p_pipeline_key.framebuffer_format_id);
+	raster_state.enable_depth_clamp = p_pipeline_key.clamp_depth;
 	// Variable rate shading leaves these at 1x1 (docs/ideas/adaptive-vrs.md): a coarse pixel's discard or DEPTH holds for
 	// all its pixels. The ubershader stands in for a pipeline still compiling, without its specialization, so it takes no
 	// chance. Screen readers (water, glass) follow the image's rates, unlike in Forward+, which tests each of their pixels

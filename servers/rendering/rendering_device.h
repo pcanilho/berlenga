@@ -844,7 +844,6 @@ public:
 	// The pass's color attachments (blend states must cover them).
 	uint32_t framebuffer_format_get_color_attachment_count(FramebufferFormatID p_format, uint32_t p_pass = 0);
 	bool framebuffer_format_has_stencil(FramebufferFormatID p_format, uint32_t p_pass = 0);
-	DataFormat framebuffer_format_get_depth_format(FramebufferFormatID p_format, uint32_t p_pass = 0); // DATA_FORMAT_MAX: no depth.
 
 	RID framebuffer_create(const Vector<RID> &p_texture_attachments, FramebufferFormatID p_format_check = INVALID_ID, uint32_t p_view_count = 1);
 	RID framebuffer_create_multipass(const Vector<RID> &p_texture_attachments, const Vector<FramebufferPass> &p_passes, FramebufferFormatID p_format_check = INVALID_ID, uint32_t p_view_count = 1);

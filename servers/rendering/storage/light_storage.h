@@ -120,7 +120,7 @@ public:
 	// The near plane every lamp's casters are looked for from.
 	static constexpr float LAMP_SHADOW_NEAR = 0.025f;
 	// The near plane a spot light's shadow map is drawn from; what lies before it still casts, its depth clamped to the
-	// plane's (p_16_bits_clamped: a map of 16 bits, on a device that clamps). The map holds near / distance (reversed Z),
+	// plane's, down to LAMP_SHADOW_NEAR (RenderGeometryInstanceBase::shadow_view_has_near_casters(); p_16_bits_clamped: a map of 16 bits, on a device that clamps). The map holds near / distance (reversed Z),
 	// so one step of 16 bits is distance^2 / (near * 65536): at 200 m, 24 m with the near plane at 2.5 cm, and the
 	// ground's shadow test falls into bands. The step has to stay under what the bias lifts, a share of the distance
 	// (SHADOW_BIAS / 100 / LAMP_SHADOW_NEAR, 1.2 % by default), up to the light's range: near = range / (65536 * 0.012)

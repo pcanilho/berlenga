@@ -37,7 +37,6 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
-#include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/shader_types.h"
@@ -828,7 +827,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	raster_state.cull_mode = p_pipeline_key.cull_mode;
 	raster_state.front_face = p_pipeline_key.front_face;
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
-	raster_state.enable_depth_clamp = p_pipeline_key.version == PIPELINE_VERSION_DEPTH_PASS && RendererRD::LightStorage::shadow_format_clamps_depth(p_pipeline_key.framebuffer_format_id);
+	raster_state.enable_depth_clamp = p_pipeline_key.clamp_depth;
 	// Berlenga: a draw that can discard shades at 1x1 under adaptive VRS (World of Warcraft 2024, NVIDIA Adaptive
 	// Shading 2019: a coarse pixel's discard drops all its pixels, and its coarser derivatives pick blurrier mips). The
 	// camera cut-out's discard compiles out where the cut cannot reach (CAMERA_CUTOUT_REACH false), and a page bake's

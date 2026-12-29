@@ -1393,9 +1393,6 @@ public:
 	}
 	static RD::DataFormat get_shadow_atlas_depth_format(bool p_16_bits);
 	static uint32_t get_shadow_atlas_depth_usage_bits();
-	// Whether a pipeline that draws into this framebuffer format clamps depth: the shadow atlas of 16 bits, whose spot
-	// lights are drawn from a near plane that lies past their nearest casters (shadow_atlas_get_spot_near()).
-	static bool shadow_format_clamps_depth(RD::FramebufferFormatID p_format);
 	virtual float shadow_atlas_get_spot_near(RID p_atlas, float p_range) override;
 
 	/* DIRECTIONAL SHADOW */

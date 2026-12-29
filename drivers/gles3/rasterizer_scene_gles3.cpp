@@ -2569,7 +2569,7 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 
 	float zfar = 0.0;
 	bool use_pancake = false;
-	bool clamp_depth = false;
+	bool moved_near = false;
 	float shadow_bias = 0.0;
 	bool reverse_cull = false;
 	bool needs_clear = false;
@@ -2686,7 +2686,7 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 			// Prebake range into bias so we can scale based on distance easily.
 			shadow_bias *= light_storage->light_get_param(base, RSE::LIGHT_PARAM_RANGE);
 			// Drawn from past its nearest casters (RendererLightStorage::spot_shadow_near()).
-			clamp_depth = light_projection.get_z_near() > RendererLightStorage::LAMP_SHADOW_NEAR * 1.001f;
+			moved_near = light_projection.get_z_near() > RendererLightStorage::LAMP_SHADOW_NEAR * 1.001f;
 		}
 		atlas_rect.size.x = shadow_size;
 		atlas_rect.size.y = shadow_size;
@@ -2755,8 +2755,12 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 		spec_constant_base_flags |= SceneShaderGLES3::RENDER_SHADOWS_LINEAR;
 	}
 
-	if (clamp_depth) {
+	const bool near_casters = moved_near && RenderGeometryInstanceBase::shadow_view_has_near_casters(p_instances, light_projection, light_transform);
+	if (near_casters) {
 		glEnable(_GL_DEPTH_CLAMP);
+		spec_constant_base_flags |= SceneShaderGLES3::RENDER_SHADOWS_NEAR_CUT;
+	}
+	if (moved_near) {
 		// The bias above is a length, and falls under a step of the map (which grows with the distance) far from the
 		// light: one step more, away from the light.
 		glEnable(GL_POLYGON_OFFSET_FILL);
@@ -2767,8 +2771,10 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 
 	_render_list_template<PASS_MODE_SHADOW>(&render_list_params, &render_data, 0, render_list[RENDER_LIST_SECONDARY].elements.size());
 
-	if (clamp_depth) {
+	if (near_casters) {
 		glDisable(_GL_DEPTH_CLAMP);
+	}
+	if (moved_near) {
 		glDisable(GL_POLYGON_OFFSET_FILL);
 		glPolygonOffset(0.0f, 0.0f);
 	}

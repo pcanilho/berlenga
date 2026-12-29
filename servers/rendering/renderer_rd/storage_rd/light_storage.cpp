@@ -3246,10 +3246,6 @@ RD::DataFormat LightStorage::get_shadow_atlas_depth_format(bool p_16_bits) {
 	return p_16_bits ? RD::DATA_FORMAT_D16_UNORM : RD::DATA_FORMAT_D32_SFLOAT;
 }
 
-bool LightStorage::shadow_format_clamps_depth(RD::FramebufferFormatID p_format) {
-	return RD::get_singleton()->has_feature(RD::SUPPORTS_DEPTH_CLAMP) && RD::get_singleton()->framebuffer_format_get_depth_format(p_format) == RD::DATA_FORMAT_D16_UNORM;
-}
-
 float LightStorage::shadow_atlas_get_spot_near(RID p_atlas, float p_range) {
 	const ShadowAtlas *shadow_atlas = shadow_atlas_owner.get_or_null(p_atlas);
 	return spot_shadow_near(p_range, shadow_atlas && shadow_atlas->use_16_bits && RD::get_singleton()->has_feature(RD::SUPPORTS_DEPTH_CLAMP));

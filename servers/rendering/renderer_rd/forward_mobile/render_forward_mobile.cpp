@@ -2747,6 +2747,7 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 		shadow_pass.clear_depth = p_begin || p_clear_region;
 		shadow_pass.rect = p_rect;
 		shadow_pass.uniform_index = uniform_index;
+		shadow_pass.near_casters = !p_use_dp && RenderGeometryInstanceBase::shadow_view_has_near_casters(p_instances, p_projection, p_transform);
 
 		scene_state.shadow_passes.push_back(shadow_pass);
 	}
@@ -2853,6 +2854,7 @@ void RenderForwardMobile::_render_shadow_end() {
 			if (shadow_pass.element_count > 0) {
 				RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, shadow_pass.rp_uniform_set, scene_shader.default_specialization, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);
 				render_list_parameters.framebuffer_format = fb_format;
+				render_list_parameters.base_specialization.shadow_near_cut = shadow_pass.near_casters;
 				_render_list(draw_list, fb_format, &render_list_parameters, 0, render_list_parameters.element_count);
 			}
 		}
@@ -4158,6 +4160,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		pipeline_key.wireframe = p_params->force_wireframe;
 		pipeline_key.render_pass = p_params->subpass;
 		pipeline_key.ubershader = 0;
+		pipeline_key.clamp_depth = p_params->base_specialization.shadow_near_cut;
 
 		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
 

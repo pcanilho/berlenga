@@ -5280,17 +5280,6 @@ bool RenderingDevice::framebuffer_format_has_stencil(FramebufferFormatID p_forma
 	return attachment >= 0 && attachment < key.attachments.size() && format_has_stencil(key.attachments[attachment].format);
 }
 
-RenderingDevice::DataFormat RenderingDevice::framebuffer_format_get_depth_format(FramebufferFormatID p_format, uint32_t p_pass) {
-	_THREAD_SAFE_METHOD_
-
-	HashMap<FramebufferFormatID, FramebufferFormat>::Iterator E = framebuffer_formats.find(p_format);
-	ERR_FAIL_COND_V(!E, DATA_FORMAT_MAX);
-	const FramebufferFormatKey &key = E->value.E->key();
-	ERR_FAIL_COND_V(p_pass >= uint32_t(key.passes.size()), DATA_FORMAT_MAX);
-	const int32_t attachment = key.passes[p_pass].depth_attachment;
-	return attachment >= 0 && attachment < key.attachments.size() ? key.attachments[attachment].format : DATA_FORMAT_MAX;
-}
-
 uint32_t RenderingDevice::framebuffer_format_get_color_attachment_count(FramebufferFormatID p_format, uint32_t p_pass) {
 	_THREAD_SAFE_METHOD_
 

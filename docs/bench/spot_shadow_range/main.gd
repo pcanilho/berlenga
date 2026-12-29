@@ -3,7 +3,8 @@
 #
 #   godot --path docs/bench/spot_shadow_range --fixed-fps 60 -- --out=/tmp/spot
 # Cases: long (a 500 m light along a wall), soft (the same with a light size), close (a board 40 cm before a 500 m light),
-# close_soft, short (a 10 m light), fog (Forward+: a post's shaft).
+# close_soft, short (a 10 m light), glass (a 500 m light in a lamp whose glass, 1 cm before it, belongs to a mesh that
+# reaches further out: closer than 2.5 cm nothing casts), glass_short (10 m), fog (Forward+: a post's shaft).
 # Arguments (after --):
 #   --case=NAME   only that one
 #   --out=PREFIX  saves PREFIX_<case>_16.png and _32.png
@@ -36,7 +37,7 @@ func _ready() -> void:
 	get_viewport().set_positional_shadow_atlas_quadrant_subdiv(0, Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_1)
 	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
 	var ok := true
-	for which in ["long", "soft", "close", "close_soft", "short", "fog"]:
+	for which in ["long", "soft", "close", "close_soft", "short", "glass", "glass_short", "fog"]:
 		if _args.get("case", which) != which or (which == "fog" and not forward_plus):
 			continue
 		_build(which)
@@ -113,6 +114,23 @@ func _build(which: String) -> void:
 		_box(Vector3(0.1, 2, 0.1), Vector3(1.5, 1, 0))
 		light.look_at_from_position(Vector3(3, 5, 0), Vector3.ZERO, Vector3.BACK)
 		_camera.look_at_from_position(Vector3(4, 4, 5), Vector3.ZERO)
+	elif which.begins_with("glass"):
+		light.spot_range = 10.0 if which == "glass_short" else 500.0
+		light.spot_angle = 40.0
+		_box(Vector3(20, 1, 20), Vector3(0, -0.5, 0))
+		_box(Vector3(1, 1, 1), Vector3(1, 0.5, 0))
+		var lamp := SurfaceTool.new()
+		lamp.begin(Mesh.PRIMITIVE_TRIANGLES)
+		_quad(lamp, Vector3(0, 0, -0.01), 0.05)
+		_quad(lamp, Vector3(0.05, 0.03, -0.1), 0.01) # Its shadow is that of any caster.
+		var material := StandardMaterial3D.new()
+		material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		lamp.set_material(material)
+		var glass := MeshInstance3D.new()
+		glass.mesh = lamp.commit()
+		light.look_at_from_position(Vector3(0, 6, 0), Vector3.ZERO, Vector3.BACK)
+		light.add_child(glass)
+		_camera.look_at_from_position(Vector3(4, 7, 7), Vector3.ZERO)
 	elif which == "fog":
 		_environment.volumetric_fog_density = 0.01
 		light.light_volumetric_fog_energy = 2.0
@@ -133,3 +151,8 @@ func _build(which: String) -> void:
 		_box(Vector3(0.05, 4.0, 0.05), Vector3(-0.25, 17.7, 0))
 		light.look_at_from_position(Vector3(0, 20, 0), Vector3.ZERO, Vector3.BACK)
 		_camera.look_at_from_position(Vector3(0, 28, 30), Vector3.ZERO)
+
+func _quad(surface: SurfaceTool, at: Vector3, half: float) -> void:
+	for corner: Vector2 in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, -1), Vector2(1, 1), Vector2(-1, 1)]:
+		surface.set_normal(Vector3.BACK)
+		surface.add_vertex(at + Vector3(corner.x, corner.y, 0) * half)
