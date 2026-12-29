@@ -12,6 +12,7 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/condition_variable.h"
 #include "core/os/mutex.h"
@@ -140,7 +141,8 @@ bool find_or_make(RenderingDevice *p_rd, uint64_t p_key, const String &p_name, b
 	}
 	const bool ok = p_pipeline ? made.pipeline.is_valid() : made.shader.is_valid();
 	if (!ok && made.shader.is_valid()) {
-		p_rd->free_rid(made.shader);
+		// Only the render thread frees, and this may be a worker.
+		RenderingServer::get_singleton()->call_on_render_thread(callable_mp(p_rd, &RenderingDevice::free_rid).bind(made.shader));
 	}
 	{
 		MutexLock lock(table_mutex);
@@ -168,6 +170,9 @@ struct Request {
 	LocalVector<Pass> passes;
 
 	void make(uint32_t p_index, void *p_userdata) {
+		if (OS::get_singleton()->get_main_loop() == nullptr) {
+			return; // quitting, which waits for this
+		}
 		Made made;
 		if (p_index < spirv.size()) {
 			from_spirv(rd, spirv[p_index], "NVIDIA Flow", made);
