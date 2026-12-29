@@ -106,6 +106,7 @@ Phones: not timed yet. The row is in [mobile-phone-checks.md](mobile-phone-check
   `shade_once_asked` and `shade_once_drawn` (`RenderingServer.get_perf_feature_counters()`).
 - `docs/bench/mobile_vrs --shots=edge`: the outline at lower rates is the outline at full rate, and fragments are cut inside.
   It needs a device with shading rates: `.github/workflows/vrs-warp.yml` runs it on WARP.
+  29 Dec: 85% of the sheet's 47,684 pixels shaded coarsely, no pixel of its outline apart from full rate.
 
 ## Next, if the phones ask for it
 
