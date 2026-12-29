@@ -742,7 +742,7 @@ void vertex_shader(in vec3 vertex,
 		hvec3 directional_diffuse = hvec3(0.0);
 		hvec3 directional_specular = hvec3(0.0);
 
-		for (uint i = 0; i < directional_lights_count; i++) {
+		for (uint i = FIRST_DIRECTIONAL_LIGHT; i < directional_lights_count; i++) {
 			if (!bool(directional_lights.data[i].mask & instances.data[instance_index].layer_mask)) {
 				continue; // Not masked, skip.
 			}
@@ -1056,8 +1056,8 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 // Before the material's own functions, which name them too.
 #define global_time scene_data_block.data.time // TIME
 #define global_previous_frame false // PREVIOUS_FRAME
-#include "../float_color_dither_inc.glsl"
 #include "../six_way_inc.glsl"
+#include "../float_color_dither_inc.glsl"
 
 /* Varyings */
 
@@ -1347,9 +1347,9 @@ layout(location = 0) out vec4 frag_color;
 
 // Mobile's viewport_size is already the rendered part with dynamic resolution.
 #define VIEWPORT_SIZE_IS_RENDERED_PART
+#include "../smoke_shadow_lamps_inc.glsl"
 #include "../scene_forward_lights_inc.glsl"
 #include "../smoke_shadow_inc.glsl"
-#include "../smoke_shadow_lamps_inc.glsl"
 
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(USE_VERTEX_LIGHTING)
 
@@ -2572,11 +2572,6 @@ void main() {
 	direct_specular_light += hvec3(specular_light_interp.rgb) * f0;
 #endif
 
-#ifdef SUN_AND_SKY_IN_VERTEX
-#define FIRST_DIRECTIONAL_LIGHT 1u // The material's vertex() has the first one's light (vertex_sun_light()).
-#else
-#define FIRST_DIRECTIONAL_LIGHT 0u
-#endif
 	uint directional_lights_count = sc_directional_lights(scene_data.directional_light_count);
 	if (directional_lights_count > FIRST_DIRECTIONAL_LIGHT) {
 #ifndef SHADOWS_DISABLED
@@ -2610,7 +2605,7 @@ void main() {
 
 #ifdef USE_VERTEX_LIGHTING
 			// Only process the first light's shadow for vertex lighting.
-			for (uint i = 0; i < 1; i++) {
+			for (uint i = FIRST_DIRECTIONAL_LIGHT; i < 1; i++) {
 #else
 		for (uint i = FIRST_DIRECTIONAL_LIGHT; i < directional_lights_count; i++) {
 #endif
@@ -2632,9 +2627,9 @@ void main() {
 					hvec3 light_dir = hvec3(directional_lights.data[i].direction);
 					hvec3 base_normal_bias = geo_normal * (half(1.0) - max(half(0.0), dot(light_dir, -geo_normal)));
 
-#define BIAS_FUNC(m_var, m_idx)                                                                                 \
-	hvec3 normal_bias = base_normal_bias * half(directional_lights.data[i].shadow_normal_bias[m_idx]);          \
-	normal_bias -= light_dir * dot(light_dir, normal_bias);                                                     \
+#define BIAS_FUNC(m_var, m_idx) \
+	hvec3 normal_bias = base_normal_bias * half(directional_lights.data[i].shadow_normal_bias[m_idx]); \
+	normal_bias -= light_dir * dot(light_dir, normal_bias); \
 	normal_bias += light_dir * half(directional_lights.data[i].shadow_bias[m_idx] + directional_shadow_offset); \
 	m_var.xyz += vec3(normal_bias);
 

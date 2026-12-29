@@ -248,6 +248,12 @@ bool sc_use_ssao() {
 }
 
 #ifdef SUN_AND_SKY_IN_VERTEX
+#define FIRST_DIRECTIONAL_LIGHT 1u // The material's vertex() has the first one's light (vertex_sun_light()).
+#else
+#define FIRST_DIRECTIONAL_LIGHT 0u
+#endif
+
+#ifdef SUN_AND_SKY_IN_VERTEX
 // Whether the material's vertex() takes the sky's light: not where a lightmap, SDFGI, a reflection probe or ambient
 // occlusion changes it at each pixel. Both stages must agree.
 bool sc_sky_in_vertex() {

@@ -2,6 +2,7 @@
 // shader; its code is in scene_forward_clustered_vertex_inc.glsl. The visibility resolve includes this one with the
 // fragment stage's varyings and the code after the material's globals (VS_IN_FRAGMENT, docs/ideas/visibility-buffer.md).
 
+
 // MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): a culled draw's instances are the survivors of
 // its view, listed by record; INSTANCE_INDEX (and so INSTANCE_ID, the record read, the instance state) is the record.
 layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
