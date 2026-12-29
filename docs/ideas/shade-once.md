@@ -59,6 +59,23 @@ stencil, points or their own `DEPTH`. One surface a view: the one with the most 
 
 `NORMAL` starts as the triangle's own normal: a smoothed one is the material's to pass in a varying, as the sea does.
 
+## At a lower shading rate
+
+Phones with shading rates ([adaptive-vrs.md](adaptive-vrs.md)) shade 43 to 68% of the ship demo's sea in fragments of two or
+four pixels, which takes another 26 to 46% off its fragments. A triangle's own edge is still cut a pixel at a time there, but
+the surface's edge is now inside one large triangle, and a `discard` drops or keeps the whole fragment. On six stills of the
+demo (1170x540) that put 300 to 1,000 pixels of the outline on the wrong side, up to 98 of 255 apart.
+
+- Every pixel under the fragment is tested against the kept depth and the scene's, and `gl_SampleMask` keeps those that
+  pass: with fragments of several pixels its bits are the pixels, the first one the highest
+  ([Vulkan, coverage index](https://docs.vulkan.org/spec/latest/chapters/primsrast.html);
+  [Direct3D 12, `SV_Coverage`, tier 2](https://github.com/microsoft/DirectX-Specs/blob/master/d3d/VariableRateShading.md)).
+- The fragment is shaded with the middle pixel's varyings, or where the surface isn't there, with those of a pixel where it
+  is: `FRAGCOORD`, `SCREEN_UV` and `SCENE_DEPTH` are then that pixel's.
+- A device that can't take a sample mask at a lower rate (`fragmentShadingRateWithShaderSampleMask`; 881 of 1,010 Android
+  reports on gpuinfo.org have it, 29 Dec 2026) shades the surface at full rate by itself.
+- At full rate the test is one pixel: 1.3 arithmetic and 1 load cycle more on Mali-G68, under 1% of the sea.
+
 ## Picture
 
 Off, a frame is the same to the bit as before. On, two things change:
@@ -87,6 +104,8 @@ Phones: not timed yet. The row is in [mobile-phone-checks.md](mobile-phone-check
 
 - `docs/bench/shade_once` (`--rendering-method mobile`): ten views and cases, off against on, and the counters
   `shade_once_asked` and `shade_once_drawn` (`RenderingServer.get_perf_feature_counters()`).
+- `docs/bench/mobile_vrs --shots=edge`: the outline at lower rates is the outline at full rate, and fragments are cut inside.
+  It needs a device with shading rates: `.github/workflows/vrs-warp.yml` runs it on WARP.
 
 ## Next, if the phones ask for it
 

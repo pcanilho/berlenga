@@ -267,6 +267,8 @@ What Mobile does differently from Forward+:
   surfaces and with no depth of their own drawn before, so a coarse discard leaves no hole. Gears 5 runs its screen-space
   reflections and its translucency under the rate image too (Microsoft, "Moving Gears to Tier 2 Variable Rate Shading",
   2021); World of Warcraft keeps 1x1 for alpha-tested foliage only, whose edges went black (Intel, 2024).
+- **`shade_once` surfaces** (29 Dec), the open sea: their outline is a shader's, so it is cut pixel by pixel with the sample
+  mask ([shade-once.md](shade-once.md)).
 - **The camera cut-out** (24 Dec). Mobile compiled its discard into every draw, so the ground, rocks and trees that carry
   it stayed at 1x1, and a tiler tested their depth late. It now tests each draw's reach as Forward+ does
   (`CameraCutoutReach`, shared) and drops the discard where the cut can't open. Several views keep it.

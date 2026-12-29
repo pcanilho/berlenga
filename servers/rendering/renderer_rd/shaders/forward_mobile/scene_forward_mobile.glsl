@@ -1556,7 +1556,7 @@ void main() {
 		int cover = 0; // The corner's bit is the highest (Vulkan's coverage index, D3D12's SV_Coverage).
 		ivec2 shaded = middle; // The pixel whose varyings are used: the middle one, or the last one seen if that is not.
 		for (int i = 0; i < pixels; i++) {
-			const ivec2 pixel = corner + ivec2(i % fragment_size.x, i / fragment_size.x);
+			const ivec2 pixel = corner + ivec2(i & (fragment_size.x - 1), i >> (fragment_size.x >> 1)); // 1, 2 or 4 wide.
 			const highp float pixel_depth = abs(texelFetch(sampler2D(shade_once_buffers[0], SAMPLER_NEAREST_CLAMP), pixel, 0).r);
 			// Something is here, and not behind what the opaque pass drew.
 			const bool seen = pixel_depth > 0.0 && pixel_depth >= texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), pixel, 0).r;
