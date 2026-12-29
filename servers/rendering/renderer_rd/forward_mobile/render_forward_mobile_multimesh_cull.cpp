@@ -18,6 +18,7 @@
 
 #include "render_forward_mobile.h"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
@@ -70,7 +71,9 @@ void RenderForwardMobile::_mm_cull_init() {
 	c.occlusion_buffer = rd->uniform_buffer_create(80, zero);
 
 	c.occlusion_test_buffer = rd->uniform_buffer_create(80, zero);
-	if (rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) && c.first_instance) {
+	const bool parts_supported = rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) && c.first_instance;
+	// An editor whose GPU can't run them (MoltenVK on Intel Macs) still bakes them for the exported game's.
+	if (parts_supported || Engine::get_singleton()->is_editor_hint()) {
 		Vector<String> part_modes;
 		part_modes.push_back("\n#define MODE_PART_SETUP\n");
 		part_modes.push_back("\n#define MODE_PART_ARGS\n");
@@ -79,7 +82,7 @@ void RenderForwardMobile::_mm_cull_init() {
 		c.parts_shader.initialize(part_modes, "\n#define MM_CULL_BASIC\n#define MM_CULL_MOBILE_PARTS\n");
 		c.parts_shader_version = c.parts_shader.version_create();
 		RID *pipelines[4] = { &c.pipeline_part_setup, &c.pipeline_part_args, &c.pipeline_part_cull, &c.pipeline_part_fill };
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < 4 && parts_supported; i++) {
 			*pipelines[i] = rd->compute_pipeline_create(c.parts_shader.version_get_shader(c.parts_shader_version, i));
 		}
 	}

@@ -13504,11 +13504,10 @@ RenderForwardClustered::RenderForwardClustered() {
 		mm_cull.shader.initialize(modes);
 		const bool batched_cull = RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
 		if (!batched_cull) {
-			mm_cull.shader.set_variant_enabled(5, false);
-			mm_cull.shader.set_variant_enabled(9, false);
-			mm_cull.shader.set_variant_enabled(10, false);
-			mm_cull.shader.set_variant_enabled(11, false);
-			mm_cull.shader.set_variant_enabled(12, false);
+			for (int variant : { 5, 9, 10, 11, 12 }) {
+				mm_cull.shader.set_variant_enabled(variant, false);
+				mm_cull.shader.set_variant_baked_if_disabled(variant);
+			}
 		}
 		mm_cull.shader_version = mm_cull.shader.version_create();
 		if (batched_cull) {
