@@ -64,7 +64,12 @@ class VegetationField3D : public Node3D, public WorldPlantColorProvider {
 	float motion_bound_speed = -1.0f; // the speed the cached offsets hold for (stepped up to powers of 1.1)
 	float motion_bound_response = 1.0f; // and the wind response (VegetationMotionBound::wind_response())
 	HashMap<ObjectID, float> motion_offsets; // mesh -> get_bend_bounds() offset at motion_bound_speed
+	LocalVector<ObjectID> motion_bound_cells; // New, or with another scale: bounded in the next step.
+	bool motion_bound_all = false; // Every cell again, at once: the cells' meshes changed.
+	LocalVector<ObjectID> motion_bound_sweep; // Every cell again, some a step: the wind's bound changed.
 	void _motion_bound_step(double p_delta);
+	void _motion_bound_cell(MultiMeshInstance3D *p_cell);
+	void _add_cell(MultiMeshInstance3D *p_cell);
 
 public:
 	// WorldPlantColorProvider: the placed plants over the ground, from the far map (their colour and cover).
@@ -487,6 +492,7 @@ private:
 	// The last setup's context grids (burn ages, stand, forest edge), for reads outside placement (sward_at).
 	PlaceSetup context;
 	bool context_valid = false;
+	mutable RWLock context_lock; // Read by the grass's workers (sward_grid_run()).
 	void _copy_context(const PlaceSetup &p_setup);
 	float _context_weight(const PlantSpecies *p_sp, const Vector2 &p_xz) const;
 	static void _edge_row(void *p_job, uint32_t p_row);
@@ -1498,20 +1504,18 @@ public:
 	Color get_sward_litter_at(const Vector3 &p_global_position) const;
 	// The published vegetation_near_radius: the smallest stream radius of the streaming fields (0: none).
 	static float get_near_radius() { return near_radius_published; }
-	// Both at once (the shade returned, the litter in r_litter when given).
 	// What many sward_at() calls in a row share: the species that shade the sward or lay litter (read again after the
 	// biome changes, so never kept past a frame) and, where site_read, the ground's fields at the point asked for.
-	struct SwardRead {
-		LocalVector<const PlantSpecies *> species;
-		PlantSpecies::Site site;
-		bool site_read = false;
-	};
+	using SwardRead = VegetationSwardRead;
 	void sward_begin(SwardRead &r_read) const;
+	// Both at once: the shade returned, the litter in r_litter when given.
 	float sward_at(const Vector3 &p_global_position, Color *r_litter, const SwardRead *p_read = nullptr) const;
-	// sward_at()'s shade on a grid of p_side x p_side points p_step apart from p_origin on (x first, then z). r_ground
-	// keeps what does not change between two calls for the same points: true if it was used, false if it was made. Main
-	// thread.
-	bool sward_grid(const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade, VegetationSwardGround &r_ground) const;
+	// sward_at()'s shade on a grid of p_side x p_side points p_step apart from p_origin on (x first, then z), in two
+	// parts. sward_grid_begin(), main thread: the nodes and species it needs. sward_grid_run(), any thread: the shade.
+	// The caller joins the run before one of the nodes leaves the tree or the map is baked again.
+	using SwardGrid = VegetationSwardGrid;
+	void sward_grid_begin(const Vector3 &p_origin, float p_step, int p_side, SwardGrid &r_grid) const;
+	void sward_grid_run(SwardGrid &r_grid, LocalVector<float> &r_shade) const;
 
 private:
 	float _sward_point(const TerrainDataMap3D *p_map, const VegetationField3D *p_other, const Vector3 &p_pos, Color *r_litter, const SwardRead &p_read, const VegetationSwardGround *p_ground, uint32_t p_point) const;

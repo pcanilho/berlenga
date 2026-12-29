@@ -637,6 +637,34 @@ needs (the transform, the snapshot) is taken once for 64 places on the main thre
 Counters: `water_batch_producers` and `water_batch_asked` (the landscape bench's PERF_FEATURES). Test:
 `docs/bench/river/reach_test.gd` holds 9,600 boxes against 64 places read in each refused one.
 
+## Plant cells and the trampled ground, walking (28 Dec)
+
+On a 4090's machine, path traced slope at 8 m/s, the plant cover's step took 3.2 ms a frame (0.3 to 0.5 standing) and the
+grass's 3 to 5. The same walk on 4 cloud cores, 372 tiles and about 7,200 cells of 7 to 17 plants:
+
+1. **A cell's wind bound is set once.** Twice a second every cell was asked for its name, mesh and scale to work out how far the
+   wind can bend it: 23% of the step. A cell is now bounded in the step after it is made (or its scale or mesh changes),
+   and all of them again only when the wind's bound changes. Checked 308 times over a run: no cell with another bound.
+2. **A cell's records are handed over whole.** One `multimesh_set_buffer()` in place of two calls a plant, and a MultiMesh
+   makes its records buffer when the records come: with motion vectors on it was made twice, the first thrown away unused.
+   The first records of a MultiMesh count as unmoved. Turning to the other motion vector half counted as motion for two frames.
+   Old and new in turn in one run: 10.5 to 28.6 us a cell before, 7.2 to 17.9 after.
+3. **The plants under a changed trample map come from the scene's box tree** (`instances_cull_aabb()`), then the same test as
+   before. Every pressable cell was asked for its box, once a frame while something walks: 2.7 to 3.5 ms a call before, 1.1
+   after, the same plants in 750 of 750 calls.
+
+4. **A close-up tree brings its sway limit along.** `TreeGenerator` grows it on a worker, but the frame that first drew it read the
+   whole mesh back from the GPU to learn how far it sways: 35 to 120 ms, about once in 1,000 frames. The worker now works that
+   out from the arrays it still holds. Five trees, four wind speeds: 0 to 2% above the limit read back, never below.
+5. **What is left of a single long step is spread.** A new wind bound reaches 256 cells a step (6,000 at once took 10 to 25 ms),
+   and plants that leave the stream take at most half of `stream_budget_msec` a step.
+
+Counters: `plant_cells_bounded`, `multimesh_buffers_made_once`, `plant_sway_read_back` (none expected in play),
+`plant_kinds_left_in`. Not timed on a 4090.
+
+Left: a quarter of the kinds put in on the walk were there already and are built whole again for more of their plants
+(`PlantSpecies` with a far tail, 1.3 times as many each time), and taking cells out is now as large as putting them in.
+
 ## Close-up bark's search for trunks (28 Dec)
 
 `BarkDetail3D` asks its field for the trunks near the camera every half metre walked, or 4 times a second.
@@ -650,4 +678,5 @@ now keeps the cells that draw trees in a list of their own, by the node tree's o
 - On the PC before the change (S14): `BarkDetail` 1.3 to 2.0 ms a frame walking, 0.3 standing. One frame in a few
   pays all of it. Not timed there since.
 - Left in this walk's scripts, none a single lump: grass tiles (3 to 5 ms with every field), `Cover` 3.2, `Landscape` 1.7. Of the
-  grass, a third is the undergrowth's shade on a new tile (11 grids a frame), still on the main thread.
+  grass, a third is the undergrowth's shade on a new tile (11 grids a frame): in the tile's worker task since 29 Dec
+  ([grass.md](grass.md)).

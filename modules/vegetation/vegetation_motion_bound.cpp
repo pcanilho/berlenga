@@ -20,8 +20,11 @@
 
 #include "plant_generator.h"
 
+#include "scene/main/viewport.h"
+#include "scene/resources/3d/world_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 #include "modules/modules_enabled.gen.h"
@@ -48,6 +51,46 @@ float wind_response() {
 
 void set_wind_response(float p_response) {
 	response = p_response;
+}
+
+// The scenes' box trees name the few instances over the rect. Asking every pressable plant for its box took half of the
+// grass's step on foot, as a body's prints change the map every frame.
+static void _pressable_in(SceneTree *p_tree, const Rect2 &p_rect, const BendMapMarks *p_marks, float p_reach, LocalVector<GeometryInstance3D *> &r_plants) {
+	constexpr float TALL = 1e6f; // Any height.
+	const AABB column(Vector3(p_rect.position.x, -TALL, p_rect.position.y), Vector3(p_rect.size.x, 2.0f * TALL, p_rect.size.y));
+	LocalVector<RID> scenarios; // The bend map's globals reach every world.
+	for (Node *n : p_tree->get_nodes_in_group(SNAME("_viewports"))) {
+		const Viewport *vp = Object::cast_to<Viewport>(n);
+		const Ref<World3D> world = vp ? vp->find_world_3d() : Ref<World3D>();
+		if (world.is_valid() && !scenarios.has(world->get_scenario())) {
+			scenarios.push_back(world->get_scenario());
+		}
+	}
+	for (const RID &scenario : scenarios) {
+		for (const ObjectID &id : RenderingServer::get_singleton()->instances_cull_aabb(column, scenario)) {
+			GeometryInstance3D *gi = ObjectDB::get_instance<GeometryInstance3D>(id);
+			if (!gi || !gi->is_inside_tree() || !gi->is_in_group(pressable_group())) {
+				continue;
+			}
+			const AABB box = gi->get_global_transform().xform(gi->get_aabb()); // The tree's may be larger.
+			const Rect2 ground(box.position.x, box.position.z, box.size.x, box.size.z);
+			if (ground.intersects(p_rect, true) && (!p_marks || p_marks->meets(ground.grow(p_reach)))) {
+				r_plants.push_back(gi);
+			}
+		}
+	}
+}
+
+void bump_pressable_in(SceneTree *p_tree, const Rect2 &p_rect, const BendMapMarks *p_marks, float p_reach) {
+	if (!p_tree || p_rect.size.x <= 0.0f || p_rect.size.y <= 0.0f) {
+		return;
+	}
+	LocalVector<GeometryInstance3D *> plants;
+	_pressable_in(p_tree, p_rect, p_marks, p_reach, plants);
+	for (GeometryInstance3D *gi : plants) {
+		bump(gi);
+	}
+	perf_feature_add(PERF_PLANTS_PRESSED_ANEW, plants.size());
 }
 
 void shape_changed_in(SceneTree *p_tree, const LocalVector<Rect2> &p_rects) {

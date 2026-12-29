@@ -121,9 +121,10 @@ class ContactTrample {
 	void _upload() {
 		Rect2 dirty;
 		const bool moved = sent_origin != origin;
-		const bool changed = VegetationMotionBound::bend_map_changed(bend, origin, res, size / res, sent, sent_origin, dirty);
+		VegetationMotionBound::BendMapMarks marks;
+		const bool changed = VegetationMotionBound::bend_map_changed(bend, origin, res, size / res, sent, sent_origin, dirty, &marks);
 		if (changed && tree) {
-			VegetationMotionBound::bump_pressable_in(tree, dirty.grow(2.0f)); // a bent plant reaches past its root
+			VegetationMotionBound::bump_pressable_in(tree, dirty.grow(2.0f), &marks, 2.0f); // a bent plant reaches past its root
 		}
 		// The texture is sent only when it differs: a steady current keeps the field active without changing it. A map that
 		// moved holds the same prints in other texels.

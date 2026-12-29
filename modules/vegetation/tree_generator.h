@@ -1337,6 +1337,7 @@ private:
 	WorkerThreadPool::TaskID near_task = WorkerThreadPool::INVALID_TASK_ID;
 	int near_task_variant = -1;
 	Ref<ArrayMesh> near_result;
+	TypedArray<Array> near_surfaces; // Its surfaces' arrays while it grows, for its sway bounds.
 	TypedArray<Mesh> near_far_meshes; // The species' far meshes, whose materials a near mesh shares.
 	TypedArray<Mesh> near_fire_meshes; // Its fire band variants, after near_living living ones in the species.
 	TypedArray<Mesh> near_strike_meshes; // Its struck variants, after the fire ones (near_fire_count of them).
