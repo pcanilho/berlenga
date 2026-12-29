@@ -128,7 +128,7 @@ in the scene.
 - **Smoke shadows from lamps** (`Light3D.smoke_shadow_enabled`, off by default): omni and spot lights cast soft shadows through particle smoke, on Forward+ too.
 - **Cached shadows** (`rendering/lights_and_shadows/mobile/cached_shadows`): still casters of sun and lamp shadows kept in a cache.
 - **Plant culling** (`rendering/gpu_driven/multimesh_culling_mobile`): MultiMesh culling, level of detail and range fades per instance, in VR too.
-- **Upscaling** (`Viewport.scaling_3d_mode`): GSR 1 and FSR 1, or temporal upscaling with GSR 2 on any GPU and MetalFX on Macs, with dynamic resolution.
+- **Upscaling** (`Viewport.scaling_3d_mode`): GSR 1 and FSR 1, or temporal upscaling with GSR 2 (not on Android yet) and MetalFX on Macs, with dynamic resolution.
 - **Mesh clusters** (`rendering/gpu_driven/cluster_culling_mobile`): heavy meshes draw only the clusters in view.
 - **Mesh level streaming** (`rendering/streaming/mesh_levels`): heavy meshes load their near levels of detail inside a memory budget.
 - **Float colours** (`rendering/viewport/mobile_color_format`): glow and tonemapping see bright lights as on Forward+.
