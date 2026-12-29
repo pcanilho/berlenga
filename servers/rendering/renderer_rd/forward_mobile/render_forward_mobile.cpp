@@ -2302,7 +2302,8 @@ bool RenderForwardMobile::_half_size_possible(const RenderDataRD *p_render_data)
 	if (p_render_data->render_buffers.is_null() || p_render_data->reflection_probe.is_valid() || !p_render_data->render_buffers->has_custom_data(RB_SCOPE_MOBILE) || get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 		return false;
 	}
-	return GLOBAL_GET_CACHED(bool, "rendering/shading/half_resolution/enabled");
+	// (Made with the first surface that asks: a shader changed since then waits a frame.)
+	return half_size_blend && GLOBAL_GET_CACHED(bool, "rendering/shading/half_resolution/enabled");
 }
 
 // Pixels of a picture of p_size that p_share (0 to 1) covers, and p_margin more on each side.
