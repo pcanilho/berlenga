@@ -7,7 +7,8 @@ at every pixel. A material can ask to be drawn at half the pixels each way inste
 - `render_mode half_resolution` in a spatial shader;
 - `rendering/shading/half_resolution/enabled` (on) lets a project or a quality level turn all of them back, at run time too.
 
-Frames without such a surface in view run no pass and copy nothing for it.
+Frames without such a surface in view run no pass and copy nothing for it. A scene that has one builds the pipelines for
+both settings while it loads, so that the setting can change in play without a freeze, and keeps room for the depth copy.
 
 ## What others do
 
@@ -35,7 +36,8 @@ Frames without such a surface in view run no pass and copy nothing for it.
    drawn with their usual shaders into RGBA16F, cleared to nothing. `SCREEN_UV`, `VIEWPORT_SIZE` and soft edges see a view
    of that size.
 4. The usual transparent pass draws the others, then one triangle lays the half-size picture over it: colour added,
-   picture dimmed by coverage. Where the four small pixels lie at the pixel's depth (within 5% of the distance) that is
+   picture dimmed by coverage. Where the four small pixels lie at the pixel's depth (within 5% of the distance; under an
+   orthographic camera, of the one at which a 75 degree view is as tall) that is
    one filtered read; at an edge, those at its depth, or else the closest one.
 
 Both passes only touch the part of the screen that the surfaces' boxes cover. Vertex shaders and billboards may leave
@@ -65,5 +67,5 @@ over the picture. A few thin cards cost less without it.
 ## Checks
 
 `docs/bench/half_resolution --test`, in the precheck: the picture against every pixel's, behind poles one to four pixels
-wide, through a ball, on odd sizes, with MSAA, scaling, soft edges, premultiplied and added light; no pass without such a
-surface; the setting off gives the picture of a material that never asked. `--measure` prints the costs above.
+wide, through a ball, under an orthographic camera, on odd sizes, with MSAA, scaling, soft edges, premultiplied and added light; no pass without such a
+surface; no draw waits for a pipeline when the setting changes in play; the setting off gives the picture of a material that never asked. `--measure` prints the costs above.

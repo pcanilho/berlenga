@@ -44,7 +44,7 @@ layout(push_constant, std430) uniform Params {
 	highp vec2 half_size; // drawn
 	highp vec2 half_pixel; // of the half-size textures, in UV
 	uint float_color_dither;
-	uint pad;
+	highp float orthographic_scale; // 0 in perspective
 }
 params;
 
@@ -83,11 +83,12 @@ void main() {
 		return;
 	}
 
-	highp vec2 base = floor(at - 0.5);
+	highp vec2 base = clamp(floor(at - 0.5), vec2(0.0), max(params.half_size - 2.0, vec2(0.0))); // All four within the picture.
 	highp vec4 d = textureGather(half_depth, UV((base + 1.0) * params.half_pixel)); // Counterclockwise from the bottom left.
 	highp float depth = texelFetch(source_depth, TEXEL(ivec2(gl_FragCoord.xy)), 0).r;
-	// Depth falls with the distance: a share of one is that share of the other.
-	highp vec4 gap = abs(d - depth) / max(max(d, vec4(depth)), vec4(1e-7));
+	// In perspective depth falls with the distance: a share of one is that share of the other.
+	highp vec4 gap = abs(d - depth);
+	gap = params.orthographic_scale > 0.0 ? gap * params.orthographic_scale : gap / max(max(d, vec4(depth)), vec4(1e-7));
 	bvec4 same = lessThan(gap, vec4(SAME_SURFACE));
 	if (!all(same)) {
 		ivec2 texel = ivec2(base);

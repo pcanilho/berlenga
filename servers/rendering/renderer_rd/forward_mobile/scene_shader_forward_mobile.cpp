@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/math/math_defs.h"
+#include "servers/rendering/renderer_rd/effects/half_size_blend.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
@@ -336,7 +337,8 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 #endif
 
 	RD::PipelineColorBlendState::Attachment blend_attachment = blend_mode_to_blend_attachment(BlendMode(blend_mode));
-	if (half_resolution && blend_mode == BLEND_MODE_ADD) {
+	const bool multiview = p_pipeline_key.version == SHADER_VERSION_COLOR_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW;
+	if (half_resolution && blend_mode == BLEND_MODE_ADD && p_pipeline_key.framebuffer_format_id == RendererRD::HalfSizeBlend::framebuffer_format(multiview ? 2 : 1)) {
 		// The half-size target's alpha is what it covers of the picture: added light covers nothing.
 		blend_attachment.src_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
 	}

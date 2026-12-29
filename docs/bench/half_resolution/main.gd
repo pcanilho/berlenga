@@ -123,7 +123,20 @@ func _test() -> void:
 	RenderingServer.set_frame_profiling_enabled(true)
 	OS.add_logger(errors)
 	var view := get_viewport()
+	# The setting in play: both kinds of pipelines are there, so no draw waits for one.
+	await _frames(10)
+	var built := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW)
+	for on: bool in [false, true]:
+		ProjectSettings.set_setting(SETTING, on)
+		await _frames(6)
+		var now := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW)
+		_check(now == built, "the setting turned %s: %d pipelines waited for" % ["on" if on else "off", now - built])
+		built = now
 	await _compare("plain")
+	var camera := view.get_camera_3d()
+	camera.set_orthogonal(6.0, 0.05, 4000.0)
+	await _compare("orthographic")
+	camera.set_perspective(75.0, 0.05, 4000.0)
 	await _size(Vector2i(321, 183))
 	await _compare("odd size")
 	view.msaa_3d = Viewport.MSAA_4X
@@ -158,6 +171,8 @@ func _test() -> void:
 	_check(not _drawn(), "no such surface in view: no pass")
 	cards.visible = true
 	ProjectSettings.set_setting(SETTING, false)
+	view.transparent_bg = true # Added light then shows in the alpha too.
+	view.get_camera_3d().environment.background_mode = Environment.BG_CLEAR_COLOR
 	await _frames(4)
 	_check(not _drawn(), "the setting off: no pass")
 	var off := view.get_texture().get_image()
@@ -171,7 +186,7 @@ func _test() -> void:
 	_check(errors.count == 0, "no error: %d %s" % [errors.count, errors.first])
 
 
-# The picture at half resolution against every pixel's: at most 1 of 255 apart on average, and more than 40 apart in at
+# The picture at half resolution against every pixel's: on average at most 15% of what the smoke changes apart, and more than 40 apart in at
 # most one pixel of `share` (where several edges meet, none of the four half-size pixels may be at a pixel's depth).
 func _compare(what: String, share := 500) -> void:
 	ProjectSettings.set_setting(SETTING, false)
@@ -213,7 +228,7 @@ func _compare(what: String, share := 500) -> void:
 	var off := float(sum) / a.size()
 	_check(smoke_sum > a.size() * 2, "%s: the smoke is in the picture (%.1f of 255)" % [what, float(smoke_sum) / a.size()])
 	var pixels := full.get_width() * full.get_height()
-	_check(off <= 1.0 and far.size() <= pixels / share, "%s: %.2f of 255 apart, %d of %d pixels by over 40, at most %d (at %d, %d)" % [what, off, far.size(), pixels, worst, at % full.get_width(), at / full.get_width()])
+	_check(off <= 0.15 * smoke_sum / a.size() and far.size() <= pixels / share, "%s: %.2f of 255 apart, %d of %d pixels by over 40, at most %d (at %d, %d)" % [what, off, far.size(), pixels, worst, at % full.get_width(), at / full.get_width()])
 
 
 func _measure() -> void:

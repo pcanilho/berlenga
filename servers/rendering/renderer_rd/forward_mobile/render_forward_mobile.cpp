@@ -2319,9 +2319,6 @@ void RenderForwardMobile::_half_size_render(RenderDataRD *p_render_data, RenderB
 	if (!region.has_area()) {
 		return;
 	}
-	if (!half_size_blend) {
-		half_size_blend = memnew(RendererRD::HalfSizeBlend);
-	}
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	RD::get_singleton()->draw_command_begin_label("Render Transparent (Half Resolution)");
 	RENDER_TIMESTAMP("Render Transparent (Half Resolution)");
@@ -2359,9 +2356,16 @@ void RenderForwardMobile::_half_size_blend(RD::DrawListID p_draw_list, RD::Frame
 		return;
 	}
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	// An orthographic view has no distance to take a share of: take the one at which a 75 degree view would be as tall.
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	float orthographic_scale = 0.0f;
+	if (scene_data->cam_orthogonal) {
+		const float distance = scene_data->cam_projection.get_viewport_half_extents().y * 2.0f / 1.5f;
+		orthographic_scale = (scene_data->cam_projection.get_z_far() - scene_data->cam_projection.get_z_near()) / MAX(distance, 1e-5f);
+	}
 	RD::get_singleton()->draw_list_set_viewport(p_draw_list, Rect2(Point2(), p_render_size));
 	RD::get_singleton()->draw_list_enable_scissor(p_draw_list, region);
-	half_size_blend->blend(p_draw_list, p_fb_format, rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_HALF_SIZE_COLOR), rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_HALF_SIZE_DEPTH), rb->get_texture(RB_SCOPE_BUFFERS, RB_TEX_BACK_DEPTH), rb->get_view_count(), p_render_size, rb->get_internal_size(), p_float_color_dither);
+	half_size_blend->blend(p_draw_list, p_fb_format, rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_HALF_SIZE_COLOR), rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_HALF_SIZE_DEPTH), rb->get_texture(RB_SCOPE_BUFFERS, RB_TEX_BACK_DEPTH), rb->get_view_count(), p_render_size, rb->get_internal_size(), orthographic_scale, p_float_color_dither);
 }
 
 /* these are being called from RendererSceneRenderRD::_pre_opaque_render */
@@ -4670,8 +4674,12 @@ void RenderForwardMobile::_geometry_instance_add_surface_with_material(GeometryI
 		global_surface_data.depth_texture_used = true;
 	}
 
-	if (p_material->shader_data->half_resolution && GLOBAL_GET_CACHED(bool, "rendering/shading/half_resolution/enabled")) {
+	if (p_material->shader_data->half_resolution) {
+		// Whatever the setting says now: turned on in play, it must not change the format every surface is drawn with.
 		global_surface_data.depth_texture_used = true;
+		if (!half_size_blend) {
+			half_size_blend = memnew(RendererRD::HalfSizeBlend); // Here, while things load, and not in the first frame that shows one.
+		}
 	}
 
 	if (p_material->shader_data->uses_normal_texture) {
@@ -5233,24 +5241,6 @@ static RD::FramebufferFormatID _get_sss_framebuffer_format_for_pipeline(bool p_c
 	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, Vector<RD::FramebufferPass>({ pass }), p_view_count);
 }
 
-// The format of RenderBufferDataForwardMobile::get_half_size_fb().
-static RD::FramebufferFormatID _get_half_size_framebuffer_format_for_pipeline(uint32_t p_view_count) {
-	using RendererRD::HalfSizeBlend;
-	Vector<RD::AttachmentFormat> attachments;
-	RD::AttachmentFormat attachment;
-	attachment.format = HalfSizeBlend::COLOR_FORMAT;
-	attachment.usage_flags = HalfSizeBlend::COLOR_USAGE;
-	attachments.push_back(attachment);
-	attachment.format = HalfSizeBlend::DEPTH_FORMAT;
-	attachment.usage_flags = HalfSizeBlend::DEPTH_USAGE;
-	attachments.push_back(attachment);
-
-	RD::FramebufferPass pass;
-	pass.color_attachments.push_back(0);
-	pass.depth_attachment = 1;
-	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, Vector<RD::FramebufferPass>({ pass }), p_view_count);
-}
-
 static RD::FramebufferFormatID _get_reflection_probe_color_framebuffer_format_for_pipeline(bool p_storage) {
 	RD::AttachmentFormat attachment;
 	thread_local Vector<RD::AttachmentFormat> attachments;
@@ -5321,10 +5311,11 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 	const bool multiview_enabled = p_global.use_multiview && scene_shader.is_multiview_shader_group_enabled();
 	const bool buffers_can_be_storage = _render_buffers_can_be_storage();
 
-	// render_mode half_resolution: in its own pass, whatever the views draw with.
-	const bool half_size = p_surface.shader->half_resolution && GLOBAL_GET_CACHED(bool, "rendering/shading/half_resolution/enabled");
+	// render_mode half_resolution: in its own pass, whatever the views draw with. The views' own pipelines come too: the
+	// setting can change in play, and reflection probes and debug views use them anyway.
+	const bool half_size = p_surface.shader->half_resolution;
 	for (uint32_t view_count = 1; half_size && view_count <= (multiview_enabled ? 2u : 1u); view_count++) {
-		pipeline_key.framebuffer_format_id = _get_half_size_framebuffer_format_for_pipeline(view_count);
+		pipeline_key.framebuffer_format_id = RendererRD::HalfSizeBlend::framebuffer_format(view_count);
 		pipeline_key.version = view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 		if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
@@ -5334,7 +5325,7 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 	}
 
 	// Only the color passes the world's own views draw with (_pipeline_color_pass()).
-	for (uint32_t i = 0; !half_size && i < PIPELINE_SAMPLES_MAX * PIPELINE_COLOR_PASS_MAX; i++) {
+	for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX * PIPELINE_COLOR_PASS_MAX; i++) {
 		const RD::TextureSamples samples = RD::TextureSamples(i / PIPELINE_COLOR_PASS_MAX);
 		const uint32_t color_pass = i % PIPELINE_COLOR_PASS_MAX;
 		if ((p_global.color_passes[samples] & (uint64_t(1) << color_pass)) == 0) {
@@ -5350,6 +5341,10 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 		const RD::DataFormat buffers_color_format = use_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : (target == PIPELINE_TARGET_ALPHA ? _render_buffers_get_alpha_color_format() : _render_buffers_get_preferred_color_format());
 		pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
 		pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, samples, target_samples, use_vrs, vrs == PIPELINE_VRS_DEPTH_RESOLVE, use_post_pass, use_hdr, 1);
+		const bool prepare_blend = half_size && !use_post_pass && half_size_blend && p_source == RSE::PIPELINE_SOURCE_SURFACE; // (On the render thread.)
+		if (prepare_blend) {
+			half_size_blend->prepare_blend(pipeline_key.framebuffer_format_id, 1);
+		}
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
 		if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
@@ -5362,6 +5357,9 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 			const uint32_t view_count = 2;
 			pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW;
 			pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, samples, target_samples, use_vrs, false, use_post_pass, use_hdr, view_count);
+			if (prepare_blend) {
+				half_size_blend->prepare_blend(pipeline_key.framebuffer_format_id, view_count);
+			}
 			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
 			if (p_global.use_lightmaps && p_surface.can_use_lightmap) {

@@ -39,7 +39,7 @@ class HalfSizeBlend {
 		float half_size[2];
 		float half_pixel[2];
 		uint32_t float_color_dither;
-		uint32_t pad;
+		float orthographic_scale;
 	};
 
 	HalfSizeBlendShaderRD shader;
@@ -52,13 +52,19 @@ public:
 	static constexpr RD::DataFormat DEPTH_FORMAT = RD::DATA_FORMAT_D32_SFLOAT;
 	static constexpr uint32_t DEPTH_USAGE = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 
+	// Of a framebuffer of the two.
+	static RD::FramebufferFormatID framebuffer_format(uint32_t p_view_count);
+
 	// Odd sizes round up.
 	static Size2i half_of(const Size2i &p_size) { return (p_size + Size2i(1, 1)) / 2; }
 
 	// The first draw of the half-size pass: `p_depth`, whose part of `p_size` was drawn, reduced into the depth buffer.
 	void draw_depth(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_depth, uint32_t p_view_count, const Size2i &p_size, const Size2i &p_buffer_size);
+	// Makes blend()'s pipeline for passes of this format, ahead of the first draw.
+	void prepare_blend(RD::FramebufferFormatID p_fb_format, uint32_t p_view_count);
+	// `p_orthographic_scale`: 0 in perspective, else what a step of depth is worth as a share of the distance.
 	// In the pass of the picture, its viewport and scissor set. `p_depth` as above; the half-size textures hold `p_buffer_size`'s half.
-	void blend(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_half_color, RID p_half_depth, RID p_depth, uint32_t p_view_count, const Size2i &p_size, const Size2i &p_buffer_size, bool p_float_color_dither);
+	void blend(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_half_color, RID p_half_depth, RID p_depth, uint32_t p_view_count, const Size2i &p_size, const Size2i &p_buffer_size, float p_orthographic_scale, bool p_float_color_dither);
 
 	HalfSizeBlend();
 	~HalfSizeBlend();

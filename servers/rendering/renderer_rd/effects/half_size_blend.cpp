@@ -65,6 +65,11 @@ HalfSizeBlend::HalfSizeBlend() {
 		const bool depth = i == MODE_DEPTH || i == MODE_DEPTH_MULTIVIEW;
 		pipelines[i].setup(shader.version_get_shader(shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, depth ? RD::PipelineRasterizationState() : every_pixel, RD::PipelineMultisampleState(), depth ? write_depth : RD::PipelineDepthStencilState(), depth ? depth_only : premultiplied);
 	}
+
+	pipelines[MODE_DEPTH].get_render_pipeline(RD::INVALID_ID, framebuffer_format(1));
+	if (shader.is_variant_enabled(MODE_DEPTH_MULTIVIEW)) {
+		pipelines[MODE_DEPTH_MULTIVIEW].get_render_pipeline(RD::INVALID_ID, framebuffer_format(2));
+	}
 }
 
 HalfSizeBlend::~HalfSizeBlend() {
@@ -72,6 +77,29 @@ HalfSizeBlend::~HalfSizeBlend() {
 		pipeline.clear();
 	}
 	shader.version_free(shader_version);
+}
+
+RD::FramebufferFormatID HalfSizeBlend::framebuffer_format(uint32_t p_view_count) {
+	Vector<RD::AttachmentFormat> attachments;
+	RD::AttachmentFormat attachment;
+	attachment.format = COLOR_FORMAT;
+	attachment.usage_flags = COLOR_USAGE;
+	attachments.push_back(attachment);
+	attachment.format = DEPTH_FORMAT;
+	attachment.usage_flags = DEPTH_USAGE;
+	attachments.push_back(attachment);
+
+	RD::FramebufferPass pass;
+	pass.color_attachments.push_back(0);
+	pass.depth_attachment = 1;
+	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, Vector<RD::FramebufferPass>({ pass }), p_view_count);
+}
+
+void HalfSizeBlend::prepare_blend(RD::FramebufferFormatID p_fb_format, uint32_t p_view_count) {
+	const int mode = p_view_count > 1 ? MODE_BLEND_MULTIVIEW : MODE_BLEND;
+	if (shader.is_variant_enabled(mode)) {
+		pipelines[mode].get_render_pipeline(RD::INVALID_ID, p_fb_format);
+	}
 }
 
 void HalfSizeBlend::draw_depth(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_depth, uint32_t p_view_count, const Size2i &p_size, const Size2i &p_buffer_size) {
@@ -96,7 +124,7 @@ void HalfSizeBlend::draw_depth(RD::DrawListID p_draw_list, RD::FramebufferFormat
 	rd->draw_list_draw(p_draw_list, false, 1u, 3u);
 }
 
-void HalfSizeBlend::blend(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_half_color, RID p_half_depth, RID p_depth, uint32_t p_view_count, const Size2i &p_size, const Size2i &p_buffer_size, bool p_float_color_dither) {
+void HalfSizeBlend::blend(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_half_color, RID p_half_depth, RID p_depth, uint32_t p_view_count, const Size2i &p_size, const Size2i &p_buffer_size, float p_orthographic_scale, bool p_float_color_dither) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	const int mode = p_view_count > 1 ? MODE_BLEND_MULTIVIEW : MODE_BLEND;
@@ -120,6 +148,7 @@ void HalfSizeBlend::blend(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_
 	push_constant.half_pixel[0] = 1.0 / half_buffer.x;
 	push_constant.half_pixel[1] = 1.0 / half_buffer.y;
 	push_constant.float_color_dither = p_float_color_dither;
+	push_constant.orthographic_scale = p_orthographic_scale;
 
 	RD *rd = RD::get_singleton();
 	rd->draw_list_bind_render_pipeline(p_draw_list, pipelines[mode].get_render_pipeline(RD::INVALID_ID, p_fb_format));
