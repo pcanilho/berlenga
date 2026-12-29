@@ -2663,11 +2663,12 @@ memory) and by Arm's for the Mali-G68 (cycles):
 | left out | instructions | spills, writes / reads | Mali arithmetic / load and store |
 | --- | --- | --- | --- |
 | nothing | 117,971 | 321 / 339 | 977 / 1060 |
-| mountain wave clouds | 49,510 | 43 / 42 | 517 / 685 |
+| mountain wave clouds | 89,615 | 265 / 177 | 758 / 873 |
 | storms and showers | 91,552 | 91 / 38 | |
 | the mid and high sheets, contrails | 84,190 | 183 / 139 | |
 | towns' and cloud lights | 112,246 | 293 / 312 | |
-| all of them | 22,627 | 0 / 0 | 256 / 465 |
+| waves, storms and lights: the usual fair sky, with thin sheets | 61,999 | 27 / 27 | 700 / 663 |
+| all of them | 50,151 | 0 / 0 | 491 / 530 |
 
 So on Mobile the wave slabs, the storms' count, the two sheets' covers and the counts of cloud lights and towns carry the hint as
 well (`HINT_SPECIALIZE_MOBILE`). Each set has its own version there, so a sky that has one of them loses only that one. The slabs
