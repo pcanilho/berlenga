@@ -66,4 +66,7 @@ With no light asking, or `max_lamps` 0, the pictures are byte-identical to the e
 - No area lights, no volumetric fog, no vertex shading.
 - The path tracer doesn't read it, as it doesn't read the sun's.
 - Surfaces inside the smoke see an even layer, as with the sun's One Layer.
-- The time on a phone is not measured yet. The aim is 0.2 ms a lamp with 300 particles.
+- On phones (29 Dec, two lamps, 2340x1080): the maps take 0.28 ms on a Galaxy S25 (0.14 a lamp; the aim was 0.2) and
+  1.5 ms on a Galaxy A35 (0.75 a lamp). Reading them costs more there: the frame's GPU time goes from 6.0 to 6.4 ms on the
+  S25 and from 32.7 to 42.2 ms on the A35, where every pixel of floor, wall and smoke reads both lamps' maps. Next, if a
+  small phone needs it: read them per vertex for the smoke itself, which is several layers of pixels deep.

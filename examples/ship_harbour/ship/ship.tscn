@@ -341,6 +341,7 @@ reference_speed = 4.5
 
 [node name="BowSprayStarboard" type="GPUParticles3D" parent="." unique_id=2107152355]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.45, 0, 3.2)
+cast_shadow = 0
 amount = 64
 lifetime = 0.8
 visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
@@ -349,6 +350,7 @@ draw_pass_1 = SubResource("SphereMesh_h26bk")
 
 [node name="BowSprayPort" type="GPUParticles3D" parent="." unique_id=1572270892]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.45, 0, 3.2)
+cast_shadow = 0
 amount = 64
 lifetime = 0.8
 visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
@@ -370,6 +372,7 @@ mesh = SubResource("CylinderMesh_o3rci")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1)
 
 [node name="Smoke" type="GPUParticles3D" parent="Cannon/Muzzle" unique_id=1054577210]
+cast_shadow = 0
 emitting = false
 amount = 28
 lifetime = 1.4

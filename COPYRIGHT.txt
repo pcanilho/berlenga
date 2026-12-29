@@ -416,6 +416,8 @@ Files: modules/color_grade/*
  modules/godot_physx/cloth/hair_strand_solver.h
  modules/godot_physx/cloth/physx_hair_3d.cpp
  modules/godot_physx/cloth/physx_hair_3d.h
+ modules/godot_physx/flow/flow_pipelines_rd.cpp
+ modules/godot_physx/flow/flow_pipelines_rd.h
  modules/godot_physx/flow/physx_building_fire_3d.cpp
  modules/godot_physx/flow/physx_building_fire_3d.h
  modules/godot_physx/flow/physx_burnable_3d.cpp

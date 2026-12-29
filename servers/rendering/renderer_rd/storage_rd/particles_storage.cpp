@@ -1859,7 +1859,7 @@ void ParticlesStorage::ParticlesShaderData::set_code(const String &p_code) {
 
 	//update pipelines
 
-	pipeline.create_compute_pipeline(particles_storage->particles_shader.shader.version_get_shader(version, 0));
+	pipeline.create_compute_pipeline(particles_storage->particles_shader.shader.version_get_shader(version, 0), Vector<RD::PipelineSpecializationConstant>(), true);
 
 	valid = true;
 }

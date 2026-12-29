@@ -611,6 +611,23 @@ out highp vec4 clip_position;
 out highp vec4 prev_clip_position;
 #endif
 
+// The light a material works out in vertex() (sun_and_sky_in_vertex): the Mobile renderer's. Here the fragment stage has it.
+vec3 vertex_sun_direction() {
+	return vec3(0.0);
+}
+
+vec3 vertex_sun_light(vec3 p_world) {
+	return vec3(0.0);
+}
+
+vec3 vertex_sky_light(vec3 p_world, vec3 p_normal) {
+	return vec3(0.0);
+}
+
+vec3 vertex_sky_reflection(vec3 p_world, vec3 p_direction, float p_roughness) {
+	return vec3(0.0);
+}
+
 #GLOBALS
 
 /* clang-format on */

@@ -31,6 +31,7 @@
 #pragma once
 
 #include "flow_backend.h"
+#include "flow_pipelines_rd.h"
 
 #include "core/math/basis.h"
 #include "core/math/projection.h"
@@ -155,6 +156,7 @@ private:
 		uint64_t gas = 0;
 		uint64_t gas_steps = 0;
 		float sigma = 0.0f;
+		int cells = 0; // light_map_cells
 		Vector3 to_light;
 		Transform3D world_to_shadow;
 		bool kept = false; // this frame's texture is the last one
@@ -221,6 +223,8 @@ private:
 	void _run_glow(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const LocalVector<RD::Uniform> &p_uniforms, GlowMap &r_glow);
 
 public:
+	// For FlowPipelinesRD::request().
+	static void list_passes(LocalVector<FlowPipelinesRD::Pass> &r_passes);
 	// After Flow composited into p_color (rgba16f, storage); p_depth is the
 	// scene depth it was drawn against.
 	// p_shadow_atlas: the frame's shadow atlas (RID() if there is none; lights
