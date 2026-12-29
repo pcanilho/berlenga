@@ -5889,7 +5889,10 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 		_multimesh_enable_motion_vectors(multimesh);
 	}
 
-	if (multimesh->motion_vectors_enabled) {
+	// Its first records did not move: turning to the other half would count as motion for two frames, in which the path
+	// tracer keeps no slot for a new cell of plants and writes a row for each of its copies.
+	const bool first_records = !multimesh->buffer_set && multimesh->data_cache.is_empty();
+	if (multimesh->motion_vectors_enabled && !first_records) {
 		uint32_t frame = RSG::rasterizer->get_frame_number();
 
 		if (multimesh->motion_vectors_last_change != frame) {
@@ -5906,7 +5909,7 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 		if (multimesh->motion_vectors_enabled && !used_motion_vectors) {
 			// Motion vectors were just enabled, and the other half of the buffer will be empty.
 			// Need to ensure that both halves are filled for correct operation.
-			RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_previous_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r);
+			RD::get_singleton()->buffer_update(multimesh->buffer, (multimesh->instances - multimesh->motion_vectors_current_offset) * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r);
 		}
 		multimesh->buffer_set = true;
 	}

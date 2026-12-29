@@ -700,7 +700,6 @@ private:
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
-		bool buffer_pending = false; // Has records, and no buffer yet (_multimesh_make_buffer()).
 		bool indirect = false;
 		bool motion_vectors_enabled = false;
 		uint32_t motion_vectors_current_offset = 0;
@@ -720,6 +719,7 @@ private:
 		uint32_t rd_readback_ticket = 0; // Bumped by every allocation and every readback issued.
 		bool rd_readback_in_flight = false;
 		bool rd_readback_again = false;
+		bool buffer_pending = false; // Has records, and no buffer yet (_multimesh_make_buffer()).
 		uint32_t stride_cache = 0;
 		uint32_t color_offset_cache = 0;
 		uint32_t custom_data_offset_cache = 0;

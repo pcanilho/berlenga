@@ -647,6 +647,7 @@ grass's 3 to 5. The same walk on 4 cloud cores, 372 tiles and about 7,200 cells 
    and all of them again only when the wind's bound changes. Checked 308 times over a run: no cell with another bound.
 2. **A cell's records are handed over whole.** One `multimesh_set_buffer()` in place of two calls a plant, and a MultiMesh
    makes its records buffer when the records come: with motion vectors on it was made twice, the first thrown away unused.
+   The first records of a MultiMesh count as unmoved. Turning to the other motion vector half counted as motion for two frames.
    Old and new in turn in one run: 10.5 to 28.6 us a cell before, 7.2 to 17.9 after.
 3. **The plants under a changed trample map come from the scene's box tree** (`instances_cull_aabb()`), then the same test as
    before. Every pressable cell was asked for its box, once a frame while something walks: 2.7 to 3.5 ms a call before, 1.1
