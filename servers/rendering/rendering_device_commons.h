@@ -1291,6 +1291,8 @@ public:
 		SUPPORTS_BUFFER_RANGES,
 		// Several indirect draws in one command (Vulkan multiDrawIndirect).
 		SUPPORTS_MULTI_DRAW_INDIRECT,
+		// PipelineRasterizationState::enable_depth_clamp (Vulkan depthClamp).
+		SUPPORTS_DEPTH_CLAMP,
 	};
 
 	// Where a part of a buffer can start: no device asks more of a storage buffer, nor a structure build of its input.

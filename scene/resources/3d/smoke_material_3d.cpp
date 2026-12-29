@@ -23,7 +23,7 @@
 #include "servers/rendering/rendering_server.h"
 
 Mutex SmokeMaterial3D::shader_mutex;
-RID SmokeMaterial3D::shaders[4];
+RID SmokeMaterial3D::shaders[8];
 
 void SmokeMaterial3D::_update_shader(int p_index) {
 	MutexLock shader_lock(shader_mutex);
@@ -37,6 +37,9 @@ void SmokeMaterial3D::_update_shader(int p_index) {
 	code += "render_mode blend_premul_alpha, depth_draw_never, cull_disabled, specular_disabled";
 	if (billboard) {
 		code += ", billboard_particles, billboard_keep_scale";
+	}
+	if (p_index & 4) {
+		code += ", half_resolution";
 	}
 	code += ";\n";
 	code += R"(
@@ -231,6 +234,15 @@ bool SmokeMaterial3D::get_billboard() const {
 	return billboard;
 }
 
+void SmokeMaterial3D::set_half_resolution(bool p_enable) {
+	half_resolution = p_enable;
+	_shader_changed();
+}
+
+bool SmokeMaterial3D::get_half_resolution() const {
+	return half_resolution;
+}
+
 void SmokeMaterial3D::set_soft_particles_distance(float p_distance) {
 	soft_particles_distance = MAX(p_distance, 0.0f);
 	_set_param("soft_particles_distance", soft_particles_distance);
@@ -282,6 +294,8 @@ void SmokeMaterial3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_frame_blending"), &SmokeMaterial3D::get_frame_blending);
 	ClassDB::bind_method(D_METHOD("set_billboard", "enable"), &SmokeMaterial3D::set_billboard);
 	ClassDB::bind_method(D_METHOD("get_billboard"), &SmokeMaterial3D::get_billboard);
+	ClassDB::bind_method(D_METHOD("set_half_resolution", "enable"), &SmokeMaterial3D::set_half_resolution);
+	ClassDB::bind_method(D_METHOD("get_half_resolution"), &SmokeMaterial3D::get_half_resolution);
 	ClassDB::bind_method(D_METHOD("set_soft_particles_distance", "distance"), &SmokeMaterial3D::set_soft_particles_distance);
 	ClassDB::bind_method(D_METHOD("get_soft_particles_distance"), &SmokeMaterial3D::get_soft_particles_distance);
 
@@ -298,6 +312,7 @@ void SmokeMaterial3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "frame_blending"), "set_frame_blending", "get_frame_blending");
 	ADD_GROUP("", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "billboard"), "set_billboard", "get_billboard");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "half_resolution"), "set_half_resolution", "get_half_resolution");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "soft_particles_distance", PROPERTY_HINT_RANGE, "0,64,0.01,or_greater,suffix:m"), "set_soft_particles_distance", "get_soft_particles_distance");
 }
 

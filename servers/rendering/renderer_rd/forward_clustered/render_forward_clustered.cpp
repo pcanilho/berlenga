@@ -905,6 +905,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		pipeline_key.ubershader = 0;
 		pipeline_key.own_depth = p_params->own_depth && !surf->depth_first;
 		pipeline_key.after_depth = NORMALS_PASS && p_params->after_depth;
+		pipeline_key.clamp_depth = p_params->base_specialization.shadow_near_cut;
 
 		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
 
@@ -9427,6 +9428,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 		shadow_pass.framebuffer = p_framebuffer;
 		shadow_pass.clear_depth = p_begin || p_clear_region;
 		shadow_pass.rect = p_rect;
+		shadow_pass.near_casters = !p_use_dp && RenderGeometryInstanceBase::shadow_view_has_near_casters(p_instances, p_projection, p_transform);
 		if (p_projection.is_orthogonal() && p_rect.size.x > 0) {
 			shadow_pass.texel = 2.0f / (Math::abs(float(p_projection.columns[0][0])) * float(p_rect.size.x));
 		}
@@ -10181,6 +10183,9 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 		shadow_pass.uniform_buffer_index = uniform_buffer_index;
 		shadow_pass.shadow_views = int(buffer_index);
 		shadow_pass.shadow_records = true;
+		for (uint32_t v = 0; v < p_count && !shadow_pass.near_casters; v++) {
+			shadow_pass.near_casters = RenderGeometryInstanceBase::shadow_view_has_near_casters(*p_views[v].instances, p_views[v].projection, p_views[v].transform);
+		}
 		shadow_pass.after_copies = true; // Over the faces' kept layers copied in.
 		scene_state.shadow_passes.push_back(shadow_pass);
 	}
@@ -10222,6 +10227,7 @@ void RenderForwardClustered::_render_shadow_end() {
 		}
 		RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, 0, true, false, shadow_pass.rp_uniform_set, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);
 		render_list_parameters.base_specialization.shadow_views = shadow_pass.shadow_views >= 0;
+		render_list_parameters.base_specialization.shadow_near_cut = shadow_pass.near_casters;
 		const uint32_t pass_index = uint32_t(&shadow_pass - scene_state.shadow_passes.ptr());
 		if (pass_index < compute_raster.pass_of.size() && compute_raster.pass_of[pass_index] >= 0) {
 			render_list_parameters.compute_raster_pass = compute_raster.pass_of[pass_index];

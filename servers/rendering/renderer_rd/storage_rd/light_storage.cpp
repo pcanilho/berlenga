@@ -1602,6 +1602,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 			}
 		}
 
+		light_data.pad[0] = 1.0; // shadow_near_scale
 		if (needs_shadow && in_shadow_range) {
 			// fill in the shadow information
 
@@ -1667,6 +1668,12 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				Projection cm = correction * light_instance->shadow_transform[0].camera;
 				Projection shadow_mtx = bias * cm * modelview;
 				RendererRD::MaterialStorage::store_camera(shadow_mtx, light_data.shadow_matrix);
+
+				// The bias moves clip space z, which near / distance is made of: scaled with the near plane it lifts by the
+				// same share of the distance wherever that plane is.
+				const float near_scale = light_instance->shadow_transform[0].camera.get_z_near() / LAMP_SHADOW_NEAR;
+				light_data.pad[0] = near_scale > 1.001f ? near_scale : 1.0f;
+				light_data.shadow_bias *= light_data.pad[0];
 
 				if (size > 0.0 && light_data.soft_shadow_scale > 0.0) {
 					// Only enable PCSS-like soft shadows if blurring is enabled.
@@ -3237,6 +3244,11 @@ void LightStorage::shadow_atlas_update(RID p_atlas) {
 
 RD::DataFormat LightStorage::get_shadow_atlas_depth_format(bool p_16_bits) {
 	return p_16_bits ? RD::DATA_FORMAT_D16_UNORM : RD::DATA_FORMAT_D32_SFLOAT;
+}
+
+float LightStorage::shadow_atlas_get_spot_near(RID p_atlas, float p_range) {
+	const ShadowAtlas *shadow_atlas = shadow_atlas_owner.get_or_null(p_atlas);
+	return spot_shadow_near(p_range, shadow_atlas && shadow_atlas->use_16_bits && RD::get_singleton()->has_feature(RD::SUPPORTS_DEPTH_CLAMP));
 }
 
 // Shared by the lights' kept layers (light_instance_ensure_shadow_cache()), which are copied from: usage is part of a

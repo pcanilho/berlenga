@@ -30,6 +30,8 @@
 
 #include "servers/rendering/renderer_geometry_instance.h"
 
+#include "servers/rendering/storage/light_storage.h"
+
 SafeNumeric<uint64_t> RenderGeometryInstanceBase::rt_generation_counter;
 
 void RenderGeometryInstanceBase::set_skeleton(RID p_skeleton) {
@@ -208,4 +210,25 @@ Transform3D RenderGeometryInstanceBase::get_transform() {
 
 AABB RenderGeometryInstanceBase::get_aabb() {
 	return data->aabb;
+}
+
+bool RenderGeometryInstanceBase::shadow_view_has_near_casters(const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform) {
+	if (p_projection.is_orthogonal()) {
+		return false;
+	}
+	const real_t z_near = p_projection.get_z_near();
+	if (z_near <= RendererLightStorage::LAMP_SHADOW_NEAR * 1.001f) {
+		return false;
+	}
+	const Vector3 forward = -p_transform.basis.get_column(2).normalized();
+	for (uint64_t i = 0; i < p_instances.size(); i++) {
+		const AABB &aabb = static_cast<const RenderGeometryInstanceBase *>(p_instances[i])->transformed_aabb;
+		const Vector3 half = aabb.size * 0.5f;
+		const real_t middle = forward.dot(aabb.position + half - p_transform.origin);
+		const real_t reach = forward.abs().dot(half);
+		if (middle - reach < z_near * 1.001f && middle + reach > RendererLightStorage::LAMP_SHADOW_NEAR) {
+			return true;
+		}
+	}
+	return false;
 }

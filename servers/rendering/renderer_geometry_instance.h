@@ -31,8 +31,10 @@
 #pragma once
 
 #include "core/math/color.h"
+#include "core/math/projection.h"
 #include "core/math/rect2.h"
 #include "core/math/transform_3d.h"
+#include "core/templates/paged_array.h"
 #include "core/templates/rid.h"
 #include "core/templates/safe_refcount.h"
 #include "servers/rendering/storage/utilities.h"
@@ -127,6 +129,10 @@ public:
 	Transform3D transform;
 	bool mirror = false;
 	AABB transformed_aabb;
+	// Whether a lamp's shadow view has casters before the near plane it is drawn from, where that lies past the lamps' own
+	// (RendererLightStorage::spot_shadow_near()). Its pipelines then clamp their depth, and drop by themselves what lies
+	// closer than LAMP_SHADOW_NEAR, as the near plane drops it in every other view.
+	static bool shadow_view_has_near_casters(const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform);
 	bool non_uniform_scale = false;
 	float lod_model_scale = 1.0;
 	float lod_bias = 0.0;
