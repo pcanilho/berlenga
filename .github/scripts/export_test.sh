@@ -18,6 +18,26 @@ for tpz in "$dist"/berlenga-export-templates*-"$version".tpz; do
   case "$tpz" in *-double-*) wanted=$version.double ;; *) wanted=$version ;; esac
   [ "$named" = "$wanted" ] || { echo "::error::$(basename "$tpz") is for $named, not $wanted."; exit 1; }
 done
+# Flow (smoke and fire) in every Apple build: one that couldn't fetch Flow's shader headers built without it and passed.
+has_flow() {  # has_flow <zip> <pattern of the binaries in it> <name>
+  local binary found=""
+  for binary in $(unzip -Z1 "$1" | grep -E "$2"); do
+    found=1
+    unzip -p "$1" "$binary" | grep -a -q NvFlow || { echo "::error::$3: $binary was built without Flow. Re-run its job."; exit 1; }
+  done
+  [ -n "$found" ] || { echo "::error::$3: no binary matches $2."; exit 1; }
+  echo "$3 has Flow."
+}
+for platform in ios macos; do
+  tpz=$dist/berlenga-export-templates-$platform-$version.tpz
+  [ -f "$tpz" ] || continue
+  unzip -p "$tpz" "templates/$platform.zip" > "$work/$platform.zip"
+  has_flow "$work/$platform.zip" '(libgodot[.]a|/godot_macos_[a-z]+[.][a-z0-9_]+)$' "$(basename "$tpz")"
+  rm "$work/$platform.zip"
+done
+for zip in "$dist"/berlenga-macos-*-"$version".zip; do
+  [ ! -f "$zip" ] || has_flow "$zip" '[.]app/Contents/MacOS/[^/]+$' "$(basename "$zip")"
+done
 unzip -q "$dist/berlenga-export-templates-$version.tpz" -d "$work/tpz"
 mv "$work/tpz/templates" "$templates/$(unzip -p "$dist/berlenga-export-templates-$version.tpz" templates/version.txt)"
 
