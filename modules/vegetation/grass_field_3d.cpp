@@ -9991,7 +9991,7 @@ void GrassField3D::_trample_upload() {
 		changed = VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty, &marks);
 		if (changed) {
 			const float reach = MAX(blade_height.x, blade_height.y) * 1.2f;
-			_motion_bump_rect(dirty.grow(reach), marks, reach);
+			_motion_bump_rect(dirty.grow(MAX(reach, 0.5f * trample_size / res)), marks, reach); // The filter reads half a texel past a change.
 		}
 	}
 	// The texture is sent only when it differs: a steady current keeps the field active without changing it. A map that
