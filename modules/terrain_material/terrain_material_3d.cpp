@@ -25,6 +25,7 @@
 #include "core/io/image.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
 #include "core/templates/hashfuncs.h"
 #include "core/templates/local_vector.h"
@@ -317,7 +318,71 @@ static const char *tm_rd_near_cell_table_code = R"(vec4 tm_rd_near_cell(vec3 p, 
 }
 )";
 
+// tm_rd_near() from a list (candidates a box, as in Heckbert 1982, locally sorted search): for each half cell (an octant) the ten of the 27 cells whose points are nearest to its middle, so
+// a search reads 12 texels where it read 31 and sorts ten points instead of 27. The cells' points come from the table above,
+// so all the lists there can be are these: 512 x 256 cells of 8 octants. An entry is two texels: ten offsets of 6 bits (2 an
+// axis, 0 to 2) in two words of 30, whose top two bits hold how near to the middle the eleventh point can be, in 16 steps.
+// Forward+ only: 8 MB.
+static constexpr int TM_NEAR_KEEP = 10;
+static constexpr float TM_NEAR_REACH = 0.98f; // the middle to the eleventh point, in cells: at least 0.984 over the whole table
+static constexpr float TM_NEAR_REACH_STEP = 0.0245f;
+// The numbers in here are the ones above.
+static const char *tm_rd_near_list_code = R"(uniform sampler2D tm_rd_near_list : filter_nearest, repeat_disable;
+vec4 tm_rd_near_at(ivec2 cell, vec3 f, uint list) {
+	ivec3 o = ivec3(uvec3(list, list >> 2u, list >> 4u) & uvec3(3u)) - 1;
+	ivec2 at = (cell + o.xz * 2 + o.y * ivec2(37, 178)) & ivec2(511);
+	vec4 h = texelFetch(tm_vn_table, ivec2(at.x * 2, at.y), 0);
+	return vec4(vec3(o) + h.xyz * 0.8 + 0.1 - f, h.w * (255.0 / 256.0) + h.x * (1.0 / 256.0));
+}
+uint tm_rd_near_offset(uvec2 list, uint i) {
+	return i < 5u ? list.x >> (i * 6u) : list.y >> (i * 6u - 30u);
+}
+TmRdNear tm_rd_near(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = p - i;
+	ivec3 q = ivec3(i);
+	ivec2 cell = (q.xz * 2 + q.y * ivec2(37, 178)) & ivec2(511);
+	vec3 half_cell = step(0.5, f);
+	ivec3 oct = ivec3(half_cell);
+	ivec2 at = ivec2(cell.x * 4 + oct.x, cell.y * 2 + oct.y + oct.z * 2);
+	uvec4 lo = uvec4(texelFetch(tm_rd_near_list, at, 0) * 255.0 + 0.5);
+	uvec4 hi = uvec4(texelFetch(tm_rd_near_list, at + ivec2(2, 0), 0) * 255.0 + 0.5);
+	uvec2 list = uvec2(lo.x, hi.x) | (uvec2(lo.y, hi.y) << uvec2(8u)) | (uvec2(lo.z, hi.z) << uvec2(16u)) | (uvec2(lo.w, hi.w) << uvec2(24u));
+	// The five nearest by keys, as in the search of all 27.
+	uvec4 k = uvec4(0x7f000000u);
+	uint k5 = 0x7f000000u;
+	[[dont_unroll]] for (uint c = 0u; c < 10u; c++) {
+		vec4 a = tm_rd_near_at(cell, f, tm_rd_near_offset(list, c));
+		uint key = (floatBitsToUint(dot(a.xyz, a.xyz)) & ~31u) | c;
+		uint low = min(k.x, key);
+		key = max(k.x, key);
+		k.x = low;
+		low = min(k.y, key);
+		key = max(k.y, key);
+		k.y = low;
+		low = min(k.z, key);
+		key = max(k.z, key);
+		k.z = low;
+		low = min(k.w, key);
+		key = max(k.w, key);
+		k.w = low;
+		k5 = min(k5, key);
+	}
+	TmRdNear n;
+	n.q0 = p;
+	n.c0 = tm_rd_near_at(cell, f, tm_rd_near_offset(list, k.x & 31u));
+	n.c1 = tm_rd_near_at(cell, f, tm_rd_near_offset(list, k.y & 31u));
+	n.c2 = tm_rd_near_at(cell, f, tm_rd_near_offset(list, k.z & 31u));
+	n.c3 = tm_rd_near_at(cell, f, tm_rd_near_offset(list, k.w & 31u));
+	// A point left out is no nearer to p than its distance from the middle less p's own.
+	float left_out = 0.98 + 0.0245 * float((list.x >> 30u) | ((list.y >> 30u) << 2u));
+	n.reach = min(sqrt(uintBitsToFloat(k5 & ~31u)), left_out - distance(f, 0.25 + 0.5 * half_cell));
+	return n;
+}
+)";
+
 static Ref<ImageTexture> tm_vn_table;
+static Ref<ImageTexture> tm_near_list;
 
 static Mutex tm_vn_table_mutex; // materials are made on loading threads too
 
@@ -353,23 +418,119 @@ static Ref<ImageTexture> _noise_table() {
 	return tm_vn_table;
 }
 
+struct NearListRows {
+	const uint8_t *r; // the table, two texels a cell
+	uint8_t *w;
+};
+
+// One row of cells (every second row of the table), eight octants each.
+static void _near_list_row(void *p_rows, uint32_t p_row) {
+	constexpr int N = TM_VN_CELLS;
+	const uint8_t *r = static_cast<NearListRows *>(p_rows)->r;
+	uint8_t *w = static_cast<NearListRows *>(p_rows)->w;
+	const int cz = int(p_row) * 2;
+	for (int cx = 0; cx < N; cx++) {
+		float px[27], py[27], pz[27];
+		for (int i = 0; i < 27; i++) {
+			const int ox = i % 3 - 1, oy = (i / 3) % 3 - 1, oz = i / 9 - 1;
+			const uint8_t *t = r + (((cz + oz * 2 + oy * TM_VN_STEP_Z) & (N - 1)) * N * 2 + ((cx + ox * 2 + oy * TM_VN_STEP_X) & (N - 1)) * 2) * 4;
+			px[i] = float(ox) + float(t[0]) * (0.8f / 255.0f) + 0.1f;
+			py[i] = float(oy) + float(t[1]) * (0.8f / 255.0f) + 0.1f;
+			pz[i] = float(oz) + float(t[2]) * (0.8f / 255.0f) + 0.1f;
+		}
+		for (int oct = 0; oct < 8; oct++) {
+			const float mx = 0.25f + 0.5f * float(oct & 1), my = 0.25f + 0.5f * float((oct >> 1) & 1), mz = 0.25f + 0.5f * float(oct >> 2);
+			float dist[TM_NEAR_KEEP + 1]; // squared, nearest first, and the eleventh
+			int id[TM_NEAR_KEEP + 1];
+			int held = 0;
+			for (int i = 0; i < 27; i++) {
+				const float d = (px[i] - mx) * (px[i] - mx) + (py[i] - my) * (py[i] - my) + (pz[i] - mz) * (pz[i] - mz);
+				if (held > TM_NEAR_KEEP && d >= dist[TM_NEAR_KEEP]) {
+					continue;
+				}
+				int at = held > TM_NEAR_KEEP ? TM_NEAR_KEEP : held++;
+				for (; at > 0 && dist[at - 1] > d; at--) {
+					dist[at] = dist[at - 1];
+					id[at] = id[at - 1];
+				}
+				dist[at] = d;
+				id[at] = i;
+			}
+			uint32_t list[2] = { 0, 0 };
+			for (int i = 0; i < TM_NEAR_KEEP; i++) {
+				const uint32_t o = uint32_t(id[i] % 3) | (uint32_t((id[i] / 3) % 3) << 2) | (uint32_t(id[i] / 9) << 4);
+				list[i / 5] |= o << ((i % 5) * 6);
+			}
+			// Outside the 27 cells no point is nearer to the middle than 1.35. Rounded down: a list may promise less.
+			const float left_out = MIN(Math::sqrt(dist[TM_NEAR_KEEP]), 1.35f);
+			const uint32_t step = uint32_t(CLAMP(int(Math::floor((left_out - TM_NEAR_REACH) / TM_NEAR_REACH_STEP)), 0, 15));
+			list[0] |= (step & 3u) << 30;
+			list[1] |= (step >> 2) << 30;
+			for (int half = 0; half < 2; half++) {
+				uint8_t *t = w + ((cz * 2 + (oct >> 1)) * N * 4 + cx * 4 + (oct & 1) + half * 2) * 4;
+				for (int b = 0; b < 4; b++) {
+					t[b] = uint8_t(list[half] >> (b * 8));
+				}
+			}
+		}
+	}
+}
+
+// The lists tm_rd_near_list_code reads, from the table's own bytes: 28 million distances, half a second on one core, so
+// on all of them. Not under the lock: the wait may run another material's task on this thread.
+static Ref<ImageTexture> _near_list() {
+	const Ref<ImageTexture> table = _noise_table();
+	{
+		MutexLock lock(tm_vn_table_mutex);
+		if (tm_near_list.is_valid()) {
+			return tm_near_list;
+		}
+	}
+	constexpr int N = TM_VN_CELLS;
+	const Vector<uint8_t> cells = table->get_image()->get_data();
+	Vector<uint8_t> data;
+	data.resize(N * 4 * N * 2 * 4);
+	NearListRows rows = { cells.ptr(), data.ptrw() };
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	pool->wait_for_group_task_completion(pool->add_native_group_task(_near_list_row, &rows, N / 2, -1, true, SNAME("TerrainMaterial3D stones")));
+	const Ref<ImageTexture> made = ImageTexture::create_from_image(Image::create_from_data(N * 4, N * 2, false, Image::FORMAT_RGBA8, data));
+	MutexLock lock(tm_vn_table_mutex);
+	if (tm_near_list.is_null()) {
+		tm_near_list = made;
+	}
+	return tm_near_list;
+}
+
+// tm_cl_scale() from what the landscape worked out at the near ground's lattice (GroundSurface3D::_update_relief_scale(), a
+// quarter of a metre apart by default; the limit changes over some two metres).
+static const char *const tm_cl_scale_map_code = R"(global uniform sampler2D ground_deform_relief_scale : hint_default_white, filter_linear, repeat_disable;
+vec2 tm_cl_scale(vec3 p, vec2 k, float tn, vec3 m) {
+	return min(k, textureLod(ground_deform_relief_scale, (p.xz - ground_deform_height_rect.xy) / ground_deform_height_rect.zw, 0.0).rg);
+}
+)";
+
+static bool _relief_scale_from_map() {
+	return bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/relief_scale_from_map", true));
+}
+
 static bool _noise_from_table() {
 	return bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/noise_from_table", true));
 }
 
 // The code from p_from to p_to stays for Compatibility, whose materials have no texture unit to spare.
-static void _noise_from_table_code(String &r_code, const String &p_from, const String &p_to, const String &p_table_code) {
+static void _noise_from_table_code(String &r_code, const String &p_from, const String &p_to, const String &p_table_code, const String &p_where = "CURRENT_RENDERER != RENDERER_COMPATIBILITY") {
 	const int from = r_code.find(p_from);
 	if (from < 0) {
 		return; // no rock detail in this material
 	}
 	const int to = r_code.find(p_to, from);
 	ERR_FAIL_COND(to < 0);
-	r_code = r_code.substr(0, from) + "#if CURRENT_RENDERER != RENDERER_COMPATIBILITY\n" + p_table_code + "#else\n" + r_code.substr(from, to - from) + "#endif\n" + r_code.substr(to);
+	r_code = r_code.substr(0, from) + "#if " + p_where + "\n" + p_table_code + "#else\n" + r_code.substr(from, to - from) + "#endif\n" + r_code.substr(to);
 }
 
 void TerrainMaterial3D::free_shared() {
 	tm_vn_table.unref();
+	tm_near_list.unref();
 }
 
 // The Compatibility renderer's tier (docs/ideas/terrain-material.md, "Compatibility"). OpenGL ES 3.0 promises 16
@@ -496,6 +657,7 @@ static void _region_gate_code(String &r_code) {
 // time they take is the difference between two frames. The first bits are the region gates' effects (region_gate_list), the
 // rest what no gate holds.
 enum {
+	LEAVE_OUT_PRINTS = 1, // prints, mud, ripples and pore water: gate 1's, but in the pixels alone
 	LEAVE_OUT_STONES = RSE::SHADER_REGION_GATE_MAX, // the scree stones' parallax, normals and colour
 	LEAVE_OUT_LEDGES, // the relief's own normal and its ledges' shadow
 	LEAVE_OUT_GLITTER, // the sand's
@@ -509,6 +671,13 @@ static void _leave_out(String &r_code, uint32_t p_parts) {
 		const char *test;
 		const char *never;
 	} parts[] = {
+		// Prints, mud and water by what the pixels run: the same rects move the vertices, which have to stay where the depth
+		// pass drew them, or the ground round the character fails its depth test and is missing from the time.
+		{ LEAVE_OUT_PRINTS, "if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {", "if (true) {" },
+		{ LEAVE_OUT_PRINTS, "if (ground_deform_rect.z <= 0.0) {\n\t\treturn 1.0;", "if (true) {\n\t\treturn 1.0;" },
+		{ LEAVE_OUT_PRINTS, "return ground_ripple_rect.z > 0.0 && ts.x", "return false && ts.x" },
+		{ LEAVE_OUT_PRINTS, "if (ground_ripple_rect.z <= 0.0) {\n\t\treturn vec3(0.0, 0.0, 1.0);", "if (true) {\n\t\treturn vec3(0.0, 0.0, 1.0);" },
+		{ LEAVE_OUT_PRINTS, "ivec2 ts = textureSize(ground_wet_map, 0);\n\tif (", "ivec2 ts = textureSize(ground_wet_map, 0);\n\tif (true || " },
 		{ LEAVE_OUT_STONES, "if (tm_vt ? TM_STONES_READ && ", "if (tm_vt ? false && " },
 		{ LEAVE_OUT_LEDGES, "TM_PAGE_FACE", "" },
 		{ LEAVE_OUT_LEDGES, "if (!IN_RAY_TRACING && (tm_cl_p.w > 0.0", "if (false && (tm_cl_p.w > 0.0" },
@@ -2247,6 +2416,7 @@ float tm_bk_offset(vec3 p) {
 // heightfield (Landscape3D::_cliff_scale and _bank_scale), for meshes that displace on their own (the ground
 // deformation patch); the landscape's chunks hand theirs in CUSTOM0 and CUSTOM1.
 // m: the slope's unit horizontal normal; sampled down the surface's fall line as the landscape's.
+// tm_cl_scale: computed
 vec2 tm_cl_scale(vec3 p, vec2 k, float tn, vec3 m) {
 	tn = min(tn, 6.0);
 	vec3 st = m * (0.4 / max(tn, 0.1)) - vec3(0.0, 0.4, 0.0);
@@ -2264,6 +2434,7 @@ vec2 tm_cl_scale(vec3 p, vec2 k, float tn, vec3 m) {
 	}
 	return min(k, vec2(0.8, 0.6) / max(tn * g, vec2(1e-4)));
 }
+// tm_cl_scale: end
 // Metres out of the face: k.x the cliff relief's scale, k.y the bank's.
 // tn: the face's tan(slope) (the lip rule's, at the landscape's full relief scale as Landscape3D::_cliff_point; k
 // arrives eased by Landscape3D::_cliff_scale in CUSTOM0).
@@ -2528,6 +2699,7 @@ vec4 tm_rd_near_cell(vec3 p, vec3 f, int i) {
 	return vec4(o + hsh * 0.8 + 0.1 - f, hsh.x);
 }
 // tm_rd_near_cell: end
+// tm_rd_near: computed
 TmRdNear tm_rd_near(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
@@ -2563,6 +2735,7 @@ TmRdNear tm_rd_near(vec3 p) {
 	n.reach = min(sqrt(uintBitsToFloat(k5 & ~31u)), 1.1 + min(m.x, min(m.y, m.z)));
 	return n;
 }
+// tm_rd_near: end
 // The nearest point to q (a) and the second (b), each from q, w its cell's hash. Negative: q is out of the list's
 // reach, search again there.
 float tm_rd_near_pick(TmRdNear n, vec3 q, out vec4 a, out vec4 b) {
@@ -2640,51 +2813,9 @@ float tm_rd_stone1(vec4 a, vec4 b, float fill, float side, out float se) {
 	float sb = clamp(se / side, 0.0, 1.0);
 	return clamp(top, 0.15, 1.0) * sb * (2.0 - sb);
 }
-// The corners of the three noise cells the stones' warp was last read in: lo and hi hold the corners at z and z + 1 (x
-// fastest), one noise a column. A cell is over two stone cells wide and the samples of a pixel lie far closer, so nearly
-// all of them read the corners held instead of hashing 24 again.
-struct TmRdWarp {
-	mat3 cell;
-	vec4 lo0;
-	vec4 hi0;
-	vec4 lo1;
-	vec4 hi1;
-	vec4 lo2;
-	vec4 hi2;
-};
-TmRdWarp tm_rd_warp_none() {
-	TmRdWarp c;
-	c.cell = mat3(vec3(1e30), vec3(1e30), vec3(1e30)); // no point's cell
-	c.lo0 = c.hi0 = c.lo1 = c.hi1 = c.lo2 = c.hi2 = vec4(0.0);
-	return c;
-}
-// tm_rd_noise() from its eight corners, f = fract() of the point.
-float tm_rd_corners(vec4 lo, vec4 hi, vec3 f) {
-	f = f * f * (3.0 - 2.0 * f);
-	vec4 z = mix(lo, hi, f.z);
-	vec2 y = mix(z.xy, z.zw, f.y);
-	return mix(y.x, y.y, f.x);
-}
 // The stones' cells warped so they fall in no rows: added to q, a point in cells of 0.45 m.
-vec3 tm_rd_stone_warp(vec3 q, inout TmRdWarp c) {
-	mat3 at = mat3(q * 0.37, q * 0.41 + 5.0, q * 0.33 + 9.0);
-	mat3 cell = mat3(floor(at[0]), floor(at[1]), floor(at[2]));
-	if (cell != c.cell) {
-		c.cell = cell;
-		[[dont_unroll]] for (int k = 0; k < 8; k++) {
-			vec3 o = vec3(ivec3(k, k >> 1, k >> 2) & ivec3(1));
-			vec3 h = vec3(tm_rd_hash3(cell[0] + o).x, tm_rd_hash3(cell[1] + o).x, tm_rd_hash3(cell[2] + o).x);
-			vec4 at_k = vec4(equal(ivec4(k & 3), ivec4(0, 1, 2, 3)));
-			vec4 lo = k < 4 ? at_k : vec4(0.0), hi = k < 4 ? vec4(0.0) : at_k;
-			c.lo0 = mix(c.lo0, vec4(h.x), lo);
-			c.hi0 = mix(c.hi0, vec4(h.x), hi);
-			c.lo1 = mix(c.lo1, vec4(h.y), lo);
-			c.hi1 = mix(c.hi1, vec4(h.y), hi);
-			c.lo2 = mix(c.lo2, vec4(h.z), lo);
-			c.hi2 = mix(c.hi2, vec4(h.z), hi);
-		}
-	}
-	return (vec3(tm_rd_corners(c.lo0, c.hi0, at[0] - cell[0]), tm_rd_corners(c.lo1, c.hi1, at[1] - cell[1]), tm_rd_corners(c.lo2, c.hi2, at[2] - cell[2])) - 0.5) * 0.9;
+vec3 tm_rd_stone_warp(vec3 q) {
+	return (vec3(tm_rd_noise(q * 0.37), tm_rd_noise(q * 0.41 + 5.0), tm_rd_noise(q * 0.33 + 9.0)) - 0.5) * 0.9;
 }
 // The chips' cells at q, a warped point in the blocks' cells.
 vec3 tm_rd_chip_cells(vec3 q) {
@@ -2695,9 +2826,9 @@ vec3 tm_rd_chip_cells(vec3 q) {
 // whichever stone is on top (se in the large cells' units). kc fades the chips by frequency clamping (1 up close); side
 // is the width of the stones' sides in cells (0.05, steep; the shadow rays take wider ones, see tm_rd_pom). big and chip:
 // the cells around the last sample, kept from one call to the next.
-float tm_rd_stone(vec3 p, float kc, float side, inout TmRdNear big, inout TmRdNear chip, inout TmRdWarp warp, out float id, out float se) {
+float tm_rd_stone(vec3 p, float kc, float side, inout TmRdNear big, inout TmRdNear chip, out float id, out float se) {
 	vec3 q = p / (0.45 * tm_rock_detail_scale);
-	q += tm_rd_stone_warp(q, warp);
+	q += tm_rd_stone_warp(q);
 	vec4 a, b;
 	tm_rd_near_get(big, q, a, b);
 	id = a.w;
@@ -2731,7 +2862,7 @@ const float TM_RD_STONE_H = 0.3;
 // blocks: 0..1, the scree's stones (0 where real stones lie, only the gravel and fines bed left).
 // face_n, big and chip: the joints', the blocks' and the chips' cells around the last sample (TmRdNear).
 // stone_at: the stone at p (its profile, hash and the distance inside its outline, see tm_rd_stone), for its colour.
-vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 dy, inout TmRdNear face_n, inout TmRdNear big, inout TmRdNear chip, inout TmRdWarp warp, out vec3 stone_at) {
+vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 dy, inout TmRdNear face_n, inout TmRdNear big, inout TmRdNear chip, out vec3 stone_at) {
 	stone_at = vec3(0.0, 0.0, -0.5);
 	float hgt = 0.0, shade = 1.0;
 	float wmax = max(length(dx), length(dy)) / tm_rock_detail_scale;
@@ -2808,7 +2939,7 @@ vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 d
 		float id = 0.0, se = -0.5;
 		float stone = 0.0;
 		if (blocks > 0.0) {
-			stone_at.x = tm_rd_stone(p, tm_rd_clamp(wmax, 0.18), 0.05, big, chip, warp, id, se);
+			stone_at.x = tm_rd_stone(p, tm_rd_clamp(wmax, 0.18), 0.05, big, chip, id, se);
 			stone_at.yz = vec2(id, se);
 			stone = blocks * stone_at.x;
 		}
@@ -2849,7 +2980,7 @@ vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 d
 	return vec2(hgt, shade);
 }
 // The perturbed normal (surface gradient of the height field) and the shade; past the clamps only the mean is left.
-vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float blocks, vec3 dx, vec3 dy, inout TmRdNear big, inout TmRdNear chip, inout TmRdWarp warp, out float shade, out vec3 stone_at) {
+vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float blocks, vec3 dx, vec3 dy, inout TmRdNear big, inout TmRdNear chip, out float shade, out vec3 stone_at) {
 	shade = 1.0;
 	stone_at = vec3(0.0, 0.0, -0.5);
 	float wmax = max(length(dx), length(dy)) / tm_rock_detail_scale;
@@ -2867,7 +2998,7 @@ vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float bloc
 	[[dont_unroll]] for (int i = 0; i < 4; i++) {
 		vec3 o = i == 1 ? vec3(1.0, 0.0, 0.0) : (i == 2 ? vec3(0.0, 1.0, 0.0) : (i == 3 ? vec3(0.0, 0.0, 1.0) : vec3(0.0)));
 		vec3 st;
-		vec2 hh = tm_rd_height(p + o * e, face, scree, blocks, dx, dy, face_n, big, chip, warp, st);
+		vec2 hh = tm_rd_height(p + o * e, face, scree, blocks, dx, dy, face_n, big, chip, st);
 		h0 = i == 0 ? hh : h0;
 		stone_at = i == 0 ? st : stone_at;
 		hxyz += o * hh.x; // each axis's own sample (no vector indexed by the loop)
@@ -2927,7 +3058,7 @@ vec3 tm_rd_stone_color(vec3 p, float wmax, vec3 stone_at) {
 // Both marches, and the bisection between them, are one loop: the cells are searched only when the ray leaves the
 // reach of the last search (TmRdNear), in the outer loop, and the inner one steps on the points held, so neighbouring
 // rays search together (while-while traversal, Aila and Laine 2009) and the shader holds the stones once.
-vec3 tm_rd_pom(vec3 p, vec3 n, vec3 v, float h, float j, float kc, float fp, vec3 l, float sun_e, inout TmRdNear big, inout TmRdNear chip, inout TmRdWarp warp, out float depth, out float sun) {
+vec3 tm_rd_pom(vec3 p, vec3 n, vec3 v, float h, float j, float kc, float fp, vec3 l, float sun_e, inout TmRdNear big, inout TmRdNear chip, out float depth, out float sun) {
 	float cells = 1.0 / (0.45 * tm_rock_detail_scale);
 	float down = max(-dot(v, n), 0.08); // metres of depth per metre along the ray
 	vec3 lat = v - n * dot(v, n); // the ray's drift across the plane per metre along it
@@ -2947,15 +3078,15 @@ vec3 tm_rd_pom(vec3 p, vec3 n, vec3 v, float h, float j, float kc, float fp, vec
 	sun = 1.0;
 	// The cells' warp turns slowly (its noise spans more than two cells): taken at both ends and the middle of a march
 	// and a parabola between, under a pixel from its own value, where three noises a step were half the march's cost.
-	vec3 w0 = tm_rd_stone_warp(p * cells, warp), wm = vec3(0.0), w1 = vec3(0.0);
+	vec3 w0 = tm_rd_stone_warp(p * cells), wm = vec3(0.0), w1 = vec3(0.0);
 	bool fresh = true;
 	int mode = 0; // 0 down the view ray, 1 bisecting, 2 toward the sun, 3 done
 	int i = 1;
 	[[dont_unroll]] for (int k = 0; k < 160 && mode < 3; k++) {
 		if (fresh) {
 			fresh = false;
-			wm = tm_rd_stone_warp((p0 + lat * (0.5 * t_max)) * cells, warp);
-			w1 = tm_rd_stone_warp((p0 + lat * t_max) * cells, warp);
+			wm = tm_rd_stone_warp((p0 + lat * (0.5 * t_max)) * cells);
+			w1 = tm_rd_stone_warp((p0 + lat * t_max) * cells);
 		}
 		[[dont_unroll]] for (int m = 0; m < 160; m++) {
 			float t = mode == 0 ? t_max * (float(i) - 1.0 + j) / float(steps - 1) : (mode == 1 ? 0.5 * (t0 + t1) : min((float(i) - off + 0.5) * st / latl, t_max));
@@ -3617,7 +3748,10 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 				VERTEX = (cl_inv * vec4(cl_w + cl_m * tm_cl_disp(cl_p, cl_k, cl_ml / max(cl_nw.y, 1e-3)), 1.0)).xyz;
 				// The vertex normal from the displaced surface around it, as the landscape's (the shadow map's normal
 				// bias and the triangles' own lighting go by it).
-				NORMAL = normalize(transpose(mat3(cl_inv)) * tm_cl_normal(cl_p, cl_nw, cl_k, 0.3));
+				// A pass that keeps only depth has no use for it (but to push scanned relief out along).
+				if (!IN_DEPTH_ONLY_PASS || DISPLACEMENT_SPACING > 0.0) {
+					NORMAL = normalize(transpose(mat3(cl_inv)) * tm_cl_normal(cl_p, cl_nw, cl_k, 0.3));
+				}
 			}
 		}
 	}
@@ -4368,7 +4502,6 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec3 rd_dx = rd_t1 * rd_cone, rd_dy = rd_t2 * rd_cone / max(abs(dot(rd_v, wn)), 0.05);
 		float rd_shade;
 		TmRdNear rd_big = tm_rd_near_none(), rd_chip = tm_rd_near_none(); // the stones' cells: the march leaves them to the normal
-		TmRdWarp rd_warp = tm_rd_warp_none();
 		vec3 rd_stone;
 		// Joints and beds on bare faces steeper than about 45 degrees (full past 57); gentler rock keeps the
 		// generator's own detail.
@@ -4395,10 +4528,10 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			float rd_depth, rd_sun;
 			// The chips fade as in the normal (tm_rd_height): at full height past their clamp they beat into rings.
 			// The stones shade the bed and each other from the sun, under the path tracer too (no faces to trace).
-			rd_p = tm_rd_pom(wp, wn, rd_v, rd_h, rd_j, tm_rd_clamp(rd_fp / tm_rock_detail_scale, 0.18), rd_fp, relief_sun_direction(), rd_cone, rd_big, rd_chip, rd_warp, rd_depth, rd_sun);
+			rd_p = tm_rd_pom(wp, wn, rd_v, rd_h, rd_j, tm_rd_clamp(rd_fp / tm_rock_detail_scale, 0.18), rd_fp, relief_sun_direction(), rd_cone, rd_big, rd_chip, rd_depth, rd_sun);
 			SUN_SHADOW *= rd_sun;
 		}
-		sn = tm_rock_detail(rd_p, wn, sn, rd_face, rd_scree, rd_blocks, rd_dx, rd_dy, rd_big, rd_chip, rd_warp, rd_shade, rd_stone);
+		sn = tm_rock_detail(rd_p, wn, sn, rd_face, rd_scree, rd_blocks, rd_dx, rd_dy, rd_big, rd_chip, rd_shade, rd_stone);
 		albedo *= rd_shade;
 		if (rd_scree > 1e-3) {
 			albedo *= mix(vec3(1.0), tm_rd_stone_color(rd_p, max(length(rd_dx), length(rd_dy)) / tm_rock_detail_scale, rd_stone), rd_scree * rd_blocks);
@@ -5414,7 +5547,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	}
 	_region_gate_code(c);
 	for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
-		if (leave_out & (1u << i)) {
+		if (i != LEAVE_OUT_PRINTS && (leave_out & (1u << i))) {
 			c = c.replace("REGION_REACH" + itos(i), "false");
 		}
 	}
@@ -5470,6 +5603,10 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		_noise_from_table_code(c, "// tm_vn: computed\n", "// tm_vn: end\n", tm_vn_table_code);
 		_noise_from_table_code(c, "// tm_rd_noise: computed\n", "// tm_rd_noise: end\n", "float tm_rd_noise(vec3 p) {\n\treturn tm_vn(p);\n}\n");
 		_noise_from_table_code(c, "// tm_rd_near_cell: computed\n", "// tm_rd_near_cell: end\n", tm_rd_near_cell_table_code);
+		_noise_from_table_code(c, "// tm_rd_near: computed\n", "// tm_rd_near: end\n", tm_rd_near_list_code, "CURRENT_RENDERER == RENDERER_FORWARD_PLUS");
+	}
+	if (ground_deform_enabled && _relief_scale_from_map()) {
+		_noise_from_table_code(c, "// tm_cl_scale: computed\n", "// tm_cl_scale: end\n", tm_cl_scale_map_code);
 	}
 	// Setting rendering/terrain/material/compact_shader_loops (on): off, the loops written [[dont_unroll]] are left
 	// to the compiler, which may unroll them (the size before, for A/B).
@@ -5477,6 +5614,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		c = c.replace("[[dont_unroll]] ", "");
 	}
 	perf_feature_add(PERF_GROUND_SHADERS, 1);
+	perf_feature_add(PERF_GROUND_SHADERS_SCALE_MAP, c.contains("textureLod(ground_deform_relief_scale") ? 1 : 0);
 	perf_feature_add(PERF_GROUND_SHADERS_TABLE, c.contains("texelFetch(tm_vn_table") ? 1 : 0);
 	return c;
 }
@@ -5485,6 +5623,9 @@ void TerrainMaterial3D::_update_params() {
 	_ground_color_check(false);
 	if (_noise_from_table()) {
 		set_shader_parameter("tm_vn_table", _noise_table());
+		if (rock_detail_enabled && RenderingServer::get_singleton()->get_current_rendering_method() == "forward_plus") {
+			set_shader_parameter("tm_rd_near_list", _near_list());
+		}
 	}
 	set_shader_parameter("tm_geology", geology_enabled);
 	set_shader_parameter("tm_dune_tone_on", sand_dune_tone);
@@ -5727,12 +5868,35 @@ void TerrainMaterial3D::update_shader() {
 	_update_params();
 }
 
+// A shader without code has no RID, and a material whose own is made then would never draw the code that comes later.
+void TerrainMaterial3D::_new_shader() {
+	shader.instantiate();
+	shader->set_code("shader_type spatial;");
+	set_shader(shader);
+}
+
 void TerrainMaterial3D::_queue_update() {
 	if (dirty) {
 		return;
 	}
 	dirty = true;
-	callable_mp(this, &TerrainMaterial3D::update_shader).call_deferred();
+	callable_mp(this, &TerrainMaterial3D::_update_queued).call_deferred();
+}
+
+// Once for all that was set before it: the shader is 6,300 lines, and writing and parsing its three forms takes a third of a
+// second. A duplicate() sets every property, a scene that loads or builds a material nearly as many.
+void TerrainMaterial3D::_update_queued() {
+	if (!dirty) {
+		return; // update_shader() was called since
+	}
+	if (get_shader() == shader) {
+		update_shader();
+		return;
+	}
+	// On a shader that is not its own, as a scene saved by an older build sets it.
+	dirty = false;
+	_keep_own_shader();
+	_update_params();
 }
 
 void TerrainMaterial3D::_layer_changed() {
@@ -5749,7 +5913,7 @@ void TerrainMaterial3D::set_layer(Layer p_layer, const Ref<TerrainMaterialLayer>
 	if (p_value.is_valid() && !p_value->is_connected(CoreStringName(changed), cb)) {
 		p_value->connect(CoreStringName(changed), cb);
 	}
-	update_shader();
+	_queue_update();
 }
 
 Ref<TerrainMaterialLayer> TerrainMaterial3D::get_layer(Layer p_layer) const {
@@ -5878,7 +6042,7 @@ void TerrainMaterial3D::_rebuild_class_targets() {
 		ground_color_registered = true;
 	}
 	_ground_color_check(true);
-	update_shader();
+	_queue_update();
 	emit_changed(); // Landscape3D re-bakes its virtual texture's pages
 }
 
@@ -5944,7 +6108,7 @@ void TerrainMaterial3D::set_surface_tint_map(const Ref<Image> &p_map) {
 		ground_color_registered = true;
 	}
 	_ground_color_check(true);
-	update_shader();
+	_queue_update();
 	emit_changed();
 }
 
@@ -6182,7 +6346,7 @@ void TerrainMaterial3D::bake_markings() {
 	}
 	_ground_color_check(true);
 	if (had != tex.is_valid()) {
-		update_shader();
+		_queue_update();
 	} else {
 		_update_params();
 	}
@@ -6348,7 +6512,7 @@ int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArra
 #define MAT_SETTER_CODE(m_type, m_name) \
 	void TerrainMaterial3D::set_##m_name(m_type p_value) { \
 		m_name = p_value; \
-		update_shader(); \
+		_queue_update(); \
 	}
 
 MAT_SETTER_CODE(bool, geology_enabled)
@@ -6375,7 +6539,7 @@ void TerrainMaterial3D::set_vt_driven(bool p_driven) {
 	if (vt_driven != p_driven) {
 		vt_driven = p_driven;
 		if (get_shader() == shader) {
-			update_shader();
+			_queue_update();
 		} else {
 			// A copy still on its source's shader: one of its own if it needs one, once whoever made it is done with it.
 			callable_mp(this, &TerrainMaterial3D::_keep_own_shader).call_deferred();
@@ -6468,9 +6632,8 @@ void TerrainMaterial3D::_shader_parameter_set(const StringName &p_param, const V
 	if (p_param == SNAME("ground_deform_patch") && ground_patch != bool(p_value)) {
 		// Compiled in: a copy that becomes the patch's leaves the shader it shares with its source.
 		ground_patch = bool(p_value);
-		shader = Ref<Shader>(memnew(Shader));
-		set_shader(shader);
-		update_shader();
+		_new_shader();
+		_queue_update();
 	}
 	if (page_material.is_valid()) {
 		page_material->set_shader_parameter(p_param, p_value);
@@ -6515,19 +6678,19 @@ MAT_SETTER(float, canopy_shade, CLAMP(p_value, 0.0f, 1.0f))
 MAT_SETTER(float, canopy_specular, CLAMP(p_value, 0.0f, 1.0f))
 void TerrainMaterial3D::set_canopy_start_from_trees(bool p_value) {
 	canopy_start_from_trees = p_value;
-	update_shader();
+	_queue_update();
 	_update_params();
 }
 
 void TerrainMaterial3D::set_canopy_far_enabled(bool p_value) {
 	canopy_far_enabled = p_value;
-	update_shader();
+	_queue_update();
 	_update_params();
 }
 
 void TerrainMaterial3D::set_sky_occlusion_enabled(bool p_enabled) {
 	sky_occlusion_enabled = p_enabled;
-	update_shader();
+	_queue_update();
 }
 
 MAT_SETTER(float, sky_occlusion, CLAMP(p_value, 0.0f, 1.0f))
@@ -6535,7 +6698,7 @@ MAT_SETTER(float, far_shadow_start, MAX(p_value, 0.0f))
 
 void TerrainMaterial3D::set_far_blend_enabled(bool p_enabled) {
 	far_blend_enabled = p_enabled;
-	update_shader();
+	_queue_update();
 	_update_params();
 }
 
@@ -6913,9 +7076,8 @@ void TerrainMaterial3D::_get_property_list(List<PropertyInfo> *p_list) const {
 }
 
 TerrainMaterial3D::TerrainMaterial3D() {
-	shader.instantiate();
-	set_shader(shader);
-	update_shader();
+	_new_shader();
+	_queue_update();
 	connect_changed(callable_mp(this, &TerrainMaterial3D::_keep_own_shader), CONNECT_DEFERRED);
 }
 

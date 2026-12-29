@@ -657,3 +657,18 @@ Counters: `plant_cells_bounded`, `multimesh_buffers_made_once`. Not timed on a 4
 
 Left: a quarter of the kinds put in on the walk were there already and are built whole again for more of their plants
 (`PlantSpecies` with a far tail, 1.3 times as many each time), and taking cells out is now as large as putting them in.
+
+## Close-up bark's search for trunks (28 Dec)
+
+`BarkDetail3D` asks its field for the trunks near the camera every half metre walked, or 4 times a second.
+`VegetationField3D::get_trunks_near()` looked at every child of the field for that: about 10,000 cells on the path traced slope, of
+which 80 draw trees. As cells come and go every frame there, it also sorted the whole list of children anew each time. The field
+now keeps the cells that draw trees in a list of their own, by the node tree's own add and remove calls.
+
+- Walking the slope, cloud: 6 to 14 ms a search before, 0.03 to 0.05 after. All 332 searches of a run found the same cells in the
+  same order as the old one. Counters: `trunk_searches`, `trunk_cells_asked`, `trunk_cells_passed` (5,871 against 736,748 over 120
+  frames).
+- On the PC before the change (S14): `BarkDetail` 1.3 to 2.0 ms a frame walking, 0.3 standing. One frame in a few
+  pays all of it. Not timed there since.
+- Left in this walk's scripts, none a single lump: grass tiles (3 to 5 ms with every field), `Cover` 3.2, `Landscape` 1.7. Of the
+  grass, a third is the undergrowth's shade on a new tile (11 grids a frame), still on the main thread.

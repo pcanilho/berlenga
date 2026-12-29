@@ -13,6 +13,8 @@ extends Node3D
 #     --hidden=N   frames behind the wall (20)
 #     --shown=N    frames past it before the still (1)
 #     --out=FILE   still (water_visible.png); FILE.hidden.png is the last frame behind the wall
+#     --wade       only checks that the underwater passes are drawn with the eyes at the water and not over it
+#                    (=over: only over it, to count its pixels with BERLENGA_PEEL_SHADE_TWICE=0 on a software driver)
 #     --beyond     only checks that a first dive 40 m past the simulated square of an open water gets the underwater
 #                  passes (WATER_BEYOND_RESULT)
 #     --deep       as --under, 25 m down in 40 m of water, below the caustics' reach: with --shown=5 the light on the floor
@@ -95,6 +97,31 @@ func _dive_beyond(p_water: PhysXWaterSurface3D, p_cam: Camera3D) -> void:
 	get_tree().quit(0 if shown else 1)
 
 
+# The eyes at several heights over the water, then half and all the way under: whether the underwater passes are drawn.
+func _wade(water: PhysXWaterSurface3D, cam: Camera3D) -> void:
+	var eyes := [1.7, 1.2] if args["wade"] == "over" else [1.7, 1.2, 0.25, 0.0, -0.3, -1.2]
+	cam.look_at_from_position(Vector3(0, eyes[-1], 6), Vector3(0, eyes[-1] - 0.6, 0))
+	for i in 30:
+		await get_tree().process_frame
+	while RenderingServer.get_rendering_not_ready_reasons() != 0:
+		await get_tree().process_frame
+	var ok := true
+	for eye: float in eyes:
+		cam.look_at_from_position(Vector3(0, eye, 6), Vector3(0, eye - 0.6, 0))
+		for i in 12:
+			await get_tree().process_frame
+		var fog := false
+		for c in water.get_children(true):
+			var m := (c as MeshInstance3D).material_override as ShaderMaterial if c is MeshInstance3D else null
+			fog = fog or (m != null and m.shader != null and m.shader.code.contains("#define UNDERWATER_FOG") and (c as MeshInstance3D).visible)
+		var good := fog == (eye < 0.5)
+		ok = ok and good
+		print("WATER_WADE eye=%.2f water=%.3f underwater_passes=%s%s" % [eye, water.sample_height(cam.position), fog, "" if good else " WRONG"])
+		await _shoot("%s.eye%.2f.png" % [args.get("out", "water_wade.png"), eye])
+	print("WATER_WADE_RESULT ", "PASS" if ok else "FAIL")
+	get_tree().quit(0 if ok else 1)
+
+
 func _run() -> void:
 	if args.has("msaa"):
 		get_viewport().msaa_3d = Viewport.MSAA_4X
@@ -135,6 +162,9 @@ func _run() -> void:
 	cam.make_current()
 	if args.has("beyond"):
 		await _dive_beyond(water, cam)
+		return
+	if args.has("wade"):
+		await _wade(water, cam)
 		return
 	if args.has("under") or args.has("deep"):
 		# One dive before it all: the underwater passes stay out of the picture until their shaders are compiled.

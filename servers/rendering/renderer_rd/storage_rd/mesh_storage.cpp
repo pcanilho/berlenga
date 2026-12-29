@@ -5483,6 +5483,7 @@ void MeshStorage::_multimesh_make_local(MultiMesh *multimesh) const {
 				memcpy(w, r, buffer.size());
 			}
 		} else {
+			multimesh->blank_frame = RSG::rasterizer->get_frame_number();
 			memset(w, 0, buffer_size * sizeof(float));
 		}
 	}
@@ -5504,6 +5505,9 @@ void MeshStorage::_multimesh_update_motion_vectors_data_cache(MultiMesh *multime
 	}
 
 	uint32_t frame = RSG::rasterizer->get_frame_number();
+	if (multimesh->blank_frame == frame) {
+		return; // Its first records: a new grass tile has no place it comes from.
+	}
 	if (multimesh->motion_vectors_last_change != frame) {
 		multimesh->motion_vectors_previous_offset = multimesh->motion_vectors_current_offset;
 		multimesh->motion_vectors_current_offset = multimesh->instances - multimesh->motion_vectors_current_offset;

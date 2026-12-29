@@ -259,6 +259,14 @@ void main() {
 			if (bool(draw_call.mesh_flags & MESH_FLAG_COUNT)) {
 				atomicAdd(mesh_recheck_args.data[draw_call.mesh_recheck_slot * 4 + 0], 1);
 				atomicAdd(mesh_recheck_args.data[draw_call.mesh_recheck_slot * 4 + 1], visible ? 0 : 1);
+#ifdef MESH_PAGES
+				if (visible) {
+					// What is left: its triangles, and the clusters under 16 pixels across.
+					const float pixels = scaled_radius * scene_data_block.data.projection_matrix[1][1] * scene_data_block.data.viewport_size.y * scene_data_block.data.buffer_uv_scale_y;
+					atomicAdd(mesh_recheck_args.data[draw_call.mesh_recheck_slot * 4 + 2], (m.w[r + 3] >> 24) + 1u);
+					atomicAdd(mesh_recheck_args.data[draw_call.mesh_recheck_slot * 4 + 3], abs(pixels) < 16.0 * -view_center.z ? 1u : 0u);
+				}
+#endif
 			}
 		}
 		if (visible && has_bounds && MESH_SINGLE_VIEW_TESTS && bool(draw_call.mesh_flags & MESH_FLAG_HIZ_PREV)) {

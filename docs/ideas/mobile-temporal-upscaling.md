@@ -23,8 +23,8 @@ frames.
 2. The opaque and transparent passes run unchanged. Their depth is stored, as a later pass reads it.
 3. **Motion Vectors**: of the opaque list, only what moves by itself is drawn again, into an RG16F target cleared to -1
    and tested against the finished depth. That is: a transform set this frame, vertices skinned or blended this frame,
-   particles, a MultiMesh written since the last frame, and materials whose vertices or cut-outs follow `TIME`. Skipped
-   when nothing does.
+   particles, a MultiMesh written since the last frame, and materials whose vertices or cut-outs follow `TIME` or whose
+   `vertex()` reads `PREVIOUS_FRAME`. Skipped when nothing does.
 4. **GSR 2 Convert**: the camera's motion from the depth where the target still says -1, the nearest depth of a 3x3 block
    for silhouettes, and the edge term. For MetalFX the same shader writes the plain motion (**Camera Motion**).
 5. **GSR 2 Upscale** or **MetalFX Temporal**, before depth of field, glow and tonemapping, which then run at the output size.
@@ -46,6 +46,38 @@ With the mode off, none of these passes exist and no shader or pipeline of their
 
 Not covered, as in Forward+: transparent surfaces have no motion of their own (they take that of what is behind them).
 A headset keeps to its own reprojection and gets bilinear scaling.
+
+## Motion from a shader uniform
+
+The motion pass runs `vertex()` twice, for last frame and for this one, and both calls read this frame's uniforms. So a
+uniform that moves vertices (a share between two simulation steps, a clock that can pause) is taken for no motion, and
+leaves a trail. The material says where it was, as with Unreal's `PreviousFrameSwitch`:
+
+```glsl
+uniform float share; // Set every frame.
+uniform float share_before; // The value `share` had last frame.
+void vertex() {
+	VERTEX += INSTANCE_CUSTOM.xyz * (PREVIOUS_FRAME ? share_before : share);
+}
+```
+
+`PREVIOUS_FRAME` is true in the call for last frame only. A material whose `vertex()` reads it, itself or in a function it
+calls, counts as moving on Mobile and Forward+. Its transform, bones and MultiMesh records are last frame's by themselves.
+Set `share_before` every frame, also once `share` stands still. On Mobile the built-in was always false before, and on Forward+ reading it
+made nothing count as moving. The path tracer has motion vectors of its own and doesn't read it.
+
+`docs/bench/mobile_upscaling --steps=uniform` against `--steps=written`: 24 balls written 15 times
+a second and blended between, against the same places written every frame. Pixels of 960x540 off by more than 40 of 255,
+12 frames in a row, with a new step in every fourth (lavapipe, 28 December 2026):
+
+| | before | now |
+| --- | --- | --- |
+| Mobile, GSR 2, still camera | 1,032 to 3,740 | 0 or 1 |
+| Mobile, GSR 2, panning camera | 878 to 2,624 | 0 |
+| Forward+, FSR 2, still camera | 2,974 to 4,024 | 0 to 2 |
+| Forward+, FSR 2, panning camera | 2,355 to 3,432 | 0 |
+
+MetalFX takes the same motion texture and was not run.
 
 ## Where a mode is not available
 
@@ -99,5 +131,27 @@ to be won back by the 64% of pixels not shaded, which a scene that is limited by
 `docs/bench/mobile_upscaling/times.gd` measures modes inside another app and returns the times as text: the whole frame, then
 the motion vectors and the upscaler apart.
 
-Open: GPU times on an iPhone (MetalFX) and on Android phones, and the picture on Apple hardware. The Metal code is type-checked
-only.
+### GSR 2 on an iPhone 17 Pro Max (28 December 2026, `times.gd` in a release app, 2868x1320 from 60%)
+
+| GPU ms | first run | second run, warm |
+| --- | --- | --- |
+| Whole frame, full size | 1.20 | 2.60 |
+| Whole frame, GSR 2 | 3.54 | 4.54 |
+| Motion Vectors | 0.32 | 0.30 |
+| GSR 2 Convert | 0.29 | 0.38 |
+| GSR 2 Upscale | 2.18 | 2.88 |
+
+- The still view goes from 27.1 dB (27.2 in the second run) on the third frame to 29.2, where full size has 28.9 and 29.2 and
+  bilinear 26.6 and 26.7. So the jitter and the history are right on Apple's GPU.
+- The upscaling costs 2.8 to 3.6 ms, and this scene is too cheap for the pixels it saves to pay that back. A scene at full
+  size needs roughly 5 ms of work by the pixel to come out even. `--heavy` in `main.gd` is such a scene, and `times.gd` now
+  runs both.
+- MetalFX was asked for and GSR 2 ran: **the exported app did not link MetalFX**, so the engine found none of its classes and
+  took the phone for one without it. metal-cpp looks its classes up by name, so nothing in the library asks the linker for
+  the framework. The Xcode project names it now, as a weak link: iOS 14 and 15 don't have it.
+- MetalFX encodes its passes itself, out of reach of the driver's timestamps. While timestamps are taken, a copy of one pixel
+  of its output follows, and the time that ends is MetalFX's.
+- With `GODOT_MTL_FORCE_BARRIERS=1` (off by default) the scaler itself waits for nothing before it reads: it takes a fence,
+  which the driver doesn't give it.
+
+Open: the picture and the times of MetalFX on an iPhone, the heavy scene, and GPU times on Android phones.

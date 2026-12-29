@@ -508,8 +508,10 @@ private:
 	void _unpublish_relief_map();
 	void _clear_relief_map();
 	// p_steps: the terracettes' too. r_drawn: the drawn face point the relief pushes out to (landscape space) and its
-	// metres up per metre out (tan slope), for the recess; r_drawn_tan 0 where no relief reaches.
-	Vector2 _relief_at_local(const Vector3 &p_local, bool p_steps = true, Vector3 *r_drawn = nullptr, real_t *r_drawn_tan = nullptr, Vector3 *r_drawn_dir = nullptr) const;
+	// metres up per metre out (tan slope), for the recess; r_drawn_tan 0 where no relief reaches. r_limits: what
+	// _cliff_scale_limit and _bank_scale_limit hold the scales to; left as it is where that relief doesn't reach.
+	Vector2 _relief_at_local(const Vector3 &p_local, bool p_steps = true, Vector3 *r_drawn = nullptr, real_t *r_drawn_tan = nullptr, Vector3 *r_drawn_dir = nullptr, Vector2 *r_limits = nullptr) const;
+	Vector2 _relief_at_global(const Vector3 &p_position, bool p_steps, bool p_recess, Vector2 *r_limits) const;
 	// The cliff relief's share (its face weight, 0..1) over a wider square for the terrain material (no soil on a
 	// shelf between walls): terrain_cliff_map (R8) over terrain_cliff_rect, CLIFF_MAP_SIZE round the camera at
 	// CLIFF_MAP_RES texels, rebuilt with the relief map.
@@ -833,6 +835,7 @@ public:
 	void set_terracette_relief(real_t p_share);
 	real_t get_terracette_relief() const { return terracette_relief; }
 	Vector2 contract_relief_at(const Vector3 &p_position, bool p_steps = true, bool p_recess = true) const override;
+	Vector2 contract_relief_and_limits_at(const Vector3 &p_position, Vector2 &r_limits) const override;
 	float contract_cliff_share_at(const Vector3 &p_position) const override;
 	const Object *contract_relief_object() const override { return this; }
 	void contract_relief_state(void (*p_add)(void *p_user, const void *p_data, size_t p_size), void *p_user) const override;

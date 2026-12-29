@@ -35,7 +35,7 @@ layout(buffer_reference, std430, buffer_reference_align = 4) restrict readonly b
 struct Job {
 	vec4 node[3]; // Rows of the node transform, trace space.
 	vec4 sphere; // The surface's bounding sphere in mesh space: centre, radius.
-	uint record_first; // First of its records in Records.
+	uint pad0;
 	uint count;
 	uint mm_first; // Float offset of its first record in the MultiMesh buffer.
 	uint mm_stride; // Floats per record.
@@ -46,7 +46,7 @@ struct Job {
 	uvec2 blas[MAX_LEVELS]; // Per level, its BLAS as a record holds it.
 	float switches[MAX_LEVELS]; // Level l + 1 from switches[l] * record scale on (mesh space distance per scale).
 	float cull_tan; // Offscreen cull: tangent of the angle, 0 when the copies aren't culled.
-	uint first_group; // Its first workgroup in the pass's dispatch, which runs every job.
+	uint pad1;
 	uvec2 mm_address; // Its MultiMeshRecords.
 	uint ptlas_partition; // Partitioned records: its partition (acceleration_structure_tlas_place_gpu_records()).
 	uint tiny_mask_word; // Mask of a tiny copy (rendering/pathtracing/tiny_far_cull) in the top 8 bits, 0: none is.
@@ -66,6 +66,18 @@ layout(set = 0, binding = 3, std430) restrict writeonly buffer RecordTable {
 	uint mm_records[]; // Per record, its MultiMesh record.
 }
 record_table;
+
+// Where each job of the pass is: they stand apart from the jobs, most of which stay on the GPU as they are while the ones
+// before them come and go.
+struct Place {
+	uint first_group; // Its first workgroup in the pass's dispatch, which runs every job.
+	uint record_first; // First of its records in Records.
+	uint job;
+};
+
+layout(set = 0, binding = 6, std430) restrict readonly buffer Places {
+	Place places[];
+};
 
 struct View {
 	vec4 planes[4]; // Cull band side planes, trace space: normal, distance (outward positive).
@@ -96,7 +108,7 @@ layout(push_constant, std430) uniform Params {
 	uint group_base; // Of this dispatch, when the jobs' workgroups take several.
 	uint pose_word; // Where the per-record poses start in RecordTable: these copies have none.
 	uint avoid_inactive; // The driver mishandles inactive instances (RD::DriverWorkarounds::avoid_inactive_primitives).
-	uint record_base; // Added to every job's record_first: the kept jobs' places are their own.
+	uint record_base; // Added to every record_first: the kept jobs' places are their own.
 }
 params;
 
@@ -107,14 +119,15 @@ void main() {
 	uint hi = params.job_count - 1u;
 	while (lo < hi) {
 		uint mid = (lo + hi + 1u) >> 1u;
-		if (jobs[mid].first_group <= group) {
+		if (places[mid].first_group <= group) {
 			lo = mid;
 		} else {
 			hi = mid - 1u;
 		}
 	}
-	Job job = jobs[lo];
-	uint index = (group - job.first_group) * 64u + gl_LocalInvocationID.x;
+	Place place = places[lo];
+	Job job = jobs[place.job];
+	uint index = (group - place.first_group) * 64u + gl_LocalInvocationID.x;
 	if (index >= job.count) {
 		return;
 	}
@@ -175,7 +188,7 @@ void main() {
 
 	bool mirrored = determinant(mat3(world)) < 0.0;
 	mat4 rows = transpose(world);
-	uint r = params.record_base + job.record_first + index;
+	uint r = params.record_base + place.record_first + index;
 	uint w = r * params.record_words;
 	for (uint i = 0u; i < 3u; i++) {
 		records.words[w + i * 4u] = floatBitsToUint(rows[i].x);

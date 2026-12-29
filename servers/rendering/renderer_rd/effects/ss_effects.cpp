@@ -52,7 +52,7 @@ static _FORCE_INLINE_ void store_camera(const Projection &p_mtx, float *p_array)
 SSEffects::SSEffects(bool p_with_ssil_and_ssr) {
 	singleton = this;
 
-	// Normals from depth (Mobile's SSAO, which has no normal buffer).
+	// Normals from depth, for ambient occlusion where nothing drew any (Mobile; Forward+ with ssao_normals_from_depth).
 	{
 		Vector<String> modes;
 		modes.push_back("\n");

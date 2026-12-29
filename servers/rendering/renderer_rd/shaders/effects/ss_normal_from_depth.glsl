@@ -16,8 +16,8 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-// View-space normals rebuilt from the depth buffer, for screen-space ambient occlusion on the Mobile renderer, which
-// draws no normal buffer. Each axis takes the neighbour whose depth is closer to the pixel's own, so silhouettes don't
+// View-space normals rebuilt from the depth buffer, for screen-space ambient occlusion where no pass drew a normal buffer:
+// Mobile, and Forward+ with rendering/forward_clustered/ssao_normals_from_depth. Each axis takes the neighbour whose depth is closer to the pixel's own, so silhouettes don't
 // bend the normal towards the background (J. Turanszki, "Improved normal reconstruction from depth", Wicked Engine,
 // 2019; Y. Wu, "Accurate normal reconstruction from depth buffer", 2021). The output matches Forward+'s normal buffer:
 // rgb = normal * 0.5 + 0.5 in view space, read by ssao.glsl with normalize(rgb * 2 - 1).

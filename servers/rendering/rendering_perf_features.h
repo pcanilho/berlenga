@@ -34,6 +34,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_SLOTS_WRITTEN,
 	PERF_RT_ENTRIES_PER_FRAME, // Entries without a slot.
 	PERF_RT_SLOT_RESETS, // Times every slot was dropped, over the run.
+	PERF_RT_SLOT_ENTRIES_REUSED, // Entries the slots took from ranges others had given up, over the run,
+	PERF_RT_SLOT_ENTRIES_ADDED, // and at their arrays' ends.
+	PERF_RT_SLOT_ENTRIES_FREE_PERCENT, // Of the arrays, in no slot's range.
 	PERF_RT_PLANS, // Instances planned, over the run, for their captures and for the acceleration structure.
 	PERF_RT_PLANS_ON_WORKERS, // Of those, wholly on a worker: the others were handed back to the render thread.
 	PERF_RT_CAPTURES, // Vertex captures listed, without those kept with their slot.
@@ -41,6 +44,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_GPU_RECORDS, // Records the GPU writes, which the tiny far cull does not test.
 	PERF_RT_TINY_TESTED,
 	PERF_RT_TINY_CULLED,
+	PERF_RT_SUN_CLEARANCE_PERCENT, // Of the air within the haze's reach, above everything that casts a shadow there (sun_clearance_map).
 	PERF_RT_GRASS_COPIES, // Copies resting on shared variants (GrassField3D's blades).
 	PERF_RT_INLINE_SHADOWS,
 	PERF_RT_OMM_SURFACES, // Surfaces with an opacity micromap, waiting ones and failed ones too (rt_omm_built).
@@ -109,6 +113,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_MOTION_IN_COLOR, // Those the colour pass writes them for, for the records that show.
 	PERF_PREPASS_WRITES, // The camera's depth prepass: 0 depth alone, 1 triangle IDs too, 2 normals, 3 both. Normals run whole materials.
 	PERF_NORMALS_AFTER_DEPTH, // 1: the normals were drawn over the finished depth, for the pixels that show; prepass_draws_material counts them.
+	PERF_SSAO_NORMALS_FROM_DEPTH, // 1: ambient occlusion rebuilt its normals from the depth, so no material ran for them.
 	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
 	PERF_RESOLVE_OFFERED, // Of these: the camera's MultiMesh surfaces, while visibility_resolve_multimesh is on.
 	PERF_RESOLVE_LEFT_SURFACE, // Those left to the forward draw, by reason (VisibilityResolve::LeftOut).
@@ -189,6 +194,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_PAGES_PERCENT, // Of the raster ground's sampled pixels, those drawn from a page and not by the full material.
 	PERF_GROUND_SHADERS, // Ground shaders written, over the run,
 	PERF_GROUND_SHADERS_TABLE, // and those whose noise reads the table (noise_from_table).
+	PERF_GROUND_SHADERS_SCALE_MAP, // Of those too, the ones whose near ground reads its relief's limits from a map (relief_scale_from_map).
 	PERF_WATER_SKY_BAKES, // Pictures of the sky baked and read back for the water's mirror (one for all the water under it).
 	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
 	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
@@ -202,6 +208,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GRASS_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
 	PERF_GRASS_SHADE_GRIDS, // Tiles of blades that asked the undergrowth for its shade (GrassField3D.undergrowth_field),
 	PERF_GRASS_SHADE_GRIDS_KEPT, // and those whose ground was known from an earlier fill of the tile.
+	PERF_TRUNK_SEARCHES, // Searches for the trunks near the camera (VegetationField3D::get_trunks_near()),
+	PERF_TRUNK_CELLS_ASKED, // the cells with trunks they asked,
+	PERF_TRUNK_CELLS_PASSED, // and the field's other children, no longer looked at.
 	PERF_GRASS_FLOOD_MAPS, // Maps of the last flood's mark read round the camera,
 	PERF_GRASS_FLOOD_MAPS_DRY, // and those no water had reached: nothing is made or sampled.
 	PERF_GRASS_CURRENT_READS, // Places the grass read the water at, to lie down in its current (WaterCurrentBend).
@@ -284,8 +293,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
 	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
 	PERF_RT_MM_JOBS_KEPT, // Surfaces of resting MultiMesh copies whose record jobs stay on the GPU between frames,
-	PERF_RT_MM_JOBS_SENT, // and those sent this frame: all of them once one changes.
-	PERF_RT_MM_JOB_FRAMES_SENT, // Running total: the frames that sent them.
+	PERF_RT_MM_JOBS_SENT, // and those sent this frame: the ones written since.
+	PERF_RT_MM_JOBS_SENT_TOTAL, // Over the run,
+	PERF_RT_MM_JOB_FRAMES_SENT, // and the frames that sent any.
 	PERF_RT_CAGES_SEARCHED, // Running total: captured cages that were not where the last frame had them.
 	PERF_RT_CAGES_IN_PLACE, // Caged plants captured in last frame's order, found without a lookup (of rt_cages_captured).
 	PERF_ADDRESS_READS, // Buffers that lists read by address, named one by one to the frame graph last frame,
@@ -304,6 +314,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_PAGE_CLUSTERS_HELD_BACK, // Clusters of those the prepass left to its second phase: hidden in the last frame.
 	PERF_PAGE_CLUSTERS_TESTED, // Clusters the colour pass tested against the depth pyramid,
 	PERF_PAGE_CLUSTERS_HIDDEN, // those of them it did not draw.
+	PERF_PAGE_CLUSTERS_SMALL, // Of the drawn ones, those under 16 pixels across,
+	PERF_PAGE_KTRIS_DRAWN, // and the thousands of triangles they all hold.
 	PERF_FEATURE_MAX,
 };
 
@@ -389,6 +401,9 @@ inline Dictionary perf_features_get() {
 		"rt_slots_written",
 		"rt_entries_per_frame",
 		"rt_slot_resets",
+		"rt_slot_entries_reused",
+		"rt_slot_entries_added",
+		"rt_slot_entries_free_percent",
 		"rt_plans",
 		"rt_plans_on_workers",
 		"rt_captures",
@@ -396,6 +411,7 @@ inline Dictionary perf_features_get() {
 		"rt_gpu_records",
 		"rt_tiny_tested",
 		"rt_tiny_culled",
+		"rt_sun_clearance_percent",
 		"rt_grass_copies",
 		"rt_inline_shadows",
 		"rt_omm_surfaces",
@@ -459,6 +475,7 @@ inline Dictionary perf_features_get() {
 		"motion_in_color",
 		"prepass_writes",
 		"normals_after_depth",
+		"ssao_normals_from_depth",
 		"resolved_multimeshes",
 		"resolve_offered",
 		"resolve_left_surface",
@@ -536,6 +553,7 @@ inline Dictionary perf_features_get() {
 		"ground_pages_percent",
 		"ground_shaders_total",
 		"ground_shaders_noise_table_total",
+		"ground_shaders_scale_map_total",
 		"water_sky_bakes",
 		"far_shell_tiles",
 		"far_shell_tiles_worker",
@@ -549,6 +567,9 @@ inline Dictionary perf_features_get() {
 		"grass_tiles_waited",
 		"grass_shade_grids",
 		"grass_shade_grids_kept",
+		"trunk_searches",
+		"trunk_cells_asked",
+		"trunk_cells_passed",
 		"grass_flood_maps",
 		"grass_flood_maps_dry",
 		"grass_current_reads",
@@ -632,6 +653,7 @@ inline Dictionary perf_features_get() {
 		"rt_capture_calls",
 		"rt_mm_jobs_kept",
 		"rt_mm_jobs_sent",
+		"rt_mm_jobs_sent_total",
 		"rt_mm_job_frames_sent",
 		"rt_cages_searched",
 		"rt_cages_in_place",
@@ -650,6 +672,8 @@ inline Dictionary perf_features_get() {
 		"page_clusters_held_back",
 		"page_clusters_tested",
 		"page_clusters_hidden",
+		"page_clusters_small",
+		"page_ktris_drawn",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

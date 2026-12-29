@@ -824,10 +824,10 @@ public:
 	};
 
 	struct Token {
-		TokenType type;
+		TokenType type = TK_EMPTY;
 		StringName text;
-		double constant;
-		uint16_t line;
+		double constant = 0.0;
+		uint16_t line = 0;
 		bool is_integer_constant() const {
 			return type == TK_INT_CONSTANT || type == TK_UINT_CONSTANT;
 		}
@@ -988,6 +988,8 @@ private:
 	};
 
 	static const KeyWord keyword_list[];
+	static int _find_keyword(const char32_t *p_text, int p_length); // Index in keyword_list, or -1.
+	static int _find_global_func(const String &p_name); // Index of its first overload in builtin_func_defs, or -1.
 
 	GlobalShaderUniformGetTypeFunc global_shader_uniform_get_type_func = nullptr;
 
@@ -1072,6 +1074,16 @@ private:
 	VaryingFunctionNames varying_function_names;
 	uint32_t base_varying_index = 0;
 
+	struct KeptToken {
+		Token token;
+		TkPos from = { -1, -1 };
+		TkPos to = { -1, -1 };
+	};
+	static constexpr int KEPT_TOKENS = 4;
+	KeptToken kept_tokens[KEPT_TOKENS];
+	int kept_token_next = 0;
+	bool token_after_marker = false;
+
 	TkPos _get_tkpos() {
 		TkPos tkp;
 		tkp.char_idx = char_idx;
@@ -1119,6 +1131,8 @@ private:
 
 	Token _make_token(TokenType p_type, const StringName &p_text = StringName());
 	Token _get_token();
+	Token _read_token();
+	void _forget_tokens();
 	bool _lookup_next(Token &r_tk);
 	Token _peek();
 

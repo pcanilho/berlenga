@@ -8,7 +8,7 @@
 #
 # Prints UPSCALING <move> mode=<mode> scale=<scale> and the counters of the last frame, "UPSCALING_TIME <pass> <gpu ms>" per
 # pass with --times, then "PHONE_SCENE mobile_upscaling PASS", or FAIL where a temporal mode upscaled nothing or a mover was
-# not redrawn.
+# not redrawn in some frame.
 # Arguments (after --):
 #   --mode=M        off, bilinear, fsr1, gsr1, gsr2, fsr2, metalfx, metalfx_spatial, reference (twice the size, 4x MSAA)
 #   --scale=S       default 0.6
@@ -18,6 +18,11 @@
 #   --out=DIR       default user://
 #   --no-movers     only what stands
 #   --crowd         the MultiMesh written every frame has 3000 instances, enough to be culled on the GPU
+#   --heavy         the pixels of a real game's scene: eight lamps, ambient occlusion and a ground worked out per pixel, so
+#                   that the picture's size decides the frame's time
+#   --steps=S       the 24 of that MultiMesh go from step to step, 15 a second. uniform: written once a step, a shader uniform
+#                   blends between the steps and PREVIOUS_FRAME takes last frame's share. written: the same places, written every
+#                   frame. Both should give the same pictures (tools/upscaling_compare.py, or byte by byte with a still camera).
 #   --dof --glow --glass --transparent   features that share the upscaled picture
 #   --times         GPU time of each pass, mean over the last half of the frames
 # Inside another app: times.gd, which runs the modes one after another and gives the times as text.
@@ -34,6 +39,10 @@ const MODES := {
 	"gsr1": Viewport.SCALING_3D_MODE_GSR,
 }
 const FLOOR := "shader_type spatial;\nvarying vec3 p;\nvoid vertex() { p = VERTEX; }\nvoid fragment() {\n	vec2 c = p.xz * 4.0;\n	vec2 w = fwidth(c) + 0.0001;\n	vec2 i = 2.0 * (abs(fract((c - 0.5 * w) * 0.5) - 0.5) - abs(fract((c + 0.5 * w) * 0.5) - 0.5)) / w;\n	ALBEDO = mix(vec3(0.12, 0.16, 0.1), vec3(0.5, 0.46, 0.38), 0.5 - 0.5 * i.x * i.y);\n	ROUGHNESS = 0.8;\n}\n"
+# The same ground, its two colours broken up by noise at eight sizes, twice.
+const HEAVY_FLOOR := "shader_type spatial;\nvarying vec3 p;\nvoid vertex() { p = VERTEX; }\nfloat hash(vec3 c) { c = fract(c * 0.3183099 + 0.1); c *= 17.0; return fract(c.x * c.y * c.z * (c.x + c.y + c.z)); }\nfloat noise(vec3 x) {\n	vec3 i = floor(x);\n	vec3 f = fract(x);\n	f = f * f * (3.0 - 2.0 * f);\n	return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y), mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);\n}\nfloat rough(vec3 x) {\n	float sum = 0.0;\n	float share = 0.5;\n	for (int i = 0; i < 8; i++) { sum += noise(x) * share; x = x * 2.03 + 7.1; share *= 0.5; }\n	return sum;\n}\nvoid fragment() {\n	vec2 c = p.xz * 4.0;\n	vec2 w = fwidth(c) + 0.0001;\n	vec2 i = 2.0 * (abs(fract((c - 0.5 * w) * 0.5) - 0.5) - abs(fract((c + 0.5 * w) * 0.5) - 0.5)) / w;\n	float n = rough(p * 0.7 + rough(p * 0.4));\n	ALBEDO = mix(vec3(0.12, 0.16, 0.1), vec3(0.5, 0.46, 0.38), 0.5 - 0.5 * i.x * i.y) * (0.6 + 0.8 * n);\n	ROUGHNESS = 0.5 + 0.5 * n;\n}\n"
+const STEP_FRAMES := 4
+const STEPS := "shader_type spatial;\nuniform float share = 1.0;\nuniform float share_before = 1.0;\nfloat at() { return PREVIOUS_FRAME ? share_before : share; }\nvoid vertex() { VERTEX += INSTANCE_CUSTOM.xyz * (at() - 1.0); }\nvoid fragment() { ALBEDO = vec3(0.95, 0.8, 0.2); ROUGHNESS = 0.8; }\n"
 const LEAF := "shader_type spatial;\nrender_mode cull_disabled;\nvoid vertex() { VERTEX.x += sin(TIME * 5.0 + float(INSTANCE_ID)) * 0.12 * (VERTEX.y + 0.4); }\nvoid fragment() { ALBEDO = vec3(0.25, 0.5, 0.12); ROUGHNESS = 0.7; }\n"
 
 ## Set before the scene enters the tree: takes `arguments` in place of the command line's, moves until it is freed, and
@@ -50,6 +59,8 @@ var _spin: MeshInstance3D
 var _slide: MeshInstance3D
 var _skeleton: Skeleton3D
 var _flock: MultiMesh
+var _steps: ShaderMaterial
+var _fewest_moving := 1 << 30
 var _times := {}
 var _time_frames := 0
 
@@ -108,7 +119,16 @@ func _build() -> void:
 
 	var floor_mesh := PlaneMesh.new()
 	floor_mesh.size = Vector2(60, 60)
-	_add(floor_mesh, Transform3D(), _shader(FLOOR))
+	_add(floor_mesh, Transform3D(), _shader(HEAVY_FLOOR if _args.has("heavy") else FLOOR))
+	if _args.has("heavy"):
+		env.ssao_enabled = true
+		for i in 8: # As many as the Mobile renderer lights one object with.
+			var lamp := OmniLight3D.new()
+			lamp.position = Vector3((i % 4 - 1.5) * 3.0, 2.5, -3.0 - 5.0 * (i / 4))
+			lamp.omni_range = 14.0
+			lamp.light_color = Color.from_hsv(i / 8.0, 0.4, 1.0)
+			lamp.light_energy = 0.6
+			add_child(lamp)
 	# Fences: posts and rails a pixel wide and less, near and far.
 	for row in 3:
 		var z := -4.0 - 5.0 * row
@@ -145,6 +165,7 @@ func _build() -> void:
 	_add_tube()
 	_flock = MultiMesh.new()
 	_flock.transform_format = MultiMesh.TRANSFORM_3D
+	_flock.use_custom_data = _args.has("steps")
 	var ball := SphereMesh.new()
 	ball.radius = 0.12
 	ball.height = 0.24
@@ -154,6 +175,9 @@ func _build() -> void:
 	flock.multimesh = _flock
 	flock.custom_aabb = AABB(Vector3(-25, 0, -25), Vector3(50, 5, 25))
 	flock.material_override = _flat(Color(0.95, 0.8, 0.2))
+	if _args.has("steps"):
+		_steps = _shader(STEPS)
+		flock.material_override = _steps
 	add_child(flock)
 	var leaves := MultiMesh.new()
 	leaves.transform_format = MultiMesh.TRANSFORM_3D
@@ -240,6 +264,9 @@ func _pose(p_frame: int) -> void:
 	_spin.transform = Transform3D(Basis(Vector3(0.3, 1, 0).normalized(), t * 3.0), Vector3(0.3, 0.8, -2.6))
 	_slide.transform = Transform3D(Basis(), Vector3(sin(t * 4.0) * 1.5, 1.7, -5.5))
 	_skeleton.set_bone_pose_rotation(1, Quaternion(Vector3(0, 0, 1), sin(t * 6.0) * 0.9))
+	if _steps:
+		_pose_steps(p_frame)
+		return
 	for i in _flock.instance_count:
 		if _flock.instance_count > 24: # Rows that slide past each other.
 			var row := i / 100
@@ -247,6 +274,26 @@ func _pose(p_frame: int) -> void:
 			continue
 		var a := t * 2.0 + TAU * i / _flock.instance_count
 		_flock.set_instance_transform(i, Transform3D(Basis(), Vector3(cos(a) * 2.6, 2.6 + 0.3 * sin(a * 3.0), -6.0 + sin(a) * 2.0)))
+
+func _step_place(p_index: int, p_step: int) -> Vector3:
+	var a := p_step * STEP_FRAMES / 60.0 * 2.0 + TAU * p_index / _flock.instance_count
+	return Vector3(cos(a) * 2.6, 2.6 + 0.3 * sin(a * 3.0), -6.0 + sin(a) * 2.0)
+
+func _pose_steps(p_frame: int) -> void:
+	var step := p_frame / STEP_FRAMES
+	var share := float(p_frame % STEP_FRAMES) / STEP_FRAMES
+	var written := _arg("steps", "uniform") == "written"
+	if not written:
+		_steps.set_shader_parameter("share_before", _steps.get_shader_parameter("share") if p_frame > 0 else share)
+		_steps.set_shader_parameter("share", share)
+		if p_frame % STEP_FRAMES != 0:
+			return
+	for i in _flock.instance_count:
+		var from := _step_place(i, step)
+		var to := _step_place(i, step + 1)
+		_flock.set_instance_transform(i, Transform3D(Basis(), from.lerp(to, share) if written else to))
+		var way := Vector3() if written else to - from
+		_flock.set_instance_custom_data(i, Color(way.x, way.y, way.z))
 
 func _process(_delta: float) -> void:
 	if embedded:
@@ -256,6 +303,8 @@ func _process(_delta: float) -> void:
 	if _frame > 0 and _frame > _frames - _save:
 		var image := get_viewport().get_texture().get_image()
 		image.save_png("%s/%s_%03d.png" % [_arg("out", "user://"), _arg("mode", "gsr2"), _frame])
+	if _frame > 8 and RenderingServer.has_method("get_perf_feature_counters"):
+		_fewest_moving = mini(_fewest_moving, RenderingServer.call("get_perf_feature_counters").get("object_motion_draws", 0))
 	if _args.has("times") and _frame > _frames / 2:
 		_read_times()
 	if _frame >= _frames:
@@ -287,7 +336,8 @@ func _finish() -> void:
 		for key in ["temporal_upscales", "object_motion_draws", "object_motion_listed"]:
 			line += " %s=%d" % [key, counters.get(key, -1)]
 		if mode in ["gsr2", "fsr2", "metalfx"]:
-			ok = counters.get("temporal_upscales", 0) > 0 and (_args.has("no-movers") or counters.get("object_motion_draws", 0) >= 5)
+			ok = counters.get("temporal_upscales", 0) > 0 and (_args.has("no-movers") or _fewest_moving >= 5)
+			line += " fewest_moving=%d" % _fewest_moving
 	print(line)
 	print("PHONE_SCENE mobile_upscaling ", "PASS" if ok else "FAIL")
 	get_tree().quit(0 if ok else 1)

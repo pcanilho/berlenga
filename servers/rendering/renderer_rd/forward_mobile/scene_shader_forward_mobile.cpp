@@ -227,6 +227,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	}
 	uses_bake_output = code.contains("BAKE_OUTPUT");
 	uses_vertex_time = gen_code.uses_vertex_time;
+	uses_vertex_previous_frame = gen_code.uses_vertex_previous_frame;
 	uses_fragment_time = gen_code.uses_fragment_time;
 	set_shadow_inputs(gen_code, code, uses_vertex || uses_position || writes_modelview_or_projection || uses_particle_trails, (uses_discard && !discard_only_camera_cutout) || uses_alpha_clip || uses_alpha);
 	uses_screen_texture_mipmaps = gen_code.uses_screen_texture_mipmaps;
@@ -781,7 +782,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["CLIP_SPACE_FAR"] = "SHADER_SPACE_FAR";
 		actions.renames["IN_SHADOW_PASS"] = "IN_SHADOW_PASS";
 		actions.renames["SHADOW_TEXEL"] = "global_shadow_texel"; // scene_forward_mobile.glsl
-		actions.renames["PREVIOUS_FRAME"] = "false";
+		actions.renames["PREVIOUS_FRAME"] = "global_previous_frame"; // scene_forward_mobile.glsl
 		for (int i = 0; i < 4; i++) {
 			actions.renames["INSTANCE_STATE_" + itos(i)] = "instance_state_read(" + itos(i) + "u)";
 		}
@@ -819,6 +820,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
+		actions.renames["DITHER_COORD"] = "dither_coord(gl_FragCoord.xy, scene_data_block.data.dither_origin)";
 		actions.renames["FRONT_FACING"] = "gl_FrontFacing";
 		actions.renames["NORMAL_MAP"] = "normal_map_highp";
 		actions.renames["NORMAL_MAP_DEPTH"] = "normal_map_depth_highp";

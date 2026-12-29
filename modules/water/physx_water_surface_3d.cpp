@@ -3630,6 +3630,7 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("remeasure_contact_foam"), &PhysXWaterSurface3D::remeasure_contact_foam);
 	ClassDB::bind_method(D_METHOD("get_contact_foam_cells"), &PhysXWaterSurface3D::get_contact_foam_cells);
 	ClassDB::bind_method(D_METHOD("get_contact_foam_rays"), &PhysXWaterSurface3D::get_contact_foam_rays);
+	ClassDB::bind_method(D_METHOD("is_shader_ready"), &PhysXWaterSurface3D::is_shader_ready);
 	ClassDB::bind_method(D_METHOD("is_contact_foam_ready"), &PhysXWaterSurface3D::is_contact_foam_ready);
 	ClassDB::bind_method(D_METHOD("set_open_sea_beyond", "open"), &PhysXWaterSurface3D::set_open_sea_beyond);
 	ClassDB::bind_method(D_METHOD("set_sea_state", "wind_speed", "wind_direction", "wave_amplitude", "fetch"), &PhysXWaterSurface3D::set_sea_state);
@@ -9412,12 +9413,21 @@ void PhysXWaterSurface3D::_update_underwater() {
 		_set_underwater_shown(false);
 		return;
 	}
-	_set_underwater_shown(true);
-
 	float h = _own_height(cp);
-	if (!Math::is_finite(h)) {
+	if (Math::is_finite(h)) {
+		// The reach holds the highest wave anywhere, 4 m at the least with wave_amplitude at 1; the water at the camera is
+		// far under it most of the time. Anyone wading, on a pier or in a boat had the full-screen fog and the surface's
+		// underside drawn, every pixel of which found it was over the water. The margin holds what these heights miss:
+		// they are a few frames old (more in high waves), and a body's wake may break right at the lens.
+		constexpr float MARGIN = 0.5f; // m
+		if (cp.y > h + MARGIN + 0.25f * surface_top_waves + (float)cam->get_near() * 2.0f) {
+			_set_underwater_shown(false);
+			return;
+		}
+	} else {
 		h = level;
 	}
+	_set_underwater_shown(true);
 	underwater_camera_below = cp.y < h;
 	for (Ref<ShaderMaterial> m : { underwater_fog_material, underwater_surface_material }) {
 		for (const StringName &name : underwater_shared_params) {
@@ -11850,8 +11860,7 @@ void PhysXWaterSurface3D::_update_settled(double p_delta) {
 	constexpr double WATCH = 3.0; // s, long enough for the first bakes and readbacks to land
 	constexpr int WATCH_FRAMES = 60;
 	constexpr double GATHER = 0.25; // s, for changes that come together
-	constexpr int MAX_RETURNS = 8; // then the scene keeps changing its water: the general shader stays
-	if (!_settled_wanted() || settled_returns > MAX_RETURNS) {
+	if (!_settled_wanted() || settled_returns > MAX_SETTLED_RETURNS) {
 		if (water_material.is_valid()) { // no longer kept up to date
 			for (const char *possible : { "rain_possible", "weather_possible" }) {
 				if (water_material->get_shader_parameter(possible) == Variant(false)) {
@@ -11916,10 +11925,23 @@ void PhysXWaterSurface3D::_update_settled(double p_delta) {
 	if (!settled_dirty && (breaker_first_use.replacement.is_valid() || underwater_first_use.replacement.is_valid())) {
 		return; // The lips or the underwater passes are being made from the shader drawn now.
 	}
-	if (settled_dirty && ++settled_returns > MAX_RETURNS) {
+	if (settled_dirty && ++settled_returns > MAX_SETTLED_RETURNS) {
 		return; // the next look goes back to the general shader
 	}
 	_settled_start(settled_dirty);
+}
+
+bool PhysXWaterSurface3D::is_shader_ready() const {
+	if (mesh_instance == nullptr || water_material.is_null() || mesh_instance->get_material_override() != water_material) {
+		return false; // not drawn yet
+	}
+	if (features_settling > 0 || variant_replacement.is_valid() || settled_replacement.is_valid() || breaker_first_use.replacement.is_valid() || underwater_first_use.replacement.is_valid()) {
+		return false; // being made
+	}
+	if (!_settled_wanted() || !_water_shader_is_own() || settled_returns > MAX_SETTLED_RETURNS) {
+		return true;
+	}
+	return settled_shader.is_valid() && water_material->get_shader() == settled_shader && !settled_draft && !settled_dirty;
 }
 
 void PhysXWaterSurface3D::_settled_ready() {

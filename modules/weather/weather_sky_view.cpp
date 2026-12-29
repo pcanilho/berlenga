@@ -28,6 +28,8 @@
 #include "weather_sky_material.h"
 
 #include "atmosphere.h"
+
+#include "core/object/callable_mp.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/resources/environment.h"
 #include "scene/resources/sky.h"
@@ -77,6 +79,27 @@ void fragment() {
 }
 )";
 
+bool WeatherMap3D::_table_material_ready(Ref<ShaderMaterial> &r_material, Ref<ShaderReplacement> &r_compile, std::initializer_list<const char *> p_code) {
+	if (r_material.is_null()) {
+		String code;
+		for (const char *part : p_code) {
+			code += String(part);
+		}
+		r_material.instantiate();
+		Ref<Shader> shader;
+		shader.instantiate();
+		if (ShaderReplacement::is_wanted()) {
+			r_compile.instantiate();
+			r_compile->add(shader, RID(), code);
+			r_compile->start(callable_mp(r_material.ptr(), &ShaderMaterial::set_shader).bind(shader));
+		} else {
+			shader->set_code(code);
+			r_material->set_shader(shader);
+		}
+	}
+	return r_material->get_shader().is_valid();
+}
+
 void WeatherMap3D::set_sky_view_table(bool p_enabled) {
 	sky_view_table = p_enabled;
 	if (!sky_view_table) {
@@ -89,6 +112,7 @@ void WeatherMap3D::_free_sky_view_table() {
 		sky_view_viewport->queue_free();
 		sky_view_viewport = nullptr;
 	}
+	sky_view_compile.unref();
 	sky_view_material.unref();
 	Ref<WeatherSkyMaterial> sky = WeatherSkyMaterial::find_for(this);
 	if (sky.is_valid()) {
@@ -115,14 +139,12 @@ void WeatherMap3D::_update_sky_view_table() {
 		rs->material_set_param(sky_rid, "atmo_view_lut_info", Vector4(0.0f, 1.0f, 0.0f, 0.0f));
 		return;
 	}
+	if (!_table_material_ready(sky_view_material, sky_view_compile, { SKY_VIEW_HEAD, WeatherClouds::GLSL, WeatherAtmosphere::GLSL, SKY_VIEW_BODY })) {
+		return;
+	}
 	const int w = 256;
 	const int h = 257; // 128 rows of light, 128 of transmittance, one for ambient_top
 	if (!sky_view_viewport) {
-		Ref<Shader> shader;
-		shader.instantiate();
-		shader->set_code(String(SKY_VIEW_HEAD) + String(WeatherClouds::GLSL) + String(WeatherAtmosphere::GLSL) + String(SKY_VIEW_BODY));
-		sky_view_material.instantiate();
-		sky_view_material->set_shader(shader);
 		_sky_param_names(sky_view_material, { "sv_" }, sky_view_params);
 		SubViewport *vp = memnew(SubViewport);
 		vp->set_name("SkyViewTable");

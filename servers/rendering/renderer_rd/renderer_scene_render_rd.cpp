@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
+#include "servers/rendering/renderer_rd/renderer_canvas_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/decal_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/light_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/scene_data_inc.glsl.gen.h"
@@ -1058,7 +1059,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	}
 
 	if (rb.is_valid() && using_scaling_pass) {
-		RD::get_singleton()->draw_command_begin_label(spatial_upscaler ? spatial_upscaler->get_label() : "3D Viewport Scaling");
+		const Span<char> scaling_label = spatial_upscaler ? spatial_upscaler->get_label() : Span<char>("3D Viewport Scaling");
+		RENDER_TIMESTAMP(scaling_label.ptr());
+		RD::get_singleton()->draw_command_begin_label(scaling_label);
 
 		if (spatial_upscaler) {
 			spatial_upscaler->ensure_context(rb);
@@ -1965,6 +1968,8 @@ void RendererSceneRenderRD::_update_shader_replacements() {
 		const PendingReplacement &replacement = shader_replacements[i];
 		if (!replacement.callback.is_valid()) {
 			shader_replacements.remove_at_unordered(i); // Whoever asked is gone.
+		} else if (RendererCanvasRenderRD::is_shader_compiling(replacement.shader)) {
+			i++; // A canvas shader's pipelines: the scene renderers below only know their own.
 		} else if (replacement.mesh.is_valid() ? _shader_ready_for_mesh(replacement.shader, replacement.mesh, replacement.traced) : _shader_replacement_ready(replacement.shader, replacement.replaced_shader)) {
 			MessageQueue::get_main_singleton()->push_callable(replacement.callback);
 			shader_replacements.remove_at_unordered(i);

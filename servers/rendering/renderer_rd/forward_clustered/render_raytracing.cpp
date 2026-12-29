@@ -1111,8 +1111,10 @@ RenderRaytracing::~RenderRaytracing() {
 		mm_records_shader.shader.version_free(mm_records_shader.version);
 	}
 	_free_rid_if_valid(mm_record_job_buffer);
+	_free_rid_if_valid(mm_record_place_buffer);
 	_free_rid_if_valid(mm_record_view_buffer);
 	mm_record_job_capacity = 0;
+	mm_record_place_capacity = 0;
 	if (cage_shader.version.is_valid()) {
 		cage_shader.shader.version_free(cage_shader.version);
 	}
@@ -1202,6 +1204,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	}
 	if (p_state->motion_transform_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->motion_transform_buffer);
+	}
+	if (p_state->sun_clearance_texture.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->sun_clearance_texture);
 	}
 	p_state->plant_poses.free_buffers();
 	for (const KeyValue<RTMMSurfaceKey, RID> &kv : p_state->billboard_mm_entries) {
@@ -4453,6 +4458,10 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_CAUSTICS_LOOKUPS,
 	RT_LEAF_COUNT_CAUSTICS_BY_TILE,
 	RT_LEAF_COUNT_GAS_SEGMENTS,
+	RT_LEAF_COUNT_SUN_CLEAR,
+	RT_LEAF_COUNT_CAMERA_MEDIUM,
+	RT_LEAF_COUNT_CACHE_BARRED,
+	RT_LEAF_COUNT_CACHE_ENDS,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4479,10 +4488,10 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 		print_line(vformat("RT_LAYER_COUNT path segments that look for blended surfaces %d; walks left out as a query found none %d (%.1f%%, blended_layer_probe), walks that found none %d",
 				c[RT_LEAF_COUNT_LAYER_SEGMENTS], c[RT_LEAF_COUNT_LAYER_LEFT_OUT], 100.0 * c[RT_LEAF_COUNT_LAYER_LEFT_OUT] / double(c[RT_LEAF_COUNT_LAYER_SEGMENTS]), c[RT_LEAF_COUNT_LAYER_EMPTY]));
 	}
-	const uint32_t haze_rays = c[RT_LEAF_COUNT_HAZE_RAYS] + c[RT_LEAF_COUNT_HAZE_LEFT_OUT];
+	const uint32_t haze_rays = c[RT_LEAF_COUNT_HAZE_RAYS] + c[RT_LEAF_COUNT_HAZE_LEFT_OUT] + c[RT_LEAF_COUNT_SUN_CLEAR];
 	if (haze_rays > 0) {
-		print_line(vformat("RT_HAZE_RAY_COUNT light rays of the haze sent %d, left out %d (%.1f%%)", c[RT_LEAF_COUNT_HAZE_RAYS], c[RT_LEAF_COUNT_HAZE_LEFT_OUT],
-				100.0 * c[RT_LEAF_COUNT_HAZE_LEFT_OUT] / double(haze_rays)));
+		print_line(vformat("RT_HAZE_RAY_COUNT light rays of the haze sent %d, left out by share %d (%.1f%%), above everything that casts a shadow %d (%.1f%%)", c[RT_LEAF_COUNT_HAZE_RAYS], c[RT_LEAF_COUNT_HAZE_LEFT_OUT],
+				100.0 * c[RT_LEAF_COUNT_HAZE_LEFT_OUT] / double(haze_rays), c[RT_LEAF_COUNT_SUN_CLEAR], 100.0 * c[RT_LEAF_COUNT_SUN_CLEAR] / double(haze_rays)));
 	}
 	const uint32_t photons = c[RT_LEAF_COUNT_SUN_PHOTONS] + c[RT_LEAF_COUNT_SUN_PROBES];
 	if (photons + c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] > 0) {
@@ -4492,6 +4501,12 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 	}
 	if (c[RT_LEAF_COUNT_GAS_SEGMENTS] > 0) {
 		print_line(vformat("RT_GAS_COUNT path segments that cross the gas's bounds %d, scattered in it %d", c[RT_LEAF_COUNT_GAS_SEGMENTS], c[RT_LEAF_COUNT_SCATTER_GAS]));
+	}
+	if (c[RT_LEAF_COUNT_CACHE_ENDS] + c[RT_LEAF_COUNT_CACHE_BARRED] > 0) {
+		print_line(vformat("RT_RADIANCE_CACHE_COUNT path hits it answered before their material ran %d, hits it may not answer as caustics light them %d", c[RT_LEAF_COUNT_CACHE_ENDS], c[RT_LEAF_COUNT_CACHE_BARRED]));
+	}
+	if (c[RT_LEAF_COUNT_CAMERA_MEDIUM] > 0) {
+		print_line(vformat("RT_CAMERA_MEDIUM_COUNT rays that ask which medium the camera is in %d", c[RT_LEAF_COUNT_CAMERA_MEDIUM]));
 	}
 	if (c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS] > 0) {
 		print_line(vformat("RT_CAUSTICS_LOOKUP_COUNT maps asked at a point inside their square %d, found empty by one bit %d (%.1f%%)", c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS], c[RT_LEAF_COUNT_CAUSTICS_BY_TILE],
@@ -6156,6 +6171,9 @@ bool RenderRaytracing::_step_cage_build(CageBuild *p_build, LocalVector<RID> &r_
 			RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 			mesh = mesh_storage->mesh_allocate();
 			mesh_storage->mesh_initialize(mesh);
+			// Only rays read it: with clusters it would be streamed, and its buffers and the BLASes built from them freed
+			// as undrawn (rendering/streaming/release_mesh_buffers).
+			mesh_storage->mesh_set_no_clusters(mesh);
 			mesh_storage->mesh_add_surface(mesh, level.pieces);
 		}
 		p_build->uploaded_bytes += _cage_level_bytes(level);
@@ -6798,6 +6816,7 @@ void RenderRaytracing::_finish_cage_surface(CageBuild &p_build, RTCageSurface &r
 	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&corner_points, RSE::PRIMITIVE_TRIANGLES, _rt_cage_corner_arrays(arrays, corners, source_vertex_count), Array(), Dictionary(), flags) != OK);
 	r_cage.point_mesh = mesh_storage->mesh_allocate();
 	mesh_storage->mesh_initialize(r_cage.point_mesh);
+	mesh_storage->mesh_set_no_clusters(r_cage.point_mesh); // As the pieces.
 	mesh_storage->mesh_add_surface(r_cage.point_mesh, corner_points);
 	r_cage.built = true;
 	String levels;
@@ -8545,19 +8564,22 @@ uint32_t RenderRaytracing::add_mm_record_job(const MMRecordJob &p_job, RID p_mm_
 	return job.record_first;
 }
 
-// Writes the records of this view's instanced MultiMesh copies (multimesh_tlas_records.glsl) into the cage block:
-// one dispatch for all of them, their workgroups one after the other.
-// Its MultiMesh's records and its place among the pass's workgroups.
-bool RenderRaytracing::_place_mm_record_job(MMRecordJob &r_job, RID p_buffer, uint32_t &r_groups) {
+// Where the job's MultiMesh keeps its records.
+bool RenderRaytracing::_address_mm_record_job(MMRecordJob &r_job, RID p_buffer) {
 	const uint64_t address = RD::get_singleton()->buffer_get_device_address(p_buffer);
 	ERR_FAIL_COND_V_MSG(address == 0, false, "A MultiMesh's records have no device address for the TLAS record pass.");
 	r_job.mm_address[0] = uint32_t(address);
 	r_job.mm_address[1] = uint32_t(address >> 32);
-	r_job.first_group = r_groups;
-	r_groups += (r_job.count + 63) / 64;
 	return true;
 }
 
+// The workgroups that write p_count copies' records.
+static uint32_t _rt_mm_record_groups(uint32_t p_count) {
+	return (p_count + 63) / 64;
+}
+
+// Writes the records of this view's instanced MultiMesh copies (multimesh_tlas_records.glsl) into the cage block:
+// one dispatch for all of them, their workgroups one after the other.
 bool RenderRaytracing::_write_mm_records(uint32_t p_key_base, uint32_t p_row_offset, uint32_t p_poses_word) {
 	RD *rd = RD::get_singleton();
 	// One dispatch for every job (Vulkanised 2026, "GPU driven rendering"; as the batched Instance State): each reaches
@@ -8567,15 +8589,20 @@ bool RenderRaytracing::_write_mm_records(uint32_t p_key_base, uint32_t p_row_off
 	RTPersistentInstances *kept = kept_mm_jobs;
 	kept_mm_jobs = nullptr;
 	uint32_t groups = 0;
+	thread_local LocalVector<MMRecordPlace> places;
+	places.resize(mm_record_jobs.size());
 	for (uint32_t i = 0; i < mm_record_jobs.size(); i++) {
-		if (!_place_mm_record_job(mm_record_jobs[i], mm_record_job_buffers[i], groups)) {
+		if (!_address_mm_record_job(mm_record_jobs[i], mm_record_job_buffers[i])) {
 			mm_record_jobs.clear();
 			mm_record_job_buffers.clear();
 			return false;
 		}
+		places[i] = { groups, mm_record_jobs[i].record_first, i };
+		groups += _rt_mm_record_groups(mm_record_jobs[i].count);
 	}
 	if (!mm_record_jobs.is_empty()) {
 		_rt_update_or_grow_storage(mm_record_job_buffer, mm_record_job_capacity, mm_record_jobs.ptr(), mm_record_jobs.size() * sizeof(MMRecordJob), "RT MultiMesh record jobs");
+		_rt_update_or_grow_storage(mm_record_place_buffer, mm_record_place_capacity, places.ptr(), places.size() * sizeof(MMRecordPlace), "RT MultiMesh record job places");
 	}
 	if (!mm_record_view_buffer.is_valid()) {
 		mm_record_view_buffer = rd->storage_buffer_create(sizeof(MMRecordView));
@@ -8591,13 +8618,14 @@ bool RenderRaytracing::_write_mm_records(uint32_t p_key_base, uint32_t p_row_off
 	const uint32_t record_words = rd->acceleration_structure_get_instance_size() / 4;
 	const struct {
 		RID jobs;
+		RID places;
 		uint32_t count;
 		uint32_t groups;
 		uint32_t row_offset; // The kept jobs' entries are persistent rows as they are.
 		uint32_t record_base;
 	} runs[] = {
-		{ kept ? kept->kept_job_buffer : RID(), kept ? kept->kept_job_count : 0, kept ? kept->kept_job_groups : 0, 0, kept_mm_first },
-		{ mm_record_job_buffer, mm_record_jobs.size(), groups, p_row_offset, 0 },
+		{ kept ? kept->kept_job_buffer : RID(), kept ? kept->kept_place_buffer : RID(), kept ? kept->kept_job_count : 0, kept ? kept->kept_job_groups : 0, 0, kept_mm_first },
+		{ mm_record_job_buffer, mm_record_place_buffer, mm_record_jobs.size(), groups, p_row_offset, 0 },
 	};
 	RID uniform_sets[2];
 	bool bound = true;
@@ -8605,9 +8633,9 @@ bool RenderRaytracing::_write_mm_records(uint32_t p_key_base, uint32_t p_row_off
 		if (runs[i].count == 0) {
 			continue;
 		}
-		const RID buffers[] = { runs[i].jobs, cage_records_buffer, cage_record_table_buffer, mm_record_view_buffer, variant_table };
+		const RID buffers[] = { runs[i].jobs, cage_records_buffer, cage_record_table_buffer, mm_record_view_buffer, variant_table, runs[i].places };
 		Vector<RD::Uniform> uniforms;
-		for (int b = 0; b < 5; b++) {
+		for (int b = 0; b < 6; b++) {
 			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, b + 1, buffers[b]));
 		}
 		uniform_sets[i] = rd->uniform_set_create(uniforms, mm_records_shader.version_shader, 0, /*p_linear_pool=*/true);
@@ -9114,6 +9142,19 @@ static uint64_t rt_merge_stats[5] = {};
 static constexpr uint32_t RT_MERGE_KINDS = 7;
 static uint64_t rt_merge_kinds[RT_MERGE_KINDS] = {};
 
+// WeatherMap3D's aerosol haze as a traced medium: extinction, albedo, scale height, base; no extinction without one.
+static Vector4 _rt_haze_medium() {
+	static const StringName name = "weather_haze_medium";
+	const Variant medium = RendererRD::MaterialStorage::get_singleton()->global_shader_parameter_get_internal(name);
+	const Vector4 v = medium.get_type() == Variant::VECTOR4 ? Vector4(medium) : Vector4();
+	return v.x > 0.0 && v.z > 0.0 ? v : Vector4(0.0, v.y, 1.0, v.w);
+}
+
+// Only the haze scatters light high enough above the scene for the map to spare rays.
+static bool _wants_sun_clearance() {
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sun_clearance_map") && _rt_haze_medium().x > 0.0;
+}
+
 // Instances per task of the clean check in _open_plan_arena.
 static constexpr uint32_t RT_CLEAN_CHUNK_SIZE = 2048;
 
@@ -9154,10 +9195,13 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 			uint8_t *clean;
 			uint32_t *capacities;
 			uint32_t *rt_indices;
+			AABB *boxes;
 			uint32_t count;
 			bool validate;
 		};
-		Job job = { &instances, persistent, this, persistent ? persistent->clean.ptr() : nullptr, plan_capacities.ptr(), plan_rt_indices.ptr(), count, rt_persistent_validate() };
+		p_state->sun_clearance_wanted = _wants_sun_clearance();
+		p_state->shadow_caster_boxes.resize(p_state->sun_clearance_wanted ? count : 0);
+		Job job = { &instances, persistent, this, persistent ? persistent->clean.ptr() : nullptr, plan_capacities.ptr(), plan_rt_indices.ptr(), p_state->sun_clearance_wanted ? p_state->shadow_caster_boxes.ptr() : nullptr, count, rt_persistent_validate() };
 		// Reads each instance and its slot: whether it can keep its entries, and its plan capacity if it can't. The
 		// instances are scattered in memory, so this is bound by cache misses: chunks run on the worker pool, and each
 		// fetches the instances RT_PREFETCH_AHEAD ahead and their slot state half as far ahead (as Valence does).
@@ -9179,6 +9223,9 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 					if (const GeometryInstance *inst = static_cast<const GeometryInstance *>(list[i + RT_PREFETCH_AHEAD])) {
 						_rt_prefetch(&inst->rt_index);
 						_rt_prefetch(&inst->rt_generation);
+						if (j.boxes) {
+							_rt_prefetch(&inst->transformed_aabb);
+						}
 					}
 				}
 				if (p && i + RT_PREFETCH_AHEAD / 2 < end) {
@@ -9209,6 +9256,9 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 							: move																? RTPersistentInstances::CLEAN_MOVED
 							: (p->flags[inst->rt_index] & RTPersistentInstances::SLOT_CAPTURED) ? RTPersistentInstances::CLEAN_KEPT_PLANNED
 																								: RTPersistentInstances::CLEAN_KEPT;
+				}
+				if (j.boxes) {
+					j.boxes[i] = inst && inst->rt_shadow_caster ? inst->transformed_aabb.grow(MAX(inst->motion_bound, 0.0f)) : AABB();
 				}
 				j.rt_indices[i] = inst ? inst->rt_index : UINT32_MAX;
 				j.capacities[i] = inst ? inst->rt_surface_count : 0;
@@ -12406,6 +12456,7 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	RTPersistentInstances &p = *p_state->persistent;
 	p.active = true;
 	p.build++;
+	p.commit_pools();
 	p.stamped = 0;
 	p.moved = 0;
 	p.written_instances = 0;
@@ -12509,9 +12560,14 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 		p.reset_causes[RTPersistentInstances::RESET_CASTER_MASKS]++;
 	}
 
-	// Ranges given up add up; past a quarter of the persistent entries, everything is written again, compactly.
-	const uint32_t live = p.tlas_end + p.transparent_end + p.rows_end + p.jobs_end + p.cage_jobs_end + p.cage_runs_end + p.merged_end + p.parts_end;
-	if (p.garbage > 4096 && p.garbage * 4 > live) {
+	// Ranges given up are used again (GrowingRangePool). Only where most of the entries lie free, as after leaving a
+	// forest, is everything written again, compactly: that frame costs several others.
+	const uint32_t garbage = p.get_garbage();
+	perf_feature_add(PERF_RT_SLOT_ENTRIES_REUSED, p.entries_reused);
+	perf_feature_add(PERF_RT_SLOT_ENTRIES_ADDED, p.entries_added);
+	perf_feature_set(PERF_RT_SLOT_ENTRIES_FREE_PERCENT, p.get_entries() ? int64_t(garbage) * 100 / p.get_entries() : 0);
+	p.entries_reused = p.entries_added = 0;
+	if (garbage > 65536 && garbage > p.get_entries() / 2) {
 		reset = true;
 		p.reset_causes[RTPersistentInstances::RESET_COMPACT]++;
 	}
@@ -13112,6 +13168,10 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 	// fails, and the copies leave the TLAS.
 	instance.hit_sbt_range = RD::HitShaderBindingTableRange(1ULL << 32);
 	const bool keep = !rd->acceleration_structure_is_partitioned();
+	if (!keep) { // All jobs go with the frame's own below, and _persistent_keep_jobs() never empties the list.
+		p.changed_jobs.clear();
+		p.send_all_jobs = true;
+	}
 	for (uint32_t j = 0; j < (keep && !reencode ? 0 : p.jobs_end); j++) {
 		if (!p.job_live[j] || !(p.flags[p.job_owner[j]] & RTPersistentInstances::SLOT_ENABLED)) {
 			continue;
@@ -13119,16 +13179,20 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 		MMRecordJob &stored = p.jobs[j];
 		if (reencode) {
 			bool encoded = true;
+			bool moved = false;
 			for (uint32_t l = 0; l < stored.level_count; l++) {
 				instance.blas = p.job_blas[uint64_t(j) * MM_RECORD_LEVELS + l];
 				if (rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words)) != OK) {
 					encoded = false; // Its BLAS is gone: written again next frame, never traced at a stale address.
 					break;
 				}
+				moved = moved || stored.blas[l * 2] != words[address_word] || stored.blas[l * 2 + 1] != words[address_word + 1];
 				stored.blas[l * 2] = words[address_word];
 				stored.blas[l * 2 + 1] = words[address_word + 1];
 			}
-			p.jobs_changed = true;
+			if (moved && keep) {
+				p.changed_jobs.push_back(j);
+			}
 			if (!encoded) {
 				const uint32_t owner = p.job_owner[j];
 				p.disable_slot(owner);
@@ -13155,8 +13219,9 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 	_persistent_queue_cage_jobs(p);
 }
 
-// The slots' record jobs stay on the GPU while the same ones are live and none was written (retained draw lists: Unreal's
-// GPU Scene and cached mesh draw commands), instead of 288 bytes each a frame. False: none, or their records can't be read.
+// The slots' record jobs stay on the GPU (retained draw lists: Unreal's GPU Scene and cached mesh draw commands), instead
+// of 288 bytes each a frame: those written since are sent again, and the places of all, 12 bytes each, when the live ones
+// are others. False: none, or their records can't be read.
 bool RenderRaytracing::_persistent_keep_jobs(RTPersistentInstances &p) {
 	uint64_t set = p.jobs_end;
 	uint32_t live = 0;
@@ -13169,58 +13234,124 @@ bool RenderRaytracing::_persistent_keep_jobs(RTPersistentInstances &p) {
 	}
 	static const bool resend = OS::get_singleton()->get_environment("BERLENGA_CAGE_JOBS_RESEND").to_int() != 0;
 	static const bool validate = OS::get_singleton()->get_environment("BERLENGA_CAGE_JOBS_VALIDATE").to_int() != 0;
-	const bool changed = p.jobs_changed || resend || set != p.kept_job_set || live != p.kept_job_count;
+	RD *rd = RD::get_singleton();
+	const uint32_t bytes = p.jobs_end * sizeof(MMRecordJob);
+	const bool send_all = p.send_all_jobs || resend || bytes > p.kept_job_capacity;
+	const bool places_changed = send_all || !p.changed_jobs.is_empty() || set != p.kept_job_set || live != p.kept_job_count;
 	perf_feature_set(PERF_RT_MM_JOBS_KEPT, live);
-	perf_feature_set(PERF_RT_MM_JOBS_SENT, changed ? live : 0);
-	perf_feature_add(PERF_RT_MM_JOB_FRAMES_SENT, changed ? 1 : 0);
-	if (!changed && !validate) {
-		return live > 0;
+	if (live == 0) {
+		return false; // Those written since wait: they are sent once one is live.
 	}
-	thread_local LocalVector<MMRecordJob> sent;
-	thread_local LocalVector<RID> reads;
-	sent.clear();
-	reads.clear();
+
+	// A job written since: where its MultiMesh keeps its records.
+	uint32_t written = 0;
+	for (uint32_t j : p.changed_jobs) {
+		if (j < p.jobs_end && p.job_live[j]) {
+			if (!_address_mm_record_job(p.jobs[j], p.job_buffers[j])) {
+				p.send_all_jobs = true;
+				return false;
+			}
+			p.changed_jobs[written++] = j;
+		}
+	}
+	p.changed_jobs.resize(written);
+	uint32_t sent = 0;
+	const auto send = [&](uint32_t p_begin, uint32_t p_end) {
+		rd->buffer_update(p.kept_job_buffer, p_begin * sizeof(MMRecordJob), (p_end - p_begin) * sizeof(MMRecordJob), p.jobs.ptr() + p_begin);
+		sent += p_end - p_begin;
+		if (validate) {
+			p.kept_jobs_sent.resize(p.jobs_end);
+			memcpy(p.kept_jobs_sent.ptr() + p_begin, p.jobs.ptr() + p_begin, (p_end - p_begin) * sizeof(MMRecordJob));
+		}
+	};
+	if (send_all) {
+		_rt_update_or_grow_storage(p.kept_job_buffer, p.kept_job_capacity, p.jobs.ptr(), bytes, "RT kept record jobs");
+		sent = p.jobs_end;
+		if (validate) {
+			p.kept_jobs_sent = p.jobs;
+		}
+	} else if (written > 0) {
+		p.changed_jobs.sort();
+		static constexpr uint32_t JOIN_GAP = 8; // Jobs sent for nothing cost less than another copy.
+		uint32_t begin = p.changed_jobs[0];
+		uint32_t end = begin + 1;
+		for (uint32_t i = 1; i < written; i++) {
+			const uint32_t j = p.changed_jobs[i];
+			if (j > end + JOIN_GAP) {
+				send(begin, end);
+				begin = j;
+			}
+			end = MAX(end, j + 1);
+		}
+		send(begin, end);
+	}
+	p.send_all_jobs = false;
+	p.changed_jobs.clear();
+	perf_feature_set(PERF_RT_MM_JOBS_SENT, sent);
+	perf_feature_add(PERF_RT_MM_JOBS_SENT_TOTAL, sent);
+	perf_feature_add(PERF_RT_MM_JOB_FRAMES_SENT, sent > 0 ? 1 : 0);
+
+	if (places_changed) {
+		thread_local LocalVector<MMRecordPlace> places;
+		places.clear();
+		p.kept_job_reads.clear();
+		uint32_t groups = 0;
+		uint32_t records = 0;
+		for (uint32_t j = 0; j < p.jobs_end; j++) {
+			if (!p.job_live[j] || !(p.flags[p.job_owner[j]] & RTPersistentInstances::SLOT_ENABLED)) {
+				continue;
+			}
+			places.push_back({ groups, records, j });
+			groups += _rt_mm_record_groups(p.job_counts[j]);
+			records += p.job_counts[j];
+			if (p.kept_job_reads.is_empty() || p.kept_job_reads[p.kept_job_reads.size() - 1] != p.job_buffers[j]) {
+				p.kept_job_reads.push_back(p.job_buffers[j]);
+			}
+		}
+		_rt_update_or_grow_storage(p.kept_place_buffer, p.kept_place_capacity, places.ptr(), places.size() * sizeof(MMRecordPlace), "RT kept record job places");
+		p.kept_job_set = set;
+		p.kept_job_count = live;
+		p.kept_job_groups = groups;
+		p.kept_job_records = records;
+		if (validate) {
+			p.kept_places_sent = places;
+		}
+	}
+	if (validate) {
+		_persistent_check_kept_jobs(p, sent == 0 && !places_changed);
+	}
+	return true;
+}
+
+// BERLENGA_CAGE_JOBS_VALIDATE=1: what was sent of the kept record jobs, against every live one as it is now, and with
+// p_read_back (nothing sent this frame, so the buffers hold what the pass reads) against the GPU's.
+void RenderRaytracing::_persistent_check_kept_jobs(const RTPersistentInstances &p, bool p_read_back) {
+	uint32_t live = 0;
+	uint32_t wrong = 0;
 	uint32_t groups = 0;
 	uint32_t records = 0;
 	for (uint32_t j = 0; j < p.jobs_end; j++) {
 		if (!p.job_live[j] || !(p.flags[p.job_owner[j]] & RTPersistentInstances::SLOT_ENABLED)) {
 			continue;
 		}
-		MMRecordJob job = p.jobs[j];
-		if (!_place_mm_record_job(job, p.job_buffers[j], groups)) {
-			p.jobs_changed = true;
-			return false;
-		}
-		job.record_first = records;
+		const MMRecordPlace place = { groups, records, j };
+		const MMRecordJob &job = p.jobs[j];
+		wrong += live >= p.kept_places_sent.size() || memcmp(&p.kept_places_sent[live], &place, sizeof(place)) != 0 || j >= p.kept_jobs_sent.size() || memcmp(&p.kept_jobs_sent[j], &job, sizeof(job)) != 0;
+		groups += _rt_mm_record_groups(job.count);
 		records += job.count;
-		sent.push_back(job);
-		if (reads.is_empty() || reads[reads.size() - 1] != p.job_buffers[j]) {
-			reads.push_back(p.job_buffers[j]);
-		}
+		live++;
 	}
-	if (!changed) {
-		// BERLENGA_CAGE_JOBS_VALIDATE=1: what the GPU holds, against every job as it should be.
-		const uint32_t bytes = sent.size() * sizeof(MMRecordJob);
-		const bool same = p.kept_jobs_sent.size() == sent.size() && memcmp(p.kept_jobs_sent.ptr(), sent.ptr(), bytes) == 0 && p.kept_job_records == records && p.kept_job_groups == groups;
-		const Vector<uint8_t> held = bytes > 0 ? RD::get_singleton()->buffer_get_data(p.kept_job_buffer, 0, bytes) : Vector<uint8_t>();
-		if (!same || uint32_t(held.size()) != bytes || memcmp(held.ptr(), sent.ptr(), bytes) != 0) {
-			print_line(vformat("RT_PERSISTENT_MISMATCH kept record jobs: %d of them are not as they should be on the %s", sent.size(), same ? "GPU" : "CPU"));
-		}
-		return live > 0;
+	if (wrong > 0 || live != p.kept_job_count || groups != p.kept_job_groups || records != p.kept_job_records) {
+		print_line(vformat("RT_PERSISTENT_MISMATCH kept record jobs: %d of %d were not sent as they are", wrong, live));
 	}
-	p.jobs_changed = false;
-	p.kept_job_set = set;
-	p.kept_job_count = live;
-	p.kept_job_groups = groups;
-	p.kept_job_records = records;
-	p.kept_job_reads = reads;
-	if (validate) {
-		p.kept_jobs_sent = sent;
+	if (!p_read_back) {
+		return;
 	}
-	if (live > 0) {
-		_rt_update_or_grow_storage(p.kept_job_buffer, p.kept_job_capacity, sent.ptr(), sent.size() * sizeof(MMRecordJob), "RT kept record jobs");
+	const Vector<uint8_t> jobs = RD::get_singleton()->buffer_get_data(p.kept_job_buffer, 0, p.kept_jobs_sent.size() * sizeof(MMRecordJob));
+	const Vector<uint8_t> places = RD::get_singleton()->buffer_get_data(p.kept_place_buffer, 0, p.kept_places_sent.size() * sizeof(MMRecordPlace));
+	if (memcmp(jobs.ptr(), p.kept_jobs_sent.ptr(), jobs.size()) != 0 || memcmp(places.ptr(), p.kept_places_sent.ptr(), places.size()) != 0) {
+		print_line("RT_PERSISTENT_MISMATCH kept record jobs: the GPU's buffers are not what was sent");
 	}
-	return live > 0;
 }
 
 // Queues the live slots' tet cage jobs (stage C4) as add_cage_job() would: this frame's corner words (the cage
@@ -16204,8 +16335,9 @@ void RTTlasBuilder::_persistent_validate(const Instance &p_inst, const RTPersist
 			}
 		}
 		RenderRaytracing::MMRecordJob kept = p.jobs[slot.jobs.begin + i];
-		// Patched at queue: the record offset; the partition is placed after.
+		// Its place in the pass is apart, its records' address set when it is sent; the partition is placed after.
 		fresh.record_first = kept.record_first = 0;
+		memcpy(kept.mm_address, fresh.mm_address, sizeof(kept.mm_address));
 		fresh.partition = kept.partition = 0;
 		if (p.job_relocation_serial != RD::get_singleton()->acceleration_structure_get_relocation_serial()) {
 			memcpy(kept.blas, fresh.blas, sizeof(kept.blas)); // A BLAS moved: encoded again when the jobs are queued.
@@ -16272,7 +16404,7 @@ void RTTlasBuilder::_store_cage_runs(RTPersistentInstances::Slot &r_slot, uint32
 	for (uint32_t j = begin; j < end; j++) {
 		count += starts(j);
 	}
-	if (RTPersistentInstances::place(r_slot.cage_runs, count, p.cage_runs_end, p.garbage)) {
+	if (p.place(r_slot.cage_runs, count, RTPersistentInstances::POOL_CAGE_RUNS)) {
 		p.cage_runs.resize(p.cage_runs_end);
 	}
 	if (uint32_t(p.cage_keys.size()) < p.cage_jobs_end) {
@@ -16359,23 +16491,23 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 	const uint32_t transparent_count = transparent.blass.size() - p_mark.transparent;
 	const uint32_t row_count = rt.geometry_data.size() - p_mark.rows;
 
-	if (RTPersistentInstances::place(slot.tlas, tlas_count, p.tlas_end, p.garbage)) {
+	if (p.place(slot.tlas, tlas_count, RTPersistentInstances::POOL_TLAS)) {
 		p.tlas.resize(p.tlas_end);
 		p.tlas_owner.resize(p.tlas_end);
 		p.tlas_bounds.resize(p.tlas_end);
 	}
-	if (RTPersistentInstances::place(slot.transparent, transparent_count, p.transparent_end, p.garbage)) {
+	if (p.place(slot.transparent, transparent_count, RTPersistentInstances::POOL_TRANSPARENT)) {
 		p.transparent.resize(p.transparent_end);
 		p.transparent_owner.resize(p.transparent_end);
 	}
-	if (RTPersistentInstances::place(slot.rows, row_count, p.rows_end, p.garbage)) {
+	if (p.place(slot.rows, row_count, RTPersistentInstances::POOL_ROWS)) {
 		p.rows.resize(p.rows_end);
 		p.motion.resize(p.rows_end);
 		p.material_slots.resize(p.rows_end);
 	}
 
 	const uint32_t place_count = (p_slot_flags & RTPersistentInstances::SLOT_COPIES) ? copy_places.size() : 0;
-	if (RTPersistentInstances::place(slot.places, place_count, p.copy_places_end, p.garbage)) {
+	if (p.place(slot.places, place_count, RTPersistentInstances::POOL_PLACES)) {
 		p.copy_places.resize(p.copy_places_end);
 	}
 	for (uint32_t i = 0; i < place_count; i++) {
@@ -16418,11 +16550,12 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 	// GPU record jobs (stage C): moved out of this frame's list into the slot, entries made persistent row indices.
 	// RenderRaytracing::_persistent_finish() queues every live slot's jobs again, this one's included.
 	const uint32_t job_count = rt.mm_record_jobs.size() - p_mark.jobs;
-	if (RTPersistentInstances::place(slot.jobs, job_count, p.jobs_end, p.garbage)) {
+	if (p.place(slot.jobs, job_count, RTPersistentInstances::POOL_JOBS)) {
 		p.jobs.resize(p.jobs_end);
 		p.job_buffers.resize(p.jobs_end);
 		p.job_owner.resize(p.jobs_end);
 		p.job_live.resize(p.jobs_end);
+		p.job_counts.resize(p.jobs_end);
 		p.job_blas.resize(uint64_t(p.jobs_end) * RenderRaytracing::MM_RECORD_LEVELS);
 	}
 	uint32_t job_records = 0;
@@ -16437,8 +16570,10 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 				entry = row_base + (entry - p_mark.rows);
 			}
 		}
+		job.record_first = 0; // Its place is worked out in _persistent_keep_jobs().
 		p.jobs[dst] = job;
-		p.jobs_changed = true;
+		p.job_counts[dst] = job.count;
+		p.changed_jobs.push_back(dst);
 		p.job_buffers[dst] = rt.mm_record_job_buffers[src];
 		p.job_owner[dst] = index;
 		p.job_live[dst] = 1;
@@ -16462,11 +16597,9 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 	const uint32_t cage_count = rt.cage_jobs.size() - p_mark.cage_jobs;
 	ERR_FAIL_COND(cage_job_infos.size() != rt.cage_jobs.size());
 	RTPersistentInstances::Range old_cage_jobs = slot.cage_jobs;
-	if (RTPersistentInstances::place(slot.cage_jobs, cage_count, p.cage_jobs_end, p.garbage)) {
+	if (p.place(slot.cage_jobs, cage_count, RTPersistentInstances::POOL_CAGE_JOBS)) {
 		if (old_cage_jobs.capacity > 0) {
-			// The GPU's jobs there go: their run may stay where it is, for the new ones.
-			old_cage_jobs.count = old_cage_jobs.capacity;
-			p.cage_job_ranges.push_back(old_cage_jobs);
+			p.forget_sent_cage_jobs(old_cage_jobs);
 		}
 		p.cage_jobs.resize(p.cage_jobs_end);
 		p.cage_infos.resize(p.cage_jobs_end);
@@ -16493,7 +16626,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 		p.cage_job_by_key[info.key] = dst;
 	}
 	_store_cage_runs(slot, index);
-	if (RTPersistentInstances::place(slot.blocks, slot_blocks.size(), p.block_refs_end, p.garbage)) {
+	if (p.place(slot.blocks, slot_blocks.size(), RTPersistentInstances::POOL_BLOCK_REFS)) {
 		p.block_refs.resize(p.block_refs_end);
 	}
 	for (uint32_t i = 0; i < slot_blocks.size(); i++) {
@@ -16521,7 +16654,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 		}
 	}
 
-	if (RTPersistentInstances::place(slot.merged, merged_infos.size(), p.merged_end, p.garbage)) {
+	if (p.place(slot.merged, merged_infos.size(), RTPersistentInstances::POOL_MERGED)) {
 		p.merged.resize(p.merged_end);
 	}
 	uint16_t merged_flags = merged_infos.is_empty() ? 0 : RTPersistentInstances::SLOT_MERGED;
@@ -16534,7 +16667,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 	}
 	merged_infos.clear();
 
-	if (RTPersistentInstances::place(slot.parts, part_infos.size(), p.parts_end, p.garbage)) {
+	if (p.place(slot.parts, part_infos.size(), RTPersistentInstances::POOL_PARTS)) {
 		p.parts.resize(p.parts_end);
 		p.part_records.resize(p.parts_end);
 	}
@@ -19987,6 +20120,46 @@ void RenderRaytracing::_update_cull_band(RTViewportState *p_state, const RenderD
 // tiny_far_cull_pixels on screen (counting how far the lowest shadowing sun stretches their shadow) move to a
 // camera-only lane of the TLAS mask. Camera rays, refraction and peels still meet them, so every pixel keeps them;
 // shadow and bounce rays skip them, as Unreal's ray tracing culling angle does for whole instances.
+// Fills p_params' RT_PARAM_SUN_CLEARANCE_* from this frame's shadow casters and the first directional light.
+void RenderRaytracing::_update_sun_clearance(RTViewportState *p_state, const Vector3 &p_eye, float p_reach, float *r_params) {
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_MAP] = 0.0f;
+	RTSunClearance &map = p_state->sun_clearance;
+	bool changed = false;
+	if (!p_state->sun_clearance_wanted || !map.build(p_state->shadow_caster_boxes, p_state->rt_origin, p_eye, p_state->first_sun_direction, p_state->first_sun_radius, p_reach, changed)) {
+		perf_feature_set(PERF_RT_SUN_CLEARANCE_PERCENT, 0);
+		return;
+	}
+	if (changed) {
+		p_state->sun_clearance_share = map.open_share(float(p_eye.y - p_state->rt_origin.y), p_reach);
+	}
+	perf_feature_set(PERF_RT_SUN_CLEARANCE_PERCENT, int64_t(p_state->sun_clearance_share * 100.0f));
+	RD *rd = RD::get_singleton();
+	if (p_state->sun_clearance_texture.is_null()) {
+		RD::TextureFormat format;
+		format.format = RD::DATA_FORMAT_R32_SFLOAT;
+		format.width = RTSunClearance::SIZE;
+		format.height = RTSunClearance::SIZE;
+		format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
+		p_state->sun_clearance_texture = rd->texture_create(format, RD::TextureView());
+		ERR_FAIL_COND(p_state->sun_clearance_texture.is_null());
+		rd->set_resource_name(p_state->sun_clearance_texture, "RT sun clearance map");
+		changed = true;
+	}
+	if (changed) {
+		Vector<uint8_t> data;
+		data.resize(map.heights.size() * sizeof(float));
+		memcpy(data.ptrw(), map.heights.ptr(), data.size());
+		rd->texture_update(p_state->sun_clearance_texture, 0, data);
+	}
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_MAP] = float(bindless_block->add_texture(p_state->sun_clearance_texture));
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_SLOPE_X] = map.slope.x;
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_SLOPE_Z] = map.slope.y;
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_CORNER_X] = map.corner.x;
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_CORNER_Z] = map.corner.y;
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_INV_CELL] = 1.0f / map.cell;
+	r_params[SceneShaderRaytracing::RT_PARAM_SUN_CLEARANCE_TOP] = map.top;
+}
+
 void RenderRaytracing::_update_tiny_cull(RTViewportState *p_state, const RenderDataRD *p_render_data) {
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	const bool enabled = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tiny_far_cull") && scene_data && !scene_data->cam_orthogonal &&
@@ -21977,17 +22150,15 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// weather_haze_reach), published while the scene is path traced.
 		{
 			RendererRD::MaterialStorage *ms = RendererRD::MaterialStorage::get_singleton();
-			static const StringName haze_medium_name = "weather_haze_medium";
 			static const StringName haze_reach_name = "weather_haze_reach";
-			const Variant medium_var = ms->global_shader_parameter_get_internal(haze_medium_name);
-			const Vector4 medium = medium_var.get_type() == Variant::VECTOR4 ? Vector4(medium_var) : Vector4();
+			const Vector4 medium = _rt_haze_medium();
 			const Variant reach_var = ms->global_shader_parameter_get_internal(haze_reach_name);
-			const bool has_haze = medium.x > 0.0f && medium.z > 0.0f;
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_SIGMA] = has_haze ? medium.x : 0.0f;
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_SIGMA] = medium.x;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_ALBEDO] = medium.y;
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_HEIGHT] = has_haze ? medium.z : 1.0f;
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_HEIGHT] = medium.z;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_BASE] = float(double(medium.w) - p_state->rt_origin.y);
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_REACH] = reach_var.get_type() == Variant::FLOAT ? float(reach_var) : 0.0f;
+			_update_sun_clearance(p_state, p_render_data->scene_data->cam_transform.origin, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_HAZE_REACH], rt_ubo.params);
 		}
 		// And its wind ripple map, for the far ripples past the window (rect width 0 = ripples off).
 		{
@@ -22127,7 +22298,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			const uint32_t cascades = (uint32_t)CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/pathtracing/caustics_cascades"), 1, (int)RT_CAUSTICS_CASCADES);
 			const bool caustics_by_need = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_by_need");
 			const bool caustics_volume = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_volume");
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_STATE] = float(1u + p_state->caustics_slot + (p_state->caustics_history ? 4u : 0u) + 8u * (cascades - 1u) + (caustics_volume ? 32u : 0u) + (caustics_by_need ? 64u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_lookup_by_tile") ? 128u : 0u));
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_STATE] = float(1u + p_state->caustics_slot + (p_state->caustics_history ? 4u : 0u) + 8u * (cascades - 1u) + (caustics_volume ? 32u : 0u) + (caustics_by_need ? 64u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_lookup_by_tile") ? 128u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/camera_medium_once") ? 256u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_under_caustics") ? 512u : 0u));
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_SIZE] = MAX(1.0f, (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/caustics_area"));
 			p_state->caustics_history = true;
 			p_state->caustics_active = true;

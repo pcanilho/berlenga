@@ -24,8 +24,8 @@
 #                       launch of docs/bench/geometry_streaming with the streaming self-tests (residency, CLAS pool,
 #                       GPU page CLAS records), failing on any error they report; then two of docs/bench/cluster_lod
 #                       with BERLENGA_CLUSTER_DRY_RUN=1 (path traced pages, hit streaming, quantized positions and
-#                       both pools, without the cluster extension; tools/cluster_dry_run_check.py); then one
-#                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
+#                       both pools, without the cluster extension; tools/cluster_dry_run_check.py) and one of docs/bench/cages
+#                       with released mesh buffers; then one launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
 #                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
 #                       shader, far cascades, fog, a fog volume, MSAA, SSAO, SSAO behind glass, SDFGI), failing on any shader, uniform or render graph error, and on a
@@ -399,6 +399,28 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "
 		echo "$hits"; result FAIL "smoke cluster dry run (rc=$rc_still/$rc_sway; see $OUT/smoke_cluster_dry_*.log)"
 	else
 		result PASS "smoke cluster dry run (path traced pages, hit streaming, both pools)"
+	fi
+
+	echo "== smoke: tet cages nobody traces for a while, with released mesh buffers (lavapipe)"
+	# The cages' piece meshes were streamed, so 60 undrawn frames later their buffers went, and the cages' BLASes with them.
+	d="$OUT/cages_released"
+	rm -rf "$d"; cp -r docs/bench/cages "$d"
+	cat > "$d/override.cfg" <<-CFG
+		[rendering]
+		streaming/geometry_streaming=true
+		streaming/raster_pages=true
+		streaming/geometry_pool_mb=64
+		streaming/geometry_page_cache=""
+		streaming/release_mesh_buffers=true
+	CFG
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|BLAS that is not valid|Acceleration structure build failed'
+	launch_watched 400 200 "$OUT/smoke_cages_released.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 \
+		xvfb-run -a "$GODOT" --path "$d" --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 320x180 -- \
+		--mode=cage --frames=190 --away=70 --mm=60 --loose=10; rc=$?
+	if [ $rc -eq 0 ] && grep -q "^CAGE_BENCH" "$OUT/smoke_cages_released.log"; then
+		result PASS "smoke cages with released mesh buffers"
+	else
+		result FAIL "smoke cages with released mesh buffers (rc=$rc; see $OUT/smoke_cages_released.log)"
 	fi
 fi
 
@@ -1079,6 +1101,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 			kept) echo "--scene=rest --keep=$2" ;; # What a blade's record keeps for its hits.
 			parts) echo "--scene=parts --slots=$2 --plants=$2" ;;
 			fall) echo "--scene=moving --fall --motion --groups=16 --gpu-records=$2" ;;
+			streamed) echo "--scene=stream --slots=$2" ;; # Every slot written again and compared, which spoils the counts of stream.
 			*) echo "--scene=$1 --slots=$2" ;;
 		esac
 	}
@@ -1091,9 +1114,9 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 	disown $memory_pid # Not one of the launches counted and waited for below.
 	p_fail=""
 	for slots in off on; do
-		for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views; do
+		for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views stream streamed; do
 			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
-			validate=0; [[ $scene =~ ^(lods|shaped)$ ]] && [ $slots = on ] && validate=1
+			validate=0; [[ $scene =~ ^(lods|shaped|streamed)$ ]] && [ $slots = on ] && validate=1
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
 			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_PERSISTENT_VALIDATE=$validate BERLENGA_CAGE_JOBS_VALIDATE=1 BERLENGA_TLAS_CPU_STATS=10 RT_MEM_STATS=20 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
@@ -1102,7 +1125,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 	done
 	kill $memory_pid
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views; do
+	for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views stream streamed; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"
@@ -1126,16 +1149,28 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 		if [ $scene = fall ] && ! grep '^RT_TLAS_ROWS persistent=' "$OUT/smoke_persistent_fall_on.log" | tail -1 | grep -qE 'cpu_copies_by_reason other=0 .*moving=0 '; then
 			p_fail="$p_fail fall:copies entered by the CPU"
 		fi
+		if [ $scene = stream ]; then
+			# Plots come and go each frame: the slots take places given up, and send the record jobs that changed, not all.
+			sent=$(grep -oE 'rt_mm_jobs_kept=[0-9]+ rt_mm_jobs_sent=[0-9]+ ' "$OUT/smoke_persistent_stream_on.log" | tail -1)
+			echo "$sent" | awk -F'[= ]' '{ ok = $2 > 0 && $4 > 0 && $4 * 4 < $2 } END { exit !ok }' || p_fail="$p_fail stream:all record jobs sent again"
+			grep -qE '^PERSISTENT_MM stream .*rt_slot_entries_reused=[1-9]' "$OUT/smoke_persistent_stream_on.log" || p_fail="$p_fail stream:no freed place used again"
+		fi
 		if [[ $scene =~ ^(rest|walk|cut|views)$ ]]; then
 			px=$(echo "$line" | grep -oE '[0-9]+$')
 			[ -n "$px" ] && [ "$px" -le 16 ] && grep -qE '^RT_GRASS_PATCHES a frame: tiles [1-9]' "$OUT/smoke_persistent_${scene}_on.log" && continue
+		fi
+		if [[ $scene =~ ^stream(ed)?$ ]]; then
+			# The structure's entries lie in another order with slots than without, probably why one pixel of 28,800 rounds one step apart
+			# in Mesa 25's lavapipe, also on builds before the freed places were used again (28 Dec).
+			px=$(echo "$line" | grep -oE '[0-9]+$')
+			[ -n "$px" ] && [ "$px" -le 4 ] && grep -qE '^PERSISTENT_MM stream largest_step=[01]$' "$OUT/smoke_persistent_${scene}_on.log" && continue
 		fi
 		echo "$line" | grep -q 'differing_pixels=0$' || p_fail="$p_fail $scene:$(echo "${line:-no still}" | grep -oE 'differing_pixels=[0-9]+|no still')"
 	done
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
 	else
-		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, both in one MultiMesh, copies without instance data, mesh parts, meshes with levels of detail, captured meshes, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, both in one MultiMesh, copies without instance data, mesh parts, meshes with levels of detail, captured meshes, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; plots that come and go each frame: freed places used again; no errors)"
 	fi
 fi
 
@@ -1191,18 +1226,18 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "
 	echo "== smoke: normals drawn with the depth or after it (lavapipe)"
 	BAD_ND='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
 	nd_fail=""
-	for extra in "" "--msaa"; do
+	for extra in "" "--msaa" "--ssao"; do
 		log="$OUT/smoke_normals_after_depth$extra.log"
 		launch_watched 300 200 "$log" "$BAD_ND" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/normals_after_depth --rendering-driver vulkan --resolution 320x180 -- $extra
 		rc=$?
-		if [ $rc -ne 0 ] || grep -qE "$BAD_ND" "$log" || ! grep -q '^NORMALS_AFTER_DEPTH done same=true' "$log"; then
-			grep -E "$BAD_ND|NORMALS_AFTER_DEPTH" "$log" | head -8; nd_fail="$nd_fail normals_after_depth$extra(rc=$rc)"
+		if [ $rc -ne 0 ] || grep -qE "$BAD_ND" "$log" || ! grep -qE '^(NORMALS_AFTER_DEPTH|SSAO_NORMALS) done same=true' "$log"; then
+			grep -E "$BAD_ND|NORMALS_AFTER_DEPTH|SSAO_NORMALS" "$log" | head -8; nd_fail="$nd_fail normals_after_depth$extra(rc=$rc)"
 		fi
 	done
 	if [ -n "$nd_fail" ]; then
 		result FAIL "smoke normals after depth:$nd_fail (see $OUT/smoke_normals_after_depth*.log)"
 	else
-		result PASS "smoke normals after depth (same normals and picture as with the depth)"
+		result PASS "smoke normals after depth (same normals and picture as with the depth; ambient occlusion alone draws none)"
 	fi
 fi
 
@@ -1538,6 +1573,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	BENCH_TEST="--test --pt --wide --materials=40" run_suite material_updates_pt MATERIALS docs/bench/material_updates 1
 	# A drawn material given another shader during play: no long frame, and no frame with a wrong picture.
 	run_suite shader_replacement SHADERSWAP docs/bench/shader_replacement 1
+	# Particles stay in the picture when a temporal upscaler starts (28 Dec).
+	BENCH_ENGINE="--rendering-method mobile" run_suite particles_upscaler PARTUPSCALE docs/bench/particles_upscaler 1
 	# Meshes made on 32 worker threads at once, whatever this machine has (a plant set loading from the world cache):
 	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
 	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1

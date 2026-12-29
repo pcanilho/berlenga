@@ -9,6 +9,9 @@ extends Node3D
 #   --own=1            the water as a shader of its own (ABSORPTION, SCATTERING), as the river and the sea are
 #   --bounces=N        surface bounces (3, the default of Environment), --segments=N  rendering/pathtracing/transmission_bounces (4)
 #   --frames=N         frames averaged (32) of --spp=N samples (4)
+#   --caustics=1       the sun's caustics on the bed (off by default), --cache=1  the radiance cache (off)
+#   --cache-under-caustics=0  the cache answers no hit that caustics light (rendering/pathtracing/radiance_cache_under_caustics)
+#   --settle=N         frames before the first one counted (12)
 #   --out=FILE         the average and each value's variance between frames, raw 32 bit floats, RGB (water_scatter.bin)
 # BERLENGA_MEDIUM_MAX_SCATTER: rendering/pathtracing/medium_max_scatter_events for this launch, -1 is no limit. A reference is
 # no limit with --bounces=8 --segments=8. compare.py holds one output against another. BERLENGA_PT_LEAF_COUNT=N prints the
@@ -39,6 +42,9 @@ var segments := 4
 var frames := 32
 var spp := 4
 var out := "water_scatter.bin"
+var settle := 12
+var caustics := false
+var cache := false
 
 
 func _ready() -> void:
@@ -54,9 +60,13 @@ func _ready() -> void:
 			"frames": frames = int(kv[1])
 			"spp": spp = int(kv[1])
 			"out": out = kv[1]
+			"settle": settle = int(kv[1])
+			"caustics": caustics = kv[1] == "1"
+			"cache": cache = kv[1] == "1"
+			"cache-under-caustics": ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_under_caustics", kv[1] == "1")
 	ProjectSettings.set_setting("rendering/pathtracing/transmission_bounces", segments)
-	ProjectSettings.set_setting("rendering/pathtracing/radiance_cache", false)
-	ProjectSettings.set_setting("rendering/pathtracing/caustics", false)
+	ProjectSettings.set_setting("rendering/pathtracing/radiance_cache", cache)
+	ProjectSettings.set_setting("rendering/pathtracing/caustics", caustics)
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = Sky.new()
@@ -156,7 +166,7 @@ func _mesh(p_mesh: PrimitiveMesh, p_at: Vector3, p_color: Color) -> void:
 
 func _run() -> void:
 	get_viewport().use_hdr_2d = true # the picture in linear half floats
-	for i in 12:
+	for i in settle:
 		await RenderingServer.frame_post_draw
 	var sum := PackedFloat32Array()
 	var squares := PackedFloat32Array()

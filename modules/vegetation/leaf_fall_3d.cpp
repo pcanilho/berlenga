@@ -18,6 +18,7 @@
 
 #include "leaf_fall_3d.h"
 
+#include "drawn_bounds.h"
 #include "plant_generator.h"
 #include "tree_generator.h"
 #include "vegetation_field_3d.h"
@@ -1321,8 +1322,6 @@ void LeafFall3D::_rebuild_draws() {
 		mi->set_as_top_level(true);
 		add_child(mi, false, INTERNAL_MODE_FRONT);
 		mi->set_global_transform(Transform3D());
-		// The leaves cover the whole range round the camera.
-		mi->set_custom_aabb(AABB(Vector3(-1e5, -1e4, -1e5), Vector3(2e5, 2e4, 2e5)));
 		draws.push_back(mi);
 		multimeshes.push_back(mm);
 	}
@@ -1575,8 +1574,7 @@ void LeafFall3D::_upload_places(uint32_t p_chunk, UploadPass *p_pass) {
 		}
 		if (!drawn) {
 			// A gap, or a leaf left out: too small to draw. Not zero, which a ray tracing instance cannot be.
-			const float tiny = 1e-4f;
-			o[0] = o[5] = o[10] = tiny;
+			o[0] = o[5] = o[10] = LEFT_OUT_SCALE;
 			o[1] = o[2] = o[4] = o[6] = o[8] = o[9] = 0.0f;
 			continue;
 		}
@@ -1696,6 +1694,11 @@ void LeafFall3D::_upload() {
 		}
 		if (count > 0) {
 			RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[k]->get_rid(), upload_buffers[k]);
+			AABB bounds;
+			const Ref<Mesh> mesh = multimeshes[k]->get_mesh(); // None for a plant without leaves.
+			if (mesh.is_valid() && drawn_bounds(upload_buffers[k].ptr(), count, mesh->get_aabb(), bounds) && bounds != draws[k]->get_custom_aabb()) {
+				draws[k]->set_custom_aabb(bounds);
+			}
 		}
 		if (multimeshes[k]->get_visible_instance_count() != count) {
 			multimeshes[k]->set_visible_instance_count(count);

@@ -324,6 +324,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_depth_texture = gen_code.uses_depth_texture || uses_scene_depth;
 	uses_normal_texture = gen_code.uses_normal_roughness_texture;
 	uses_vertex_time = gen_code.uses_vertex_time;
+	uses_vertex_previous_frame = gen_code.uses_vertex_previous_frame;
 	uses_fragment_time = gen_code.uses_fragment_time;
 	set_shadow_inputs(gen_code, code, !mesh_cull_safe, (uses_discard && !discard_only_camera_cutout) || uses_alpha_clip || uses_alpha);
 	if (declares_displacement_max) {
@@ -1858,6 +1859,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "FS_FRAG_COORD";
+		actions.renames["DITHER_COORD"] = "dither_coord(FS_FRAG_COORD.xy, scene_data.dither_origin)"; // The drawn view's (single-pass cascades).
 		actions.renames["FRONT_FACING"] = "gl_FrontFacing";
 		actions.renames["NORMAL_MAP"] = "normal_map";
 		actions.renames["NORMAL_MAP_DEPTH"] = "normal_map_depth";
@@ -2087,6 +2089,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		resolve_actions.suppress_varying_io = true;
 		resolve_actions.emit_varying_resolve_macros = true;
 		resolve_actions.renames["FRAGCOORD"] = "vs_frag_coord";
+		resolve_actions.renames["DITHER_COORD"] = "vs_frag_coord.xy";
 		resolve_actions.renames["FRONT_FACING"] = "vs_front_facing";
 		visibility_resolve_compiler.initialize(resolve_actions);
 

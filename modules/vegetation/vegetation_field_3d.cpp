@@ -10096,6 +10096,29 @@ PackedVector3Array VegetationField3D::get_placements(int p_species) const {
 	return res;
 }
 
+void VegetationField3D::add_child_notify(Node *p_child) {
+	Node3D::add_child_notify(p_child);
+	MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(p_child);
+	if (!mmi) {
+		return;
+	}
+	const Ref<MultiMesh> mm = mmi->get_multimesh();
+	Ref<Mesh> mesh = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
+	if (mesh.is_valid() && mesh->has_meta(SNAME("impostor_of"))) {
+		mesh = mesh->get_meta(SNAME("impostor_of")); // Its cell is given the tree itself where impostors are traced.
+	}
+	if (mesh.is_null() || mesh->has_meta(SNAME("tree_colliders"))) {
+		trunk_cells.push_back(mmi);
+	}
+}
+
+void VegetationField3D::remove_child_notify(Node *p_child) {
+	Node3D::remove_child_notify(p_child);
+	if (MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(p_child)) {
+		trunk_cells.erase(mmi);
+	}
+}
+
 // The trunks of the placed trees within p_radius of p_center, for close-up bark (tree_bark_detail): read back from
 // the drawn cells, whose meshes carry TreeGenerator's tree_colliders (capsules a, b, radius, bone, mesh-local). Each
 // tree once, however many cells or passes draw it. The trunk is the chain of capsules from the first, up to
@@ -10120,9 +10143,11 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 	}
 	HashSet<Vector3i> seen;
 	const float r2 = p_radius * p_radius;
-	for (int c = 0; c < get_child_count(true); c++) {
-		const MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(get_child(c, true));
-		if (!mmi || mmi->get_multimesh().is_null()) {
+	perf_feature_add(PERF_TRUNK_SEARCHES, 1);
+	perf_feature_add(PERF_TRUNK_CELLS_ASKED, trunk_cells.size());
+	perf_feature_add(PERF_TRUNK_CELLS_PASSED, get_child_count(true) - int(trunk_cells.size()));
+	for (const MultiMeshInstance3D *mmi : trunk_cells) {
+		if (mmi->get_multimesh().is_null()) {
 			continue;
 		}
 		const Ref<MultiMesh> mm = mmi->get_multimesh();

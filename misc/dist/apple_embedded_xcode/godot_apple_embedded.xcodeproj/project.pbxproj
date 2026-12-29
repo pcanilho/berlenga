@@ -266,7 +266,9 @@
 				"LD_CLASSIC_1500" = "-ld_classic";
 				"LD_CLASSIC_1501" = "-ld_classic";
 				"LD_CLASSIC_1510" = "-ld_classic";
-				OTHER_LDFLAGS = "$(LD_CLASSIC_$(XCODE_VERSION_ACTUAL)) $linker_flags";
+				"METALFX_LDFLAGS[sdk=iphoneos*]" = "-weak_framework MetalFX";
+				"METALFX_LDFLAGS[sdk=xros*]" = "-weak_framework MetalFX";
+				OTHER_LDFLAGS = "$(LD_CLASSIC_$(XCODE_VERSION_ACTUAL)) $(METALFX_LDFLAGS) $linker_flags";
 				SDKROOT = $sdkroot;
 				TARGETED_DEVICE_FAMILY = "$targeted_device_family";
 			};
@@ -307,7 +309,9 @@
 				"LD_CLASSIC_1500" = "-ld_classic";
 				"LD_CLASSIC_1501" = "-ld_classic";
 				"LD_CLASSIC_1510" = "-ld_classic";
-				OTHER_LDFLAGS = "$(LD_CLASSIC_$(XCODE_VERSION_ACTUAL)) $linker_flags";
+				"METALFX_LDFLAGS[sdk=iphoneos*]" = "-weak_framework MetalFX";
+				"METALFX_LDFLAGS[sdk=xros*]" = "-weak_framework MetalFX";
+				OTHER_LDFLAGS = "$(LD_CLASSIC_$(XCODE_VERSION_ACTUAL)) $(METALFX_LDFLAGS) $linker_flags";
 				SDKROOT = $sdkroot;
 				TARGETED_DEVICE_FAMILY = "$targeted_device_family";
 				VALIDATE_PRODUCT = YES;

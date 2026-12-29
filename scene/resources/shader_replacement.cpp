@@ -26,6 +26,8 @@
 #include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_server.h"
 
+LocalVector<Ref<ShaderReplacement>> ShaderReplacement::running;
+BinaryMutex ShaderReplacement::running_mutex;
 SafeFlag ShaderReplacement::closing;
 SafeNumeric<uint32_t> ShaderReplacement::in_flight;
 
@@ -56,6 +58,10 @@ void ShaderReplacement::start(const Callable &p_ready) {
 	pending = true;
 	rendering_shader_replacements_pending.increment(); // The picture is not final until the switch.
 	in_flight.increment();
+	{
+		MutexLock lock(running_mutex);
+		running.push_back(Ref<ShaderReplacement>(this));
+	}
 	task = WorkerThreadPool::get_singleton()->add_template_task(this, &ShaderReplacement::_run, Ref<ShaderReplacement>(this), false, SNAME("ShaderReplacement"));
 }
 
@@ -78,14 +84,16 @@ void ShaderReplacement::_compiled(const Ref<ShaderReplacement> &p_self) {
 	in_flight.decrement();
 	if (closing.is_set()) {
 		cancel();
+		_over();
+		return;
 	}
-	if (!pending) {
-		return; // Cancelled.
-	}
+	// Cancelled or not: a cancelled one waits here for its compiles, and asks for no pipelines (nothing to replace).
 	RenderingServer *rs = RenderingServer::get_singleton();
 	waiting = items.size();
 	for (const Item &item : items) {
-		if (item.mesh.is_valid()) {
+		if (!pending) {
+			rs->shader_prepare_replacement(item.shader->get_rid(), RID(), callable_mp(this, &ShaderReplacement::_item_ready));
+		} else if (item.mesh.is_valid()) {
 			rs->shader_prepare_for_mesh(item.shader->get_rid(), item.mesh->get_rid(), item.traced, callable_mp(this, &ShaderReplacement::_item_ready));
 		} else {
 			rs->shader_prepare_replacement(item.shader->get_rid(), item.replaced, callable_mp(this, &ShaderReplacement::_item_ready));
@@ -98,13 +106,25 @@ void ShaderReplacement::_compiled(const Ref<ShaderReplacement> &p_self) {
 }
 
 void ShaderReplacement::_item_ready() {
-	if (!pending || --waiting > 0) {
+	if (--waiting > 0) {
 		return;
 	}
 	const Ref<ShaderReplacement> self(this); // The owner may let go of it in its callback.
+	_over();
+	const bool wanted = pending && get_reference_count() > 1;
 	const Callable callback = ready;
 	cancel();
-	callback.call();
+	if (wanted) {
+		callback.call();
+	}
+}
+
+void ShaderReplacement::_over() {
+	MutexLock lock(running_mutex); // The caller holds a reference, so this frees nothing.
+	const int64_t index = running.find(Ref<ShaderReplacement>(this));
+	if (index >= 0) {
+		running.remove_at_unordered(index);
+	}
 }
 
 void ShaderReplacement::cancel() {
@@ -112,6 +132,7 @@ void ShaderReplacement::cancel() {
 		return;
 	}
 	pending = false;
+	ready = Callable();
 	rendering_shader_replacements_pending.decrement();
 }
 
@@ -129,6 +150,15 @@ void ShaderReplacement::finish() {
 			OS::get_singleton()->delay_usec(500);
 		}
 	}
+	LocalVector<Ref<ShaderReplacement>> left;
+	{
+		MutexLock lock(running_mutex);
+		SWAP(left, running);
+	}
+	for (const Ref<ShaderReplacement> &replacement : left) {
+		replacement->cancel();
+	}
+	// Freeing them may wait here.
 }
 
 ShaderReplacement::~ShaderReplacement() {

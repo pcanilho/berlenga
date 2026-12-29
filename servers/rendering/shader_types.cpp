@@ -274,6 +274,9 @@ ShaderTypes::ShaderTypes() {
 	// (path tracer). Reuse it for several choices by rescaling (Pharr et al. 2024, eq. 6).
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["STOCHASTIC_RANDOM"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["FRAGCOORD"] = constt(ShaderLanguage::TYPE_VEC4);
+	// What a dither goes by: FRAGCOORD.xy, and in a shadow pass the light's own texel, which stays in place when the caster
+	// goes between the shadow atlas and a kept layer (FRAGCOORD is the target's pixel there, so its dots would shift).
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["DITHER_COORD"] = constt(ShaderLanguage::TYPE_VEC2);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["FRONT_FACING"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["NORMAL"] = ShaderLanguage::TYPE_VEC3;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["TANGENT"] = ShaderLanguage::TYPE_VEC3;
