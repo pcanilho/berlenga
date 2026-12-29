@@ -543,6 +543,43 @@ time only ranks them):
 At 8 the outline, the mass and the locks are the same and the thin strands over the brow are fewer. At 3 they clump into
 bars. The guides solve in full at any count, so the hair moves the same.
 
+### Light per strand point
+
+`physics/physx_3d/hair/light_per_point` (on for phones, Mobile renderer, hair with `hair_shading`) works the sun's and
+the sky's light out once per strand point, in vertex(), and each pixel only interpolates it. A pixel under the hair is
+drawn by many strands (above), and each of them ran the whole lighting: the three lobes, the shadow map, the sky map. The
+points of a strand are closer together than the light changes. Indiana Jones and the Great Circle does the same for its
+software-drawn strands ("Strand Hair in IJGC", SIGGRAPH 2025, Advances in Real-Time Rendering).
+
+Lamps stay per pixel: they are near, and their loops leave the shader when none reaches the hair.
+
+- **Engine** (`render_mode sun_and_sky_in_vertex`, for any spatial shader): vertex() asks for the light with
+  `vertex_sun_direction()`, `vertex_sun_light(world_position)` (energy, shadow map, clouds and smoke included),
+  `vertex_sky_light(world_position, normal)` and `vertex_sky_reflection(world_position, direction, roughness)`, all in
+  world space, and hands the result to fragment(), which writes it to EMISSION (with this mode EMISSION is taken as
+  already exposed). The fragment stage then leaves the first directional light and the sky out. A second directional light
+  stays per pixel. Where a lightmap, SDFGI, a reflection probe or ambient occlusion changes the sky's light at each pixel,
+  the sky functions return zero and the fragment stage keeps it. The other renderers light per pixel: there the functions
+  return zero and the mode does nothing.
+- **Shadow edges** run along the strands over one segment instead of one pixel: the only difference to see.
+
+Arm's offline compiler (malioc 2026.7), the hair's colour pass with sun, sky and fog, per pixel:
+
+| | arithmetic, Mali-G68 | arithmetic, Immortalis-G925 | load/store, G925 | registers |
+|---|---|---|---|---|
+| per pixel | 22.1 | 9.6 | 15 | 64 (half the threads) |
+| per strand point | 1.5 | 0.7 | 1 | 27 (all threads) |
+
+The vertex stage grows from about 11 to 30 arithmetic cycles (G68, all paths added up): the trade pays while a segment covers
+more than a few pixels. No phone time yet. In the Harbour demo's giant (2,650 strands of 13 points) on lavapipe, two
+runs: the hair's share of the frame went from 94 to 37 ms and from 88 to 24 ms.
+
+Test: `docs/bench/hair_point_light` (`--test`), the same hair both ways under nine sets of lights: less than 1 level of
+255 apart on average over the hair.
+
+The strands' raster normal now faces the viewer. It faced away, so hair took the sky's light from behind it: in shade it was
+lit by the horizon it stands against.
+
 ## Stage 2g: body collision (signed distance field)
 
 Spheres fit a skull well and shoulders, collars and backs badly. What engines do:
