@@ -7842,7 +7842,7 @@
     "SCALING_3D_MODE_METALFX_TEMPORAL"
    ],
    "note": "",
-   "what": "GSR 2 on any GPU and MetalFX on Macs and iPhones gather the detail of several frames, so fine shapes crawl less than under GSR 1 and FSR 1. Dynamic resolution works with both. A material that a uniform moves gives last frame's value where `PREVIOUS_FRAME` is true, so it leaves no trail.",
+   "what": "GSR 2, and MetalFX on Macs and iPhones, gather the detail of several frames, so fine shapes crawl less than under GSR 1 and FSR 1. Dynamic resolution works with both. GSR 2 draws a black picture on Android phones for now: use GSR 1 or FSR 1 there. A material that a uniform moves gives last frame's value where `PREVIOUS_FRAME` is true, so it leaves no trail.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7954,6 +7954,15 @@
    "topic": ""
   },
   {
+   "name": "Settings that change without a freeze",
+   "settings": [],
+   "note": "Mobile",
+   "what": "turning on MSAA, a compositor effect, glow or ambient occlusion keeps the old picture until the pipelines for the new one are compiled.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
    "name": "Pipeline cache by shader",
    "settings": [
     "rendering/rendering_device/pipeline_cache/max_size_mb"
@@ -8031,6 +8040,20 @@
    ],
    "note": "",
    "what": "on Forward+ and Mobile, wind, snow and burn are worked out once a frame for each plant or grass blade, which then draws without the per-vertex wind code.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Smoke at half resolution on Mobile",
+   "settings": [
+    "BaseMaterial3D.half_resolution",
+    "SmokeMaterial3D.half_resolution",
+    "render_mode half_resolution",
+    "rendering/shading/half_resolution/enabled"
+   ],
+   "note": "",
+   "what": "soft blended surfaces that ask for it, such as smoke, dust, mist and fire, are shaded at half the pixels each way and laid over the picture with their edges kept. Frames without them pay nothing.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -8130,6 +8153,18 @@
    ],
    "note": "",
    "what": "a slow frame no longer runs many steps to show the last one. The tick rate drops, and comes back once frames are fast.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
+   "name": "Gas without a stutter",
+   "settings": [
+    "physics/physx_3d/flow/background_pipelines",
+    "PhysXFlow3D.prepare_pipelines()"
+   ],
+   "note": "",
+   "what": "the compute pipelines of smoke and fire are made on worker threads once a flow is in the scene, and loading screens wait for them, as for the shaders of any GPU particles.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""

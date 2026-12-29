@@ -543,6 +543,7 @@
 "quality-and-performance#shader-list-for-exports": "YYYN",
 "quality-and-performance#iphone-shaders-baked-anywhere": "NYYN",
 "quality-and-performance#shaders-that-change-without-a-freeze": "YYYN",
+"quality-and-performance#settings-that-change-without-a-freeze": "????",
 "quality-and-performance#pipeline-cache-by-shader": "YYYN",
 "quality-and-performance#video-memory-by-size": "YYYN",
 "quality-and-performance#active-particles": "YYYN",
@@ -550,6 +551,7 @@
 "quality-and-performance#reflection-probes-by-face": "NYNN",
 "quality-and-performance#cached-particle-height-fields": "YYYN",
 "quality-and-performance#leaner-plant-draws": "NYYN",
+"quality-and-performance#smoke-at-half-resolution-on-mobile": "??YN",
 "quality-and-performance#empty-effect-maps-skipped": "YYYN",
 "quality-and-performance#motion-vectors-in-the-colour-pass": "NYNN",
 "physics#path-traced-smoke-and-fire": "YNNN",
@@ -558,6 +560,7 @@
 "physics#gas-steps-by-need": "YYYN",
 "physics#smoke-without-flow": "NYYY",
 "physics#fewer-physics-steps-while-frames-are-slow": "YYYY",
+"physics#gas-without-a-stutter": "????",
 "physics#phone-limits-for-gas": "YYYN",
 "physics#gas-at-half-resolution-on-phones": "YYYY",
 "physics#cloth-without-waiting": "YYYY",
@@ -4459,6 +4462,13 @@
 "name": "Leaner plant draws",
 "id": "leaner-plant-draws",
 "r": "NYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Smoke at half resolution on Mobile",
+"id": "smoke-at-half-resolution-on-mobile",
+"r": "??YN"
 },
 {
 "page": "quality-and-performance",
