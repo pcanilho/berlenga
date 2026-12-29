@@ -543,7 +543,7 @@
 "quality-and-performance#shader-list-for-exports": "YYYN",
 "quality-and-performance#iphone-shaders-baked-anywhere": "NYYN",
 "quality-and-performance#shaders-that-change-without-a-freeze": "YYYN",
-"quality-and-performance#settings-that-change-without-a-freeze": "????",
+"quality-and-performance#settings-that-change-without-a-freeze": "NNYN",
 "quality-and-performance#pipeline-cache-by-shader": "YYYN",
 "quality-and-performance#video-memory-by-size": "YYYN",
 "quality-and-performance#active-particles": "YYYN",
@@ -551,7 +551,7 @@
 "quality-and-performance#reflection-probes-by-face": "NYNN",
 "quality-and-performance#cached-particle-height-fields": "YYYN",
 "quality-and-performance#leaner-plant-draws": "NYYN",
-"quality-and-performance#smoke-at-half-resolution-on-mobile": "??YN",
+"quality-and-performance#smoke-at-half-resolution-on-mobile": "NNYN",
 "quality-and-performance#empty-effect-maps-skipped": "YYYN",
 "quality-and-performance#motion-vectors-in-the-colour-pass": "NYNN",
 "physics#path-traced-smoke-and-fire": "YNNN",
@@ -560,9 +560,9 @@
 "physics#gas-steps-by-need": "YYYN",
 "physics#smoke-without-flow": "NYYY",
 "physics#fewer-physics-steps-while-frames-are-slow": "YYYY",
-"physics#gas-without-a-stutter": "????",
+"physics#gas-without-a-stutter": "YYYN",
 "physics#phone-limits-for-gas": "YYYN",
-"physics#gas-at-half-resolution-on-phones": "YYYY",
+"physics#gas-at-half-resolution-on-phones": "NNYN",
 "physics#cloth-without-waiting": "YYYY",
 "physics#gas-pushes-bodies": "YYYN",
 "physics#spreading-fire": "YYYN",
@@ -4417,6 +4417,13 @@
 {
 "page": "quality-and-performance",
 "title": "Quality and performance",
+"name": "Settings that change without a freeze",
+"id": "settings-that-change-without-a-freeze",
+"r": "NNYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
 "name": "Pipeline cache by shader",
 "id": "pipeline-cache-by-shader",
 "r": "YYYN"
@@ -4468,7 +4475,7 @@
 "title": "Quality and performance",
 "name": "Smoke at half resolution on Mobile",
 "id": "smoke-at-half-resolution-on-mobile",
-"r": "??YN"
+"r": "NNYN"
 },
 {
 "page": "quality-and-performance",
@@ -4529,6 +4536,13 @@
 {
 "page": "physics",
 "title": "Physics (PhysX 5)",
+"name": "Gas without a stutter",
+"id": "gas-without-a-stutter",
+"r": "YYYN"
+},
+{
+"page": "physics",
+"title": "Physics (PhysX 5)",
 "name": "Phone limits for gas",
 "id": "phone-limits-for-gas",
 "r": "YYYN"
@@ -4538,7 +4552,7 @@
 "title": "Physics (PhysX 5)",
 "name": "Gas at half resolution on phones",
 "id": "gas-at-half-resolution-on-phones",
-"r": "YYYY"
+"r": "NNYN"
 },
 {
 "page": "physics",

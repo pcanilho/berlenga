@@ -1,5 +1,9 @@
 {
 "characters#animated-crowds": "YYYY",
+"quality-and-performance#settings-that-change-without-a-freeze": "NNYN",
+"quality-and-performance#smoke-at-half-resolution-on-mobile": "NNYN",
+"physics#gas-without-a-stutter": "YYYN",
+"physics#gas-at-half-resolution-on-phones": "NNYN",
 "sky-and-clouds#clouds-on-the-compatibility-renderer": "NNNY",
 "characters#far-crowd-figures-as-cards": "NYYY",
 "characters#own-shader-on-crowd-cards": "NYYY",
