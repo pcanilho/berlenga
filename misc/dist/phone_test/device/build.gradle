@@ -1,0 +1,30 @@
+// This file is part of Berlenga. Licensed under the Mozilla Public License 2.0 (see COPYRIGHT.txt).
+//
+// The test app that starts an exported scene on a phone in a device lab (tools/phone_test.sh device-test). Only its
+// androidTest half is used: the app it tests is the export, which has the same package name and signature.
+plugins {
+    id "com.android.application" version "8.6.1"
+}
+
+android {
+    namespace "dev.berlenga.phonetest"
+    compileSdk 36
+    buildToolsVersion "36.1.0"
+
+    defaultConfig {
+        applicationId "dev.berlenga.phonetest"
+        minSdk 29
+        targetSdk 36
+        testApplicationId "dev.berlenga.phonetest.test"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    androidTestImplementation "androidx.test:runner:1.7.0"
+    androidTestImplementation "junit:junit:4.13.2"
+}
