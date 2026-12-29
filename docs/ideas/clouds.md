@@ -2656,7 +2656,7 @@ kinds of cloud are late. `get_rendering_not_ready_reasons()` reports the compile
 ### Clear air in a small loop (29 Dec)
 
 With clouds in view the half resolution march takes 43 ms of a Galaxy S25's GPU a frame. Halving the long steps takes it to 26,
-while leaving out 5 in 10 of the shader's instructions, none of them in the march's loop, takes it to 41 only. So the time goes
+while leaving out about half of the shader's instructions, few of them in the march's loop, takes it from 46 to 41 only. So the time goes
 with the turns of the loop, and each turn runs the whole density: far more code than the 16 KB cache holds, fetched again each
 turn, for every pixel of a group as long as one of them needs it. Most turns are long steps through clear air.
 
@@ -2674,3 +2674,6 @@ storms, lake bands, fractus and effectors, whose clouds reach out of their cells
 | density reads a pixel, lighting included | 57.6 | 31.1 |
 
 Not timed on a phone yet, and on the CPU no faster.
+
+The picture with the loop against without, settled, two launches: 54.8 dB at cover 0.45, 56.2 at 0.2, 48.4 at 0.7, 45.4 at 0.9.
+Two launches of the old march differ as much (48.6 and 45.7 at 0.7 and 0.9): the maps bake on worker threads.
