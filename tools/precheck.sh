@@ -24,8 +24,8 @@
 #                       launch of docs/bench/geometry_streaming with the streaming self-tests (residency, CLAS pool,
 #                       GPU page CLAS records), failing on any error they report; then two of docs/bench/cluster_lod
 #                       with BERLENGA_CLUSTER_DRY_RUN=1 (path traced pages, hit streaming, quantized positions and
-#                       both pools, without the cluster extension; tools/cluster_dry_run_check.py); then one
-#                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
+#                       both pools, without the cluster extension; tools/cluster_dry_run_check.py) and one of docs/bench/cages
+#                       with released mesh buffers; then one launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
 #                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
 #                       shader, far cascades, fog, a fog volume, MSAA, SSAO, SSAO behind glass, SDFGI), failing on any shader, uniform or render graph error, and on a
@@ -399,6 +399,28 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "
 		echo "$hits"; result FAIL "smoke cluster dry run (rc=$rc_still/$rc_sway; see $OUT/smoke_cluster_dry_*.log)"
 	else
 		result PASS "smoke cluster dry run (path traced pages, hit streaming, both pools)"
+	fi
+
+	echo "== smoke: tet cages nobody traces for a while, with released mesh buffers (lavapipe)"
+	# The cages' piece meshes were streamed, so 60 undrawn frames later their buffers went, and the cages' BLASes with them.
+	d="$OUT/cages_released"
+	rm -rf "$d"; cp -r docs/bench/cages "$d"
+	cat > "$d/override.cfg" <<-CFG
+		[rendering]
+		streaming/geometry_streaming=true
+		streaming/raster_pages=true
+		streaming/geometry_pool_mb=64
+		streaming/geometry_page_cache=""
+		streaming/release_mesh_buffers=true
+	CFG
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|BLAS that is not valid|Acceleration structure build failed'
+	launch_watched 400 200 "$OUT/smoke_cages_released.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 \
+		xvfb-run -a "$GODOT" --path "$d" --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 320x180 -- \
+		--mode=cage --frames=190 --away=70 --mm=60 --loose=10; rc=$?
+	if [ $rc -eq 0 ] && grep -q "^CAGE_BENCH" "$OUT/smoke_cages_released.log"; then
+		result PASS "smoke cages with released mesh buffers"
+	else
+		result FAIL "smoke cages with released mesh buffers (rc=$rc; see $OUT/smoke_cages_released.log)"
 	fi
 fi
 
@@ -1538,6 +1560,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	BENCH_TEST="--test --pt --wide --materials=40" run_suite material_updates_pt MATERIALS docs/bench/material_updates 1
 	# A drawn material given another shader during play: no long frame, and no frame with a wrong picture.
 	run_suite shader_replacement SHADERSWAP docs/bench/shader_replacement 1
+	# Particles stay in the picture when a temporal upscaler starts (28 Dec).
+	BENCH_ENGINE="--rendering-method mobile" run_suite particles_upscaler PARTUPSCALE docs/bench/particles_upscaler 1
 	# Meshes made on 32 worker threads at once, whatever this machine has (a plant set loading from the world cache):
 	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
 	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1

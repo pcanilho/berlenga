@@ -244,6 +244,7 @@ private:
 	// No source and no block: the grid neither steps nor draws until a source comes back (an old plume, faded,
 	// cost a full step and draw every frame: seconds a frame on a software GPU).
 	SafeFlag idle;
+	SafeFlag hidden; // not visible in the tree: nothing draws it, whether or not it still steps
 	uint64_t stat_render_calls = 0;
 	uint64_t stat_render_outputs = 0;
 	int64_t stat_readback_bytes = 0;
@@ -517,6 +518,7 @@ public:
 
 	// From PhysXFlowRenderEffect, on the render thread.
 	Vector3 get_draw_center() const { return draw_center; }
+	bool is_drawing_hidden() const { return hidden.is_set(); }
 	// p_lights / p_shadow_atlas: the frame's light instances and shadow atlas
 	// (RenderDataRD), for the scattering pass's shadows. An XR camera's eyes are
 	// drawn one after another in one Flow frame: p_first_view / p_last_view.

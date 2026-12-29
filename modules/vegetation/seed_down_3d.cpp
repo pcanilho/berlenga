@@ -18,6 +18,7 @@
 
 #include "seed_down_3d.h"
 
+#include "drawn_bounds.h"
 #include "plant_generator.h"
 #include "plant_species.h"
 #include "vegetation_field_3d.h"
@@ -576,7 +577,6 @@ void SeedDown3D::_ensure_draws() {
 		mi->set_as_top_level(true);
 		add_child(mi, false, INTERNAL_MODE_FRONT);
 		mi->set_global_transform(Transform3D());
-		mi->set_custom_aabb(AABB(Vector3(-1e5, -1e4, -1e5), Vector3(2e5, 2e4, 2e5)));
 		draws[d] = mi;
 		multimeshes[d] = mm;
 	}
@@ -734,7 +734,7 @@ void SeedDown3D::_upload() {
 			}
 			if (!shown) {
 				// A gap, or a seed left out: too small to draw. Not zero, which a ray tracing instance cannot be.
-				b = Basis::from_scale(Vector3(1e-4, 1e-4, 1e-4));
+				b = Basis::from_scale(Vector3(1, 1, 1) * LEFT_OUT_SCALE);
 			}
 			for (int row = 0; row < 3; row++) {
 				for (int column = 0; column < 3; column++) {
@@ -744,6 +744,10 @@ void SeedDown3D::_upload() {
 		}
 		if (count > 0) {
 			RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[d]->get_rid(), upload_buffers[d]);
+			AABB bounds;
+			if (drawn_bounds(upload_buffers[d].ptr(), count, multimeshes[d]->get_mesh()->get_aabb(), bounds) && bounds != draws[d]->get_custom_aabb()) {
+				draws[d]->set_custom_aabb(bounds);
+			}
 		}
 		if (multimeshes[d]->get_visible_instance_count() != count) {
 			multimeshes[d]->set_visible_instance_count(count);

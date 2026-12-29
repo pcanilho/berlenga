@@ -43,6 +43,7 @@
 #include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
+#include "servers/rendering/shader_project_list.h"
 
 #include <cstring>
 
@@ -611,6 +612,15 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 		static const bool compile_log = OS::get_singleton()->has_environment("SHADER_COMPILE_LOG");
 		const uint64_t log_t0 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
 		perf_feature_add(PERF_SHADER_VARIANTS_COMPILED, 1);
+		{
+			// Its own code, without the shader file's: what tells a sea from a wall in a list of scene shaders.
+			const Version *version = p_data.version;
+			int64_t code_size = version->uniforms.length() + version->vertex_globals.length() + version->fragment_globals.length() + version->compute_globals.length();
+			for (const KeyValue<StringName, CharString> &E : version->code_sections) {
+				code_size += E.value.length();
+			}
+			ShaderProjectList::add_compiled(name, p_data.group, p_data.sha1, code_size);
+		}
 		Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
 		Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers, raster_set_layouts);
 		const uint64_t log_t1 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;

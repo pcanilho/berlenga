@@ -261,7 +261,9 @@ private:
 	uint32_t ground_color_hash = 0; // of the values contract_ground_albedo_at() reads
 	void _ground_color_check(bool p_maps);
 
+	void _new_shader();
 	void _queue_update();
+	void _update_queued();
 	void _layer_changed();
 	void _update_params();
 	void _keep_own_shader();
