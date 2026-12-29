@@ -30,22 +30,18 @@
 
 #include "flow_context_rd.h"
 
+#include "flow_pipelines_rd.h"
+
 #include "NvFlowContext.h"
 
-#include "core/io/dir_access.h"
-#include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/string/print_string.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hashfuncs.h"
 #include "core/templates/local_vector.h"
-#include "core/version.h"
-#include "servers/rendering/renderer_rd/shader_rd.h"
 #include "servers/rendering/rendering_device.h"
-#include "servers/rendering/rendering_shader_container.h"
 
-#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 
@@ -119,14 +115,15 @@ struct Pipeline {
 	// grid is made, but a grid only ever runs a fraction of them -- and one
 	// it doesn't run takes about a minute to build on a cold driver cache.
 	// That one is EmitterNanoVdbCS (4.7 MB of SPIR-V), used only by NanoVDB
-	// emitters: a node that adds those should build it in the background
-	// first, or its first frame stalls that long on a new machine.
+	// emitters: a node that adds those should have FlowBackend::list_pipelines()
+	// send one, so that it is made in the background, or its first frame stalls
+	// that long on a new machine.
 	Vector<uint8_t> spirv;
 	bool built = false;
 	RID shader;
 	RID pipeline;
 	uint32_t group_threads = 0; // threads in a workgroup, from the SPIR-V (for Stats::traffic_bytes)
-	bool shared = false; // shader and pipeline belong to shared_pipelines
+	bool shared = false; // shader and pipeline belong to FlowPipelinesRD's table
 };
 
 } // namespace
@@ -134,6 +131,7 @@ struct Pipeline {
 class Callbacks;
 
 struct Context {
+	// Null in a context that only lists (create_listing()): nothing of it reaches a device.
 	RenderingDevice *rd = nullptr;
 	uint64_t frame = 1;
 	uint64_t completed = 0;
@@ -388,12 +386,16 @@ Buffer *buffer_create(Context *c, NvFlowMemoryType p_memory, const NvFlowBufferD
 	if (wants_storage) {
 		b->storage_size = MAX(4u, align_up(p_desc.sizeInBytes, 4));
 		const BitField<RD::StorageBufferUsage> usage = (p_desc.usageFlags & eNvFlowBufferUsage_indirectBuffer) ? RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT : 0;
-		b->storage = c->rd->storage_buffer_create(b->storage_size, {}, usage);
-		c->rd->buffer_clear(b->storage, 0, b->storage_size);
+		if (c->rd != nullptr) {
+			b->storage = c->rd->storage_buffer_create(b->storage_size, {}, usage);
+			c->rd->buffer_clear(b->storage, 0, b->storage_size);
+		}
 	}
 	if (wants_uniform) {
 		b->uniform_size = MAX(16u, align_up(p_desc.sizeInBytes, 16));
-		b->uniform = c->rd->uniform_buffer_create(b->uniform_size);
+		if (c->rd != nullptr) {
+			b->uniform = c->rd->uniform_buffer_create(b->uniform_size);
+		}
 	}
 	if (p_memory != eNvFlowMemoryType_device) {
 		b->shadow.resize(MAX(b->storage_size, b->uniform_size));
@@ -573,6 +575,10 @@ NvFlowBuffer *NV_FLOW_ABI createBufferFromExternalHandle(NvFlowContext *p_contex
 Texture *texture_create(Context *c, const NvFlowTextureDesc &p_desc) {
 	Texture *t = memnew(Texture);
 	t->desc = p_desc;
+	if (c->rd == nullptr) {
+		c->textures.push_back(t);
+		return t;
+	}
 	RD::TextureFormat tf;
 	tf.texture_type = p_desc.textureType == eNvFlowTextureType_1d ? RD::TEXTURE_TYPE_1D : (p_desc.textureType == eNvFlowTextureType_3d ? RD::TEXTURE_TYPE_3D : RD::TEXTURE_TYPE_2D);
 	tf.format = to_rd_format(p_desc.format);
@@ -713,7 +719,9 @@ Sampler *sampler_create(Context *c, const NvFlowSamplerDesc &p_desc) {
 	s.repeat_w = to_rd_repeat(p_desc.addressModeW);
 	s.border_color = RD::SAMPLER_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
 	Sampler *sm = memnew(Sampler);
-	sm->rid = c->rd->sampler_create(s);
+	if (c->rd != nullptr) {
+		sm->rid = c->rd->sampler_create(s);
+	}
 	c->samplers.push_back(sm);
 	return sm;
 }
@@ -732,74 +740,14 @@ void NV_FLOW_ABI destroySampler(NvFlowContext *p_context, NvFlowSampler *p_sampl
 	if (s == c->default_sampler) {
 		return;
 	}
-	c->rd->free_rid(s->rid);
+	if (c->rd != nullptr) {
+		c->rd->free_rid(s->rid);
+	}
 	c->samplers.erase(s);
 	memdelete(s);
 }
 
 /* -------------------------------- pipelines ------------------------------ */
-
-// Turning SPIR-V into a RenderingDevice shader (reflection, and on D3D12 the
-// conversion to DXIL) costs ~15 s for Flow's 120 shaders on every launch, so
-// the compiled result is kept in Godot's own shader cache folder (the editor's
-// .godot/shader_cache, user://shader_cache in a running game; none when the
-// project disables shader caching) -- per graphics API and engine build,
-// keyed by the SPIR-V's hash.
-uint64_t spirv_key(const Vector<uint8_t> &p_spirv) {
-	const uint8_t *bytes = p_spirv.ptr();
-	const int size = p_spirv.size();
-	return ((uint64_t)hash_murmur3_buffer(bytes, size, 0x464c4f57) << 32) | hash_murmur3_buffer(bytes, size, 0x524e4456);
-}
-
-RID shader_from_spirv_cached(Context *c, const Vector<uint8_t> &p_spirv) {
-	const uint8_t *bytes = p_spirv.ptr();
-	const int size = p_spirv.size();
-	const uint64_t key = spirv_key(p_spirv);
-	const String &cache_root = ShaderRD::get_shader_cache_user_dir();
-	// Per engine version and shader container format, not per build: builds
-	// with another container format (a branch that bumped it) keep their own
-	// folder, so alternating between them no longer rejects and rewrites each
-	// other's binaries on every launch.
-	const String dir = cache_root.is_empty() ? String() : cache_root.path_join("physx_flow").path_join(vformat("%s_%s_c%d", c->rd->get_device_api_name().validate_filename().to_lower(), String(VERSION_NUMBER), RenderingShaderContainer::CONTAINER_VERSION));
-	const String path = dir.is_empty() ? String() : dir.path_join(vformat("%016x.cache", key));
-	if (!path.is_empty() && FileAccess::exists(path)) {
-		const Vector<uint8_t> binary = FileAccess::get_file_as_bytes(path);
-		const RID shader = binary.is_empty() ? RID() : c->rd->shader_create_from_bytecode(binary);
-		if (shader.is_valid()) {
-			return shader;
-		}
-	}
-	RD::ShaderStageSPIRVData stage;
-	stage.shader_stage = RD::SHADER_STAGE_COMPUTE;
-	stage.spirv.resize(size);
-	memcpy(stage.spirv.ptrw(), bytes, size);
-	Vector<RD::ShaderStageSPIRVData> stages;
-	stages.push_back(stage);
-	const Vector<uint8_t> binary = c->rd->shader_compile_binary_from_spirv(stages, "NVIDIA Flow");
-	if (binary.is_empty()) {
-		return RID();
-	}
-	if (!dir.is_empty() && DirAccess::make_dir_recursive_absolute(dir) == OK) {
-		Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
-		if (f.is_valid()) {
-			f->store_buffer(binary.ptr(), binary.size());
-		}
-	}
-	return c->rd->shader_create_from_bytecode(binary);
-}
-
-// SHARED PIPELINES: every grid's context asks for the same ~120 pipelines. Built once a process (on the render
-// thread, by SPIR-V hash) and kept until the engine closes, so a second grid, a grid made again after
-// PhysXFlow3D.idle_release, or a scene with fire that is freed and loaded again starts without building them: on the
-// cloud's software Vulkan that first step took over a second.
-struct SharedPipeline {
-	RID shader;
-	RID pipeline;
-};
-HashMap<uint64_t, SharedPipeline> shared_pipelines;
-RenderingDevice *shared_rd = nullptr;
-std::atomic<int> shared_built = 0;
-std::atomic<int> shared_reused = 0;
 
 NvFlowComputePipeline *NV_FLOW_ABI createComputePipeline(NvFlowContext *p_context, const NvFlowComputePipelineDesc *p_desc) {
 	Context *c = ctx(p_context);
@@ -840,27 +788,19 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 	Pipeline *p = reinterpret_cast<Pipeline *>(p_params->pipeline);
 	if (p != nullptr && !p->built) {
 		p->built = true;
-		p->group_threads = spirv_group_threads(p->spirv);
-		const bool share = shared_rd == nullptr || shared_rd == c->rd;
-		const uint64_t key = spirv_key(p->spirv);
-		const SharedPipeline *found = share ? shared_pipelines.getptr(key) : nullptr;
-		if (found != nullptr) {
-			p->shader = found->shader;
-			p->pipeline = found->pipeline;
-			p->shared = true;
-			shared_reused++;
-		} else {
-			p->shader = shader_from_spirv_cached(c, p->spirv);
-			if (p->shader.is_valid()) {
-				p->pipeline = c->rd->compute_pipeline_create(p->shader);
-			}
-			if (share && p->pipeline.is_valid()) {
-				shared_rd = c->rd;
-				shared_pipelines.insert(key, { p->shader, p->pipeline });
-				shared_built++;
-				p->shared = true;
-			}
+		if (c->rd == nullptr) {
+			return; // list_asked() finds it
 		}
+		p->group_threads = spirv_group_threads(p->spirv);
+		p->shared = FlowPipelinesRD::is_shared(c->rd);
+		FlowPipelinesRD::Made made;
+		if (!p->shared) {
+			made = FlowPipelinesRD::make_own(c->rd, p->spirv);
+		} else {
+			FlowPipelinesRD::from_spirv(c->rd, p->spirv, String("Flow ") + (p_params->debugLabel ? String::utf8(p_params->debugLabel) : String("pass")), made);
+		}
+		p->shader = made.shader;
+		p->pipeline = made.pipeline;
 		if (p->pipeline.is_valid()) {
 			c->stats.pipelines++;
 			p->spirv.clear();
@@ -1001,6 +941,9 @@ void NV_FLOW_ABI addPassCopyTexture(NvFlowContext *p_context, const NvFlowPassCo
 	Context *c = ctx(p_context);
 	Texture *src = reinterpret_cast<TextureTransient *>(p_params->src)->texture;
 	Texture *dst = reinterpret_cast<TextureTransient *>(p_params->dst)->texture;
+	if (c->rd == nullptr) {
+		return;
+	}
 	const NvFlowUint3 &so = p_params->srcOffset;
 	const NvFlowUint3 &d = p_params->dstOffset;
 	const NvFlowUint3 &e = p_params->extent;
@@ -1066,8 +1009,7 @@ bool device_supported(RenderingDevice *p_rd, const char **r_reason) {
 	return reason == nullptr;
 }
 
-Context *create(RenderingDevice *p_rd) {
-	ERR_FAIL_NULL_V(p_rd, nullptr);
+static Context *context_create(RenderingDevice *p_rd) {
 	Context *c = memnew(Context);
 	c->rd = p_rd;
 	c->callbacks = memnew(Callbacks);
@@ -1078,8 +1020,27 @@ Context *create(RenderingDevice *p_rd) {
 	desc.addressModeW = eNvFlowSamplerAddressMode_border;
 	desc.filterMode = eNvFlowSamplerFilterMode_linear;
 	c->default_sampler = sampler_create(c, desc);
-	c->fence = p_rd->storage_buffer_create(4);
+	if (p_rd != nullptr) {
+		c->fence = p_rd->storage_buffer_create(4);
+	}
 	return c;
+}
+
+Context *create(RenderingDevice *p_rd) {
+	ERR_FAIL_NULL_V(p_rd, nullptr);
+	return context_create(p_rd);
+}
+
+Context *create_listing() {
+	return context_create(nullptr);
+}
+
+void list_asked(Context *p_context, void (*p_found)(void *p_user, const uint8_t *p_spirv, uint32_t p_size), void *p_user) {
+	for (const Pipeline *p : p_context->pipelines) {
+		if (p->built && !p->spirv.is_empty()) {
+			p_found(p_user, p->spirv.ptr(), p->spirv.size());
+		}
+	}
 }
 
 void destroy(Context *p_context) {
@@ -1107,7 +1068,9 @@ void destroy(Context *p_context) {
 		texture_free(c, c->textures[c->textures.size() - 1]);
 	}
 	for (Sampler *s : c->samplers) {
-		c->rd->free_rid(s->rid);
+		if (c->rd != nullptr) {
+			c->rd->free_rid(s->rid);
+		}
 		memdelete(s);
 	}
 	for (Pipeline *p : c->pipelines) {
@@ -1119,7 +1082,9 @@ void destroy(Context *p_context) {
 		}
 		memdelete(p);
 	}
-	c->rd->free_rid(c->fence);
+	if (c->rd != nullptr) {
+		c->rd->free_rid(c->fence);
+	}
 	// In-flight async callbacks still hold the Callbacks object; it outlives
 	// the context with a null context pointer and is reclaimed with them.
 	memdelete(c->callbacks);
@@ -1212,7 +1177,11 @@ void flush(Context *p_context) {
 			c->rd->buffer_get_data_async(b->storage, callable_mp(c->callbacks, &Callbacks::on_readback).bind(b->id));
 		}
 	}
-	c->rd->buffer_get_data_async(c->fence, callable_mp(c->callbacks, &Callbacks::on_fence).bind(c->frame));
+	if (c->rd != nullptr) {
+		c->rd->buffer_get_data_async(c->fence, callable_mp(c->callbacks, &Callbacks::on_fence).bind(c->frame));
+	} else {
+		c->completed = c->frame;
+	}
 
 	for (Buffer *b : c->dead_buffers) {
 		if (b->refs <= 0 && !b->pooled) {
@@ -1285,26 +1254,6 @@ uint64_t transient_buffer_rid(void *p_transient) {
 	}
 	const BufferTransient *t = reinterpret_cast<BufferTransient *>(p_transient);
 	return t->buffer != nullptr ? t->buffer->storage.get_id() : 0;
-}
-
-void free_shared_pipelines() {
-	if (shared_rd != nullptr) {
-		for (const KeyValue<uint64_t, SharedPipeline> &kv : shared_pipelines) {
-			if (kv.value.pipeline.is_valid()) {
-				shared_rd->free_rid(kv.value.pipeline);
-			}
-			if (kv.value.shader.is_valid()) {
-				shared_rd->free_rid(kv.value.shader);
-			}
-		}
-	}
-	shared_pipelines.clear();
-	shared_rd = nullptr;
-}
-
-void get_shared_counts(int &r_built, int &r_reused) {
-	r_built = shared_built;
-	r_reused = shared_reused;
 }
 
 Stats get_stats(Context *p_context) {

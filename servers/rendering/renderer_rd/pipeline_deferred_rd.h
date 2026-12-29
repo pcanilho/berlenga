@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/rendering_device.h"
 
 // Helper class for automatically deferring compilation of a pipeline to a background task.
@@ -51,6 +52,7 @@ protected:
 		uint32_t for_render_pass;
 		Vector<RD::PipelineSpecializationConstant> specialization_constants;
 		bool is_compute;
+		bool holds_ready;
 	};
 
 	RID pipeline;
@@ -62,10 +64,16 @@ protected:
 		} else {
 			pipeline = RD::get_singleton()->render_pipeline_create(c.shader, c.framebuffer_format, c.vertex_format, c.render_primitive, c.rasterization_state, c.multisample_state, c.depth_stencil_state, c.blend_state, c.dynamic_state_flags, c.for_render_pass, c.specialization_constants);
 		}
+		if (c.holds_ready) {
+			pipeline_hash_map_rd_compilations_in_flight.decrement();
+		}
 	}
 
 	void _start(const CreationParameters &c) {
 		free();
+		if (c.holds_ready) {
+			pipeline_hash_map_rd_compilations_in_flight.increment();
+		}
 		task = WorkerThreadPool::get_singleton()->add_template_task(this, &PipelineDeferredRD::_create, c, true, "PipelineCompilation");
 	}
 
@@ -101,14 +109,17 @@ public:
 		c.for_render_pass = p_for_render_pass;
 		c.specialization_constants = p_specialization_constants;
 		c.is_compute = false;
+		c.holds_ready = false;
 		_start(c);
 	}
 
-	void create_compute_pipeline(RID p_shader, const Vector<RD::PipelineSpecializationConstant> &p_specialization_constants = Vector<RD::PipelineSpecializationConstant>()) {
+	// p_holds_ready: a project's own pipeline, which loading screens wait for (get_rendering_not_ready_reasons()).
+	void create_compute_pipeline(RID p_shader, const Vector<RD::PipelineSpecializationConstant> &p_specialization_constants = Vector<RD::PipelineSpecializationConstant>(), bool p_holds_ready = false) {
 		CreationParameters c = {};
 		c.shader = p_shader;
 		c.specialization_constants = p_specialization_constants;
 		c.is_compute = true;
+		c.holds_ready = p_holds_ready;
 		_start(c);
 	}
 
