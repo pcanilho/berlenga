@@ -1473,30 +1473,37 @@ void fragment() {
 			code += "#define GRASS_SHADOW_THIN\n"; // The cull thins the blades per cascade; the kept ones widen here.
 		}
 		code += R"(
-varying float v_t;
-varying float v_dry;
-varying float v_flush; // Regrowth on burnt ground (burn_flush_map).
-// Grazed down to a lawn (graze_map), with the bitten blade's height over its ungrazed height packed in (the shader is
-// at the 32 varying limit): v_graze + 2 * round(crop * 255); both are constant along a blade.
-varying float v_graze;
-varying float v_hay; // Cut hay lying in the meadow: days since mown; below 0 none.
-// A mown meadow (one varying: the shader is at the 32 limit): x the sward's leaf area left over this blade's ground
-// (1 uncut; the stubble less), y the cut stub's share of a stubble blade's height now, z how fresh the cut (1 just cut).
-varying vec3 v_cut;
-varying float v_fairy_dead; // A blade browned in a fairy ring's dead band.
-varying vec3 v_melt; // After the snow: x pale and matted, y snow mould, z days since the melt.
-varying vec2 v_wash; // Under the last flood's mark: x combed flat, y silted.
-varying float v_soft; // Distance softening, 0 near, 1 from 35 m.
-varying float v_wet;
-varying float v_frost;
-// Salt burn (8 bits) with the blade's half width as drawn packed in (the shader is at the 32 varying limit): the path
-// tracer has no screen derivatives, so the fragment filters the blade's detail and sheen by its ray footprint over this
-// width instead of fwidth(UV.x). Both are constant across a blade's width, so the integer part interpolates exactly.
-varying float v_salt;
-varying float v_snow; // under the snow surface: 1
-varying vec3 v_tint;
-varying float v_light;
-varying float v_trod; // Trodden flat on a worn path (its rest lean past any sward's own).
+// Six vec4s: with a varying each these would pass the 31 of Apple's GPUs and the 28 of Adreno's (the renderer takes 15).
+varying vec4 v_blade;
+#define v_t v_blade.x
+#define v_dry v_blade.y
+#define v_flush v_blade.z // Regrowth on burnt ground (burn_flush_map).
+// Grazed down to a lawn (graze_map), with the bitten blade's height over its ungrazed height packed in:
+// v_graze + 2 * round(crop * 255); both are constant along a blade.
+#define v_graze v_blade.w
+// A mown meadow: x the sward's leaf area left over this blade's ground (1 uncut; the stubble less), y the cut stub's share
+// of a stubble blade's height now, z how fresh the cut (1 just cut).
+varying vec4 v_cut_hay;
+#define v_cut v_cut_hay.xyz
+#define v_hay v_cut_hay.w // Cut hay lying in the meadow: days since mown; below 0 none.
+varying vec4 v_melt_salt;
+#define v_melt v_melt_salt.xyz // After the snow: x pale and matted, y snow mould, z days since the melt.
+// Salt burn (8 bits) with the blade's half width as drawn packed in: the path tracer has no screen derivatives, so the
+// fragment filters the blade's detail and sheen by its ray footprint over this width instead of fwidth(UV.x). Both are
+// constant across a blade's width, so the integer part interpolates exactly.
+#define v_salt v_melt_salt.w
+varying vec4 v_wash_soft;
+#define v_wash v_wash_soft.xy // Under the last flood's mark: x combed flat, y silted.
+#define v_soft v_wash_soft.z // Distance softening, 0 near, 1 from 35 m.
+#define v_fairy_dead v_wash_soft.w // A blade browned in a fairy ring's dead band.
+varying vec4 v_weather;
+#define v_wet v_weather.x
+#define v_frost v_weather.y
+#define v_snow v_weather.z // under the snow surface: 1
+#define v_trod v_weather.w // Trodden flat on a worn path (its rest lean past any sward's own).
+varying vec4 v_tint_light;
+#define v_tint v_tint_light.xyz
+#define v_light v_tint_light.w
 
 #define GRASS_HALF_MAX 0.1
 float grass_pack_salt_half(float salt, float half_w) {
