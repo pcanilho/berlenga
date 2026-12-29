@@ -3321,6 +3321,11 @@ void main() {
 		discard;
 	}
 #endif
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF)
+	if (sc_shadow_near_cut() && gl_FragCoord.w > 1.0 / 0.025) {
+		discard;
+	}
+#endif
 
 	bool peel_dropped = false;
 #ifndef MODE_RENDER_SDF

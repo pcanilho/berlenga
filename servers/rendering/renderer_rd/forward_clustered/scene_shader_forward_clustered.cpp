@@ -827,6 +827,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	raster_state.cull_mode = p_pipeline_key.cull_mode;
 	raster_state.front_face = p_pipeline_key.front_face;
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
+	raster_state.enable_depth_clamp = p_pipeline_key.clamp_depth;
 	// Berlenga: a draw that can discard shades at 1x1 under adaptive VRS (World of Warcraft 2024, NVIDIA Adaptive
 	// Shading 2019: a coarse pixel's discard drops all its pixels, and its coarser derivatives pick blurrier mips). The
 	// camera cut-out's discard compiles out where the cut cannot reach (CAMERA_CUTOUT_REACH false), and a page bake's

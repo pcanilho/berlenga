@@ -1475,7 +1475,8 @@ public:
 	struct LampShadowJob {
 		Instance *instance = nullptr;
 		Transform3D transform;
-		Projection projection;
+		Projection projection; // what its casters are looked for in
+		Projection shadow_projection; // what they are drawn with (shadow_atlas_get_spot_near())
 		RigidShadowPass rigid_pass;
 		real_t radius = 0.0;
 		uint32_t caster_mask = 0;

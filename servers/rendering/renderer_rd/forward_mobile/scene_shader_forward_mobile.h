@@ -176,7 +176,8 @@ public:
 				uint32_t assembly : 1; // A mesh part (draw_call.assembly).
 				uint32_t bake_pass : 1; // render_material()'s bake pass (IN_BAKE_PASS), which needs none of the material's code for the view.
 				uint32_t half_size : 1; // Drawn at half the size each way (render_mode half_resolution): the depth copy has four pixels to this one.
-				uint32_t padding_3 : 9;
+				uint32_t shadow_near_cut : 1; // A lamp's view with casters before its near plane (PipelineKey::clamp_depth): drops what LAMP_SHADOW_NEAR would.
+				uint32_t padding_3 : 8;
 			};
 		};
 	};
@@ -245,6 +246,7 @@ public:
 			uint32_t render_pass = 0;
 			uint32_t wireframe = false;
 			uint32_t ubershader = false;
+			uint32_t clamp_depth = 0; // A lamp's shadow with casters before its near plane (RenderGeometryInstanceBase::shadow_view_has_near_casters()).
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_32(vertex_format_id);
@@ -258,7 +260,7 @@ public:
 				h = hash_murmur3_one_32(version, h);
 				h = hash_murmur3_one_32(render_pass, h);
 				h = hash_murmur3_one_32(wireframe, h);
-				h = hash_murmur3_one_32(ubershader, h);
+				h = hash_murmur3_one_32(ubershader | (clamp_depth << 1), h);
 				return hash_fmix32(h);
 			}
 		};

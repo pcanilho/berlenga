@@ -6092,6 +6092,8 @@ bool RenderingDeviceDriverD3D12::has_feature(Features p_feature) {
 			return shader_capabilities.native_16bit_ops;
 		case SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS:
 			return true;
+		case SUPPORTS_DEPTH_CLAMP:
+			return true;
 		case SUPPORTS_BUFFER_DEVICE_ADDRESS:
 			return false; // Buffers have addresses, but DXIL has no pointers: shaders can't read through them.
 		case SUPPORTS_PARTIAL_DEPTH_COPIES:

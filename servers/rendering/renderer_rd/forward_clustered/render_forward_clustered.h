@@ -699,6 +699,7 @@ protected:
 			// World units a texel of an orthographic pass (single-pass cascades: the finest), 0: a lamp's.
 			float texel = 0.0f;
 			bool shadow_records = false; // Single-pass lamps: and the records buffer (shadow_records_buffers) of that index.
+			bool near_casters = false; // Some lie before a lamp's near plane: RenderGeometryInstanceBase::shadow_view_has_near_casters().
 			// Grouped shadow copies (group_shadow_cache_copies): a lone copy into the atlas goes with the other atlas copies,
 			// and a pass drawn over such copies (single-pass cascades) after them.
 			bool copy_to_atlas = false;
