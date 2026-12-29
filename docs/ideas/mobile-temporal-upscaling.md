@@ -178,5 +178,30 @@ MetalFX 4.84). Its still view starts at 28.9 dB and settles at 31.8, where full 
   run beside the last frame's MetalFX, so that time counts in both frames. The harbour's `upscaler_check.gd` now gives that
   overlap, and every step outside the upscaler that differs.
 
-Open: those 3.5 ms, the heavy scene at full size against 60%, the moving picture (`times.gd` now compares a pan too), and GPU
-times on Android phones.
+### GSR 2 was black on Android phones (29 December 2026, fixed)
+
+On a Galaxy S25 (Adreno 830) and A35 (Mali-G68) GSR 2 ran without an error, and its still view had 4.6 dB. A black picture
+has 4.60. The upscale shader is `precision mediump float`, and so was the dither it includes: these GPUs calculate that in 16
+bits, whose largest number is 65504. The noise takes the dot product of the pixel's place with (171, 231), which is past that
+from a few hundred pixels on; the fraction of infinity is NaN, and NaN is written as black. The iPhone run had a right picture,
+and lavapipe calculates `mediump` in 32 bits. The dither is highp now, whatever shader includes it.
+
+To run `mediump` as 16 bits without a phone: pass the fragment shaders' SPIR-V through `spirv-opt --convert-relaxed-to-half`
+between glslang and the driver, on lavapipe. 960x540, dB against twice the size:
+
+| GSR 2 | 32 bits | 16 bits, before | 16 bits, now |
+| --- | --- | --- | --- |
+| still view, settled | 29.0 | 5.0, right only in the top left corner | 30.0 |
+
+With the fix, `times.gd` in 16 bits gives 28.5 early, 30.1 settled and 26.6 panning, against 26.9, 29.2 and 26.7 in 32 bits.
+`times.gd` says WRONG PICTURE now, and saves the pictures with `save_to`.
+
+GPU ms on those phones, 2340x1080 from 60%, in the light scene (the passes do their work whatever they write):
+
+| | full size | FSR 1 | GSR 2 | motion vectors | convert | upscale |
+| --- | --- | --- | --- | --- | --- | --- |
+| S25 | 4.78 | 6.23 | 8.78 | 0.48 | 1.07 | 4.69 |
+| A35 | 14.90 | 17.59 | 19.45 | 0.80 | 1.79 | 12.86 |
+
+Open: GSR 2's picture on Android phones with the fix, those 3.5 ms, the heavy scene at full size against 60%, and the moving
+picture on a phone (`times.gd` now compares a pan too).
