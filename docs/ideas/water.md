@@ -1931,6 +1931,22 @@ depth of it, and came out too far behind to count as a hit. Such a ray ends its 
 pixel that shows the ray's own direction, so what is drawn there covers the sky it would mirror and is taken instead. In a test view
 of 160 trunks before a hill (lavapipe, 960 x 540) the bright pixels went from 385 to 13; trunks before the open sky mirror as before.
 
+**Cheaper steps (30 Dec).** A phone test without the mirror (Galaxy S25, ship demo at half size) took about a fifth off the
+sea, some 3 of 15 ms. The march takes 22 of its 24 steps on a mean pixel, nearly all in front of the scene. Every step worked out
+its metres along the ray, its place on the screen and the view z of the depth it read, with a division for each. The ray's place on
+the screen and its depth buffer value are both linear along the screen (McGuire and Mara 2014), so a step in front of the scene is now
+one read and one compare, and metres are worked out only behind it. The halvings run along the screen too.
+
+- Arm's compiler, Mali-G68, a step in front of the scene in the harbour's own sea shader: arithmetic 0.83 to 0.42 cycles,
+  load/store (the limit; spilled registers) 5.3 to 0. Times 22 steps, about 115 load/store cycles a pixel beside the 286 of the
+  rest. No phone has timed it yet.
+- Same picture: six harbour views (1170x540, Mobile) have at most 0.2% of their values more than 2 of 255 apart and 0.003% more
+  than 24, single pixels on the edges of what is mirrored. Without the march 2 to 7% and up to 3% differ. Two river views (Mobile,
+  Forward+) and an orthogonal camera: none or next to none. `reeds_test.gd` passes.
+- Looked at and left: skipping empty stretches with a pyramid of nearest depths (Uludag, GPU Pro 5, 2014; AMD's FidelityFX SSSR;
+  Unreal's HZB). With tiles of 64 pixels it halves the steps, 21.7 to 10.9, but needs a pass and a texture of its own, and a step is
+  cheap now.
+
 ## Step 5j: multigrid flow bakes (11 Nov, audit item 10)
 
 The flow bakes solve a stream function: `div(grad(psi) / h) = 0` over the sea or lake's simulated square
