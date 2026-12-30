@@ -1,4 +1,5 @@
 shader_type spatial;
+#include "res://materials/water_light.gdshaderinc"
 // HullMesh's paint: planked sides with a painted wale and a dark bottom, and a pale scrubbed deck.
 
 uniform vec3 side : source_color = vec3(0.45, 0.25, 0.12);
@@ -34,4 +35,5 @@ void fragment() {
 	ALBEDO = color * (0.78 + 0.3 * tone) * (0.8 + 0.4 * grain) * (1.0 - 0.6 * seam);
 	ROUGHNESS = mix(0.5, 0.8, is_deck);
 	SPECULAR = 0.4;
+	EMISSION = ALBEDO * water_light((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, mat3(INV_VIEW_MATRIX) * NORMAL);
 }

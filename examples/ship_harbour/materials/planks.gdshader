@@ -1,4 +1,5 @@
 shader_type spatial;
+#include "res://materials/water_light.gdshaderinc"
 // Boards running along the object's longest way (its local axis "along"), each with its own tone and grain.
 
 uniform vec3 wood : source_color = vec3(0.42, 0.26, 0.14);
@@ -43,4 +44,5 @@ void fragment() {
 	ALBEDO = color * (1.0 - 0.7 * seam);
 	ROUGHNESS = 0.75;
 	SPECULAR = 0.3;
+	EMISSION = ALBEDO * water_light((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, mat3(INV_VIEW_MATRIX) * NORMAL);
 }

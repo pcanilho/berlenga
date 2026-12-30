@@ -70,6 +70,8 @@ Results compare only within one benchmark number (`Benchmark.VERSION`): raise it
 - **Main** (`main.tscn`): Harbour, Ship, Stops, Autopilot, Camera, UI. Nothing else is built by code.
 - **Harbour** (`harbour/harbour.tscn`): sun, sky, quays, the route (`Path3D`) and the sea. The sea is one
   `PhysXWaterSurface3D`. Things that float find it by its group.
+  Its `reflected_light_enabled` throws the sun's light back onto the hull, the stone and the planks, whose shaders
+  include `materials/water_light.gdshaderinc`.
 - **Ship** (`ship/ship.tscn`): a `RigidBody3D`. `PhysXBuoyancy3D` holds it up, `PhysXBoat3D` drives it,
   `PhysXWaterWake3D` and `PhysXWaterSpray3D` draw the wake, and the sail is `PhysXCloth3D`. Hull and sail are
   `PrimitiveMesh` scripts, so their numbers are in the inspector.
