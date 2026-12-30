@@ -8,6 +8,9 @@ const FRAMES := 30
 # Pairs of the shader's text and what stands in its place.
 const CONSTANT := [["float refine = AT_CUBEMAP_PASS ? cloud_radiance_refine : cloud_refine;", "const float refine = 0.33;"]]
 
+# Leaner versions of the clouds' loop that draw the same picture.
+const LEAN := preload("res://lean_pairs.gd")
+
 var _material: ShaderMaterial
 
 
@@ -38,25 +41,29 @@ func _ready() -> void:
 	var shader := _material.shader
 	var code := shader.code
 	# Each is a program of its own. Right or wrong shows in its still, what the driver built in the PIPELINE_STATS lines before it.
-	await _program(shader, "constant", _changed(code, CONSTANT))
-	await _program(shader, "constant_no_opt", _changed(code, CONSTANT), true)
-	await _program(shader, "constant_again", _changed(code, CONSTANT))
-	_material.set_shader_parameter("cloud_light_budget", 8.0)
-	await _program(shader, "light_budget_8", code)
-	_material.set_shader_parameter("cloud_light_budget", budget)
-	await _program(shader, "base_no_opt", code, true)
-	# One kind of cloud more in the program each time: which skies does the fault reach?
-	for kind: String in ["cloud_storm_count", "cloud_light_count", "cloud_high_cover", "cloud_mid_cover", "cloud_wave_slab", "town_count"]:
-		check(code.contains(" %s HINT_SPECIALIZE_MOBILE" % kind), "the hint is in the shader: " + kind)
-		await _program(shader, kind, code.replace(" %s HINT_SPECIALIZE_MOBILE" % kind, " %s" % kind))
+	# The versions that were wrong on 30 Dec first as they are, then with the leaner loop, which holds a sixth less at its
+	# fullest point, and with nothing left without a first value. Those pictures should be right.
 	var all := code.replace(" HINT_SPECIALIZE_MOBILE =", " =")
-	await _program(shader, "all_kinds", all)
-	await _program(shader, "all_kinds_no_opt", all, true)
+	var town := code.replace(" town_count HINT_SPECIALIZE_MOBILE", " town_count")
+	check(town != code, "the hint is in the shader: town_count")
+	for pairs: String in LEAN.PAIRS:
+		await _program(shader, "base_" + pairs, _changed(code, LEAN.PAIRS[pairs]))
+	for wrong: Array in [["constant", _changed(code, CONSTANT)], ["all", all], ["town", town]]:
+		await _program(shader, wrong[0], wrong[1])
+		for pairs: String in LEAN.PAIRS:
+			await _program(shader, wrong[0] + "_" + pairs, _changed(wrong[1], LEAN.PAIRS[pairs]))
 	await _program(shader, "base_again", code)
+	_material.set_shader_parameter("cloud_light_budget", 8.0)
+	await _program(shader, "budget_8", code)
+	await _program(shader, "budget_8_lean", _changed(code, LEAN.PAIRS["lean"]))
+	_material.set_shader_parameter("cloud_light_budget", budget)
 	finish()
 
 
 func _program(p_shader: Shader, p_key: String, p_code: String, p_no_opt := false) -> void:
+	var only := OS.get_environment("SKY_ONLY") # Names, comma between: a desktop check of a few.
+	if only != "" and not only.split(",").has(p_key):
+		return
 	OS.set_environment("BERLENGA_LAB_NO_OPT", "1" if p_no_opt else "0")
 	print("SKY_PROGRAM ", p_key)
 	p_shader.code = p_code + "\n// %s\n" % p_key
@@ -65,7 +72,7 @@ func _program(p_shader: Shader, p_key: String, p_code: String, p_no_opt := false
 
 func _changed(p_code: String, p_pairs: Array) -> String:
 	for pair: Array in p_pairs:
-		check(p_code.contains(pair[0]), "the text is in the shader: " + pair[0])
+		check(p_code.count(pair[0]) == 1, "the text is once in the shader: " + pair[0].left(120))
 		p_code = p_code.replace(pair[0], pair[1])
 	return p_code
 
@@ -78,6 +85,8 @@ func _measure(p_key: String) -> void:
 		await RenderingServer.frame_post_draw
 	var ready := Time.get_ticks_msec() - t
 	for i in SETTLE:
+		await RenderingServer.frame_post_draw
+	while Engine.get_frames_drawn() % 256 != 0: # The same jitter in every still.
 		await RenderingServer.frame_post_draw
 	var viewport := get_viewport().get_viewport_rid()
 	var gpu := 0.0
