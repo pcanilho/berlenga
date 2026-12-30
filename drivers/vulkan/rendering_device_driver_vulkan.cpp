@@ -623,7 +623,8 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	// NVIDIA's own spelling of shader execution reordering (2022): the path NVIDIA's titles and samples ship on (Indiana
 	// Jones, RTXPT). The path tracer prefers it where both are exposed (RenderingDeviceDriverVulkan::_ser_prefer_nv()).
 	_register_requested_device_extension(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
-	pipeline_stats_enabled = OS::get_singleton()->has_environment("BERLENGA_PIPELINE_STATS");
+	// An app on a phone has no environment of ours: the argument --pipeline-stats after the -- does the same.
+	pipeline_stats_enabled = OS::get_singleton()->has_environment("BERLENGA_PIPELINE_STATS") || OS::get_singleton()->get_cmdline_user_args().find("--pipeline-stats") != nullptr;
 	rt_library_log_enabled = OS::get_singleton()->has_environment("BERLENGA_RT_LIBRARY_LOG");
 	if (pipeline_stats_enabled) {
 		_register_requested_device_extension(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, false);
@@ -8008,6 +8009,13 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 	uint64_t pipeline_start_time = OS::get_singleton()->get_ticks_usec();
 #endif
 
+	if (pipeline_stats_enabled && device_functions.GetPipelineExecutablePropertiesKHR) {
+		pipeline_create_info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+	}
+	if (pipeline_stats_enabled && OS::get_singleton()->get_environment("BERLENGA_LAB_NO_OPT") == "1") {
+		pipeline_create_info.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT; // Lab only: does the driver's optimizer make the fault?
+	}
+
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	const PipelineCachePart cache_part(pipeline_cache_store, shader_info->spirv_hash);
 	VkResult err = vkCreateGraphicsPipelines(vk_device, cache_part, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
@@ -8040,6 +8048,14 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		pipeline_statistics.file_access->flush();
 	}
 #endif
+
+	if (pipeline_stats_enabled) {
+		uint32_t spec_hash = 0;
+		for (uint32_t i = 0; i < p_specialization_constants.size(); i++) {
+			spec_hash = hash_murmur3_one_32(p_specialization_constants[i].int_value, hash_murmur3_one_32(p_specialization_constants[i].constant_id, spec_hash));
+		}
+		_pipeline_stats_dump(vk_pipeline, vformat("render %s spec=%x", String(shader_info->name).replace(" ", "_"), spec_hash), nullptr, 0);
+	}
 
 	// Destroy any modules created temporarily by re-spirv.
 	for (VkShaderModule vk_module : respv_shader_modules) {

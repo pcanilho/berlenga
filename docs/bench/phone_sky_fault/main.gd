@@ -1,29 +1,12 @@
 extends "res://phone_scene.gd"
-# The weather sky's clouds on a Galaxy S25 come out smooth, with small holes (issue 1203): the march never walks a cloud in its
-# short steps, but in the first pixels of each group (29 Dec). A still and the GPU's time of the same view with that part of
-# the shader written in other ways, then, with it right, of what makes the march cheaper. Half resolution, the phones' default.
+# The weather sky's clouds on a Galaxy S25 (issue 1203): some versions of the sky's program draw only the first pixels of each group
+# right, others all (30 Dec). A still and the GPU's time of one sky with several versions, and with --pipeline-stats what the
+# driver says it built for each. Half resolution, the phones' default.
 
-const SETTLE := 70
-const FRAMES := 50
-# Name to [text of the sky's shader, what stands in its place] pairs. The same march each, but "flags": red where the refinement is
-# on, green where the ray ends in short steps, blue where it is on and the ray does not.
-const RAY := [
-	["bool detail = fine || refine >= 1.0;", "bool detail = fine || ds_fine >= ds;"],
-	["if (!fine && refine < 1.0 && !over) {", "if (!fine && ds_fine < ds && !over) {"],
-]
+const SETTLE := 50
+const FRAMES := 30
+# Pairs of the shader's text and what stands in its place.
 const CONSTANT := [["float refine = AT_CUBEMAP_PASS ? cloud_radiance_refine : cloud_refine;", "const float refine = 0.33;"]]
-const FLAGS := [["return vec4(float(dbg_iter - dbg_fine_empty - dbg_samp) / 1024.0, float(dbg_fine_empty) / 512.0, float(dbg_samp) / 8192.0, 0.0);",
-		"return vec4(refine < 1.0 ? 0.5 : 0.05, fine ? 0.5 : 0.05, !fine && refine < 1.0 ? 0.5 : 0.05, 0.0);"]]
-# Name to uniforms, each back at its default afterwards.
-const SETTINGS := {
-	"loop_off": {"cloud_clear_loop": false},
-	"steps_48": {"cloud_steps": 48},
-	"steps_32": {"cloud_steps": 32},
-	"light_budget_8": {"cloud_light_budget": 8.0},
-	"near_light_off": {"cloud_light_near": 0.0},
-	"sky_probes_off": {"cloud_sky_occlusion_reach": 0.0},
-	"cost_total": {"cloud_debug_cost": 1.0},
-}
 
 var _material: ShaderMaterial
 
@@ -44,62 +27,47 @@ func _ready() -> void:
 	var weather: Node = ClassDB.instantiate("WeatherMap3D")
 	weather.set("transition_time", 0.0) # The default takes ten minutes to bring clouds in.
 	weather.set("cloud_cover", 0.45)
+	Engine.time_scale = 0.0 # Every still shows the same sky.
 	add_child(weather)
 	weather.set("sun_light", weather.get_path_to(sun))
 	RenderingServer.set_frame_profiling_enabled(true)
 	await get_tree().create_timer(15.0, true, false, true).timeout # The maps bake on worker threads.
+	print("SKY_PROGRAM base")
+	var budget: Variant = _material.get_shader_parameter("cloud_light_budget")
 	await _measure("base")
 	var shader := _material.shader
 	var code := shader.code
-	var whole := _whole(code)
-	shader.code = _changed(code, RAY)
-	await _measure("fix_ray")
-	shader.code = _changed(code, CONSTANT)
-	await _measure("fix_constant")
-	shader.code = whole
-	await _measure("fix_whole")
-	shader.code = _changed(whole, CONSTANT + RAY)
-	await _measure("fixed")
-	for key: String in SETTINGS:
-		var before := {}
-		for uniform: String in SETTINGS[key]:
-			before[uniform] = _material.get_shader_parameter(uniform)
-			_material.set_shader_parameter(uniform, SETTINGS[key][uniform])
-		await _measure(key)
-		for uniform: String in before:
-			_material.set_shader_parameter(uniform, before[uniform])
-	await _measure("fixed_again")
-	# Every kind of cloud in the program, as before the hints.
-	check(shader.code.contains(" HINT_SPECIALIZE_MOBILE ="), "all_kinds: the text is in the shader")
-	shader.code = shader.code.replace(" HINT_SPECIALIZE_MOBILE =", " =")
-	await _measure("all_kinds")
-	shader.code = _changed(code, FLAGS)
-	_material.set_shader_parameter("cloud_debug_cost", 2.0)
-	await _measure("flags")
+	# Each is a program of its own. Right or wrong shows in its still, what the driver built in the PIPELINE_STATS lines before it.
+	await _program(shader, "constant", _changed(code, CONSTANT))
+	await _program(shader, "constant_no_opt", _changed(code, CONSTANT), true)
+	await _program(shader, "constant_again", _changed(code, CONSTANT))
+	_material.set_shader_parameter("cloud_light_budget", 8.0)
+	await _program(shader, "light_budget_8", code)
+	_material.set_shader_parameter("cloud_light_budget", budget)
+	await _program(shader, "base_no_opt", code, true)
+	# One kind of cloud more in the program each time: which skies does the fault reach?
+	for kind: String in ["cloud_storm_count", "cloud_light_count", "cloud_high_cover", "cloud_mid_cover", "cloud_wave_slab", "town_count"]:
+		check(code.contains(" %s HINT_SPECIALIZE_MOBILE" % kind), "the hint is in the shader: " + kind)
+		await _program(shader, kind, code.replace(" %s HINT_SPECIALIZE_MOBILE" % kind, " %s" % kind))
+	var all := code.replace(" HINT_SPECIALIZE_MOBILE =", " =")
+	await _program(shader, "all_kinds", all)
+	await _program(shader, "all_kinds_no_opt", all, true)
+	await _program(shader, "base_again", code)
 	finish()
+
+
+func _program(p_shader: Shader, p_key: String, p_code: String, p_no_opt := false) -> void:
+	OS.set_environment("BERLENGA_LAB_NO_OPT", "1" if p_no_opt else "0")
+	print("SKY_PROGRAM ", p_key)
+	p_shader.code = p_code + "\n// %s\n" % p_key
+	await _measure(p_key)
 
 
 func _changed(p_code: String, p_pairs: Array) -> String:
 	for pair: Array in p_pairs:
-		if p_code.contains("fine_n"): # _whole() has been there.
-			pair = [_word(pair[0]), _word(pair[1])]
 		check(p_code.contains(pair[0]), "the text is in the shader: " + pair[0])
 		p_code = p_code.replace(pair[0], pair[1])
 	return p_code
-
-
-# The march's state "fine" as a whole number in place of a truth value.
-func _whole(p_code: String) -> String:
-	var from := p_code.find("	bool fine = false;")
-	var to := p_code.find("	// Far clouds fade into the air.")
-	check(from > 0 and to > from, "whole: the text is in the shader")
-	return p_code.left(from) + _word(p_code.substr(from, to - from)) + p_code.substr(to)
-
-
-func _word(p_text: String) -> String:
-	p_text = p_text.replace("bool fine = false;", "int fine_n = 0;").replace("fine = true;", "fine_n = 1;").replace("fine = false;", "fine_n = 0;")
-	var word := RegEx.create_from_string("\\bfine\\b")
-	return word.sub(p_text, "(fine_n > 0)", true)
 
 
 func _measure(p_key: String) -> void:
