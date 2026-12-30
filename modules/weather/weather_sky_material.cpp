@@ -451,83 +451,128 @@ float sky_vis_azimuth(vec4 p_probes, float a) {
 	return max(c0 + c1 * cos(a) + s1 * sin(a), 0.0);
 }
 
+// The point of the ray from cam at t (m): across the ground, and its height over the round planet.
+vec3 march_point(vec3 cam, vec3 rd, float t) {
+	return vec3(cam.x + rd.x * t, length(vec3(0.0, PLANET_RADIUS + cam.y, 0.0) + rd * t) - PLANET_RADIUS, cam.z + rd.z * t);
+}
+
 // One cloud sample's lighting in flight: the density reads it still needs (cloud_light_next() hands them out one at a
 // time, cloud_light_add() takes each answer) and what they have summed to, so the reads can be made from any loop: the
 // march's own (CLOUD_MERGED_MARCH) or a loop of their own after each sample.
+//
+// What is held from read to read is the fullest point of the whole sky's program: past the registers a phone's GPU has, values
+// go through memory. So the switches and small numbers share a word (CL_*: first bit, bits), shares and optical depths are
+// half floats in pairs, and what can be worked out again from the distance is not kept.
+#define CL_PHASE 0, 3 // the read's phase: 0 the near samples, 1 the coarse march, 2 the grid's next level, 3 to the layer's top, 4 100 m above, 5 the sky probes, 6 the point lights
+#define CL_READ 3, 4 // the read within its phase
+#define CL_LIGHT 7, 4 // the point light being read
+#define CL_COARSE 11, 5 // how many coarse steps
+#define CL_CHEAP 16, 1 // past the lighting budget
+#define CL_NEAR_DETAILED 17, 1 // the near samples have their own reads
+#define CL_GRID 18, 1 // the light grid takes over at grid_d
+#define CL_BAKED_SKY 19, 1 // the baked sky visibility reaches the sample
+#define CL_READ_UP 20, 1 // reads 100 m above
+#define CL_READ_SKY 21, 1 // reads the sky probes
+#define CL_SKY_KEPT 22, 1 // the last sample's sky visibility serves
+#define CL_SKY_NEW 23, 1 // it is worked out here
 struct CloudLit {
-	vec3 p; // the sample
 	float t; // its distance along the ray (m)
 	vec2 ct; // cover and type over it
 	float sigma;
-	float profile;
-	float weight; // its share of the pixel
-	float vis; // the view's transmittance to it, 0 past the lighting budget (cheap)
-	bool cheap;
-	int ph; // the read's phase: 0 the near samples, 1 the coarse march, 2 the grid's next level, 3 to the layer's top, 4 100 m above, 5 the sky probes, 6 the point lights
-	int j; // the read within its phase
 	float s; // the read's length (m)
 	float fp; // the near samples' footprint (m)
 	float tau_near;
 	float tau;
 	float d; // m along the sun's path
 	float step_l;
-	int coarse;
-	bool near_detailed;
-	bool grid;
 	float grid_d;
-	float grid_f;
-	float far_w;
-	float top_d;
-	float top_step;
-	float tau_b;
-	float tau_top;
-	float up_tau;
-	float probes;
-	vec4 sv_probes;
-	float sv_up;
-	float sv_edge;
-	bool sv_on;
-	bool do_up;
-	bool do_occ;
-	bool occ_reuse;
-	bool occ_new;
-	int li; // the point light being read
-	float tl; // the optical depth toward it so far
-	vec3 point; // the point lights' light
+	uint bits; // CL_*
+	uint profile_weight; // half floats: the profile, and its share of the pixel
+	uint vis_up_tau; // half floats: the view's transmittance to it, 0 past the lighting budget, and the optical depth above
+	uint tau_b_probes; // half floats: the optical depth of the grid's next level, and the sky the probes see
+	uint tau_top_tl; // half floats: the optical depth to the layer's top, and toward the point light so far
 };
+
+int cl_get(uint p_bits, int p_at, int p_wide) {
+	return int((p_bits >> uint(p_at)) & ((1u << uint(p_wide)) - 1u));
+}
+
+uint cl_set(uint p_bits, int p_at, int p_wide, int p_value) {
+	uint mask = ((1u << uint(p_wide)) - 1u) << uint(p_at);
+	return (p_bits & ~mask) | ((uint(p_value) << uint(p_at)) & mask);
+}
+
+bool cl_is(uint p_bits, int p_at, int p_wide) {
+	return ((p_bits >> uint(p_at)) & 1u) != 0u;
+}
+
+uint cl_flag(uint p_bits, int p_at, int p_wide, bool p_on) {
+	return p_on ? p_bits | (1u << uint(p_at)) : p_bits & ~(1u << uint(p_at));
+}
+
+float half_a(uint p_pair) {
+	return unpackHalf2x16(p_pair).x;
+}
+
+float half_b(uint p_pair) {
+	return unpackHalf2x16(p_pair).y;
+}
+
+uint half_set_a(uint p_pair, float p_value) {
+	return (p_pair & 0xffff0000u) | (packHalf2x16(vec2(p_value, 0.0)) & 0xffffu);
+}
+
+uint half_set_b(uint p_pair, float p_value) {
+	return (p_pair & 0xffffu) | (packHalf2x16(vec2(0.0, p_value)) & 0xffff0000u);
+}
+
+// Where the sun's path from p, g_read along it, stands in the light grid's levels.
+float cloud_light_grid_level(vec3 p, vec3 sun_dir, float g_read, float grid_dy) {
+	return (p.y + sun_dir.y * g_read - cloud_light_grid_y.x) / grid_dy - 0.5;
+}
+
+// Over the box's outer tenth the grid hands over to the march to the layer's top that stands in for it past the box, so no
+// line rings the camera there: the march's share.
+float cloud_light_far_share(CloudLit l, vec3 p, vec3 sun_dir) {
+	if (!cl_is(l.bits, CL_GRID)) {
+		return 1.0;
+	}
+	vec2 e = abs((p.xz + sun_dir.xz * l.grid_d - cloud_light_grid_box.xy) / cloud_light_grid_box.z * 2.0 - 1.0);
+	return smoothstep(0.8, 1.0, max(e.x, e.y));
+}
 
 // Sets up a sample's lighting (p, t, ct, sigma, profile, weight, vis and cheap given). p_near_new: the near samples are
 // read, not kept from the last sample; p_near_tau the kept ones' depth.
-void cloud_light_setup(inout CloudLit l, vec3 sun_dir, int light_steps, float p_step, float p_pixel, float p_occ_t, inout bool r_near_reuse, float p_near_tau) {
-	float g_read = l.cheap ? 0.0 : cloud_light_grid_read;
+void cloud_light_setup(inout CloudLit l, vec3 p, vec3 sun_dir, int light_steps, float p_step, float p_pixel, float p_occ_t, inout bool r_near_reuse, float p_near_tau) {
+	float g_read = cl_is(l.bits, CL_CHEAP) ? 0.0 : cloud_light_grid_read;
 	// Optical depth towards the sun. The first two samples (0 to 16 m, 16 to 64 m) read the eroded detail
 	// (Nubis Cubed keeps its first two in the view march for this): each billow shades the next, so crests
 	// stand lit over darker creases. Past them, steps doubling from 64 m read the shape alone (Frostbite's
 	// growing distances). Only while the pixel still shows through: behind 85% cover nothing of it is seen.
-	l.ph = 1;
-	l.j = 0;
+	l.bits = cl_set(l.bits, CL_PHASE, 1);
+	l.bits = cl_set(l.bits, CL_READ, 0);
 	l.s = 0.0;
 	l.fp = 0.0;
 	l.tau_near = 0.0;
 	l.d = 0.0;
-	l.coarse = light_steps;
+	l.bits = cl_set(l.bits, CL_COARSE, light_steps);
 	l.step_l = 25.0;
-	if (l.vis > 0.15 && cloud_light_near > 0.5) {
+	if (half_a(l.vis_up_tau) > 0.15 && cloud_light_near > 0.5) {
 		// The detail read at the billows' scale (64 m and up, four pixels' footprint far away): the billows
 		// shade each other, while the finest noise shading itself showed as a grain over far cloud faces.
 		l.fp = max(64.0, 4.0 * min(p_step, l.t * p_pixel));
 		// cloud_light_lod 2: every other sample keeps the last, once three parts in four of the pixel are hidden.
-		r_near_reuse = cloud_light_lod >= 2 && l.vis < 0.35 && !r_near_reuse;
+		r_near_reuse = cloud_light_lod >= 2 && half_a(l.vis_up_tau) < 0.35 && !r_near_reuse;
 		if (r_near_reuse) {
 			l.tau_near = p_near_tau;
 		} else {
-			l.ph = 0;
+			l.bits = cl_set(l.bits, CL_PHASE, 0);
 		}
 		l.d = 64.0;
 		l.step_l = 64.0;
-		l.coarse = light_steps - 1;
+		l.bits = cl_set(l.bits, CL_COARSE, light_steps - 1);
 	}
-	l.near_detailed = l.coarse < light_steps;
+	l.bits = cl_flag(l.bits, CL_NEAR_DETAILED, cl_get(l.bits, CL_COARSE) < light_steps);
 	l.tau = l.tau_near;
 	// Past 512 m (GRID_READ) the baked grid stands in for the rest of the coarse march: one read there, of
 	// the optical depth from there out of the layer. Nearer, its 256 m texels would blur a small cloud's shading
@@ -536,124 +581,103 @@ void cloud_light_setup(inout CloudLit l, vec3 sun_dir, int light_steps, float p_
 	// against a low sun start hundreds of metres apart along it, so a clear path took on its neighbours' clouds and
 	// sunlit rims went dull. Reading where the path crosses a level's height leaves only the 256 m across.
 	float grid_dy = (cloud_light_grid_y.y - cloud_light_grid_y.x) / float(textureSize(cloud_light_grid, 0).z);
-	l.grid_f = (l.p.y + sun_dir.y * g_read - cloud_light_grid_y.x) / grid_dy - 0.5;
-	l.grid_d = g_read + (ceil(l.grid_f) - l.grid_f) * grid_dy / max(sun_dir.y, 0.02);
-	vec3 gp = l.p + sun_dir * l.grid_d;
+	float grid_f = cloud_light_grid_level(p, sun_dir, g_read, grid_dy);
+	l.grid_d = g_read + (ceil(grid_f) - grid_f) * grid_dy / max(sun_dir.y, 0.02);
+	vec3 gp = p + sun_dir * l.grid_d;
 	vec3 grid_uvw = vec3((gp.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (gp.z - cloud_light_grid_box.y) / cloud_light_grid_box.z, (gp.y - cloud_light_grid_y.x) / (cloud_light_grid_y.y - cloud_light_grid_y.x));
-	l.grid = cloud_light_grid_enabled && cloud_light_grid_box.w > 0.5 && all(greaterThanEqual(grid_uvw, vec3(0.0))) && all(lessThanEqual(grid_uvw.xy, vec2(1.0)));
-	// Over the box's outer tenth the grid hands over to the march to the layer's top that stands in for it past
-	// the box, so no line rings the camera there.
-	vec2 grid_e = abs(grid_uvw.xy * 2.0 - 1.0);
-	l.far_w = l.grid ? smoothstep(0.8, 1.0, max(grid_e.x, grid_e.y)) : 1.0;
-	if (l.grid) {
-		l.coarse = 6;
-		if (!l.near_detailed) {
+	l.bits = cl_flag(l.bits, CL_GRID, cloud_light_grid_enabled && cloud_light_grid_box.w > 0.5 && all(greaterThanEqual(grid_uvw, vec3(0.0))) && all(lessThanEqual(grid_uvw.xy, vec2(1.0))));
+	if (cl_is(l.bits, CL_GRID)) {
+		l.bits = cl_set(l.bits, CL_COARSE, 6);
+		if (!cl_is(l.bits, CL_NEAR_DETAILED)) {
 			l.step_l = 64.0;
 		}
 	}
-	if (l.cheap && !l.grid) {
+	if (cl_is(l.bits, CL_CHEAP) && !cl_is(l.bits, CL_GRID)) {
 		// Past the lighting budget and outside the grid's box (far clouds): no coarse march, the march to the
 		// top alone in four steps doubling from 256 m (3.8 km of the sun's path, the 16 reads of both cut to 4).
-		l.coarse = 0;
+		l.bits = cl_set(l.bits, CL_COARSE, 0);
 		l.step_l = 256.0;
 	}
-	l.top_d = 0.0;
-	l.top_step = 0.0;
 	// The read 100 m above, where the baked sky visibility does not stand in for it.
-	l.sv_on = l.vis > 0.15 && sky_vis_read(l.p, l.sv_probes, l.sv_up, l.sv_edge);
-	l.do_up = l.vis > 0.15 && !(l.sv_on && l.sv_edge <= 0.0);
+	vec4 sv_probes = vec4(0.0);
+	float sv_up = 0.0;
+	float sv_edge = 1.0;
+	l.bits = cl_flag(l.bits, CL_BAKED_SKY, half_a(l.vis_up_tau) > 0.15 && sky_vis_read(p, sv_probes, sv_up, sv_edge));
+	l.bits = cl_flag(l.bits, CL_READ_UP, half_a(l.vis_up_tau) > 0.15 && !(cl_is(l.bits, CL_BAKED_SKY) && sv_edge <= 0.0));
 	// The four sky probes (see the sky visibility in cloud_light_shade()), unless the last ones are kept or the baked
 	// field holds.
-	float occ_keep = cloud_light_lod >= 1 ? cloud_sky_occlusion_reach * (l.vis > 0.5 ? 0.25 : 0.5) : -1.0;
-	l.occ_reuse = cloud_sky_occlusion_reach > 0.0 && l.vis > 0.15 && abs(l.t - p_occ_t) < occ_keep;
-	l.occ_new = !l.occ_reuse && cloud_sky_occlusion_reach > 0.0 && l.vis > 0.15;
-	l.do_occ = l.occ_new && (l.sv_on ? l.sv_edge : 1.0) > 0.0;
-	l.tau_b = 0.0;
-	l.tau_top = 0.0;
-	l.up_tau = 0.0;
-	l.probes = 0.0;
-	l.li = 0;
-	l.tl = 0.0;
-	l.point = vec3(0.0);
+	float occ_keep = cloud_light_lod >= 1 ? cloud_sky_occlusion_reach * (half_a(l.vis_up_tau) > 0.5 ? 0.25 : 0.5) : -1.0;
+	l.bits = cl_flag(l.bits, CL_SKY_KEPT, cloud_sky_occlusion_reach > 0.0 && half_a(l.vis_up_tau) > 0.15 && abs(l.t - p_occ_t) < occ_keep);
+	l.bits = cl_flag(l.bits, CL_SKY_NEW, !cl_is(l.bits, CL_SKY_KEPT) && cloud_sky_occlusion_reach > 0.0 && half_a(l.vis_up_tau) > 0.15);
+	l.bits = cl_flag(l.bits, CL_READ_SKY, cl_is(l.bits, CL_SKY_NEW) && (cl_is(l.bits, CL_BAKED_SKY) ? sv_edge : 1.0) > 0.0);
+	l.vis_up_tau = half_set_b(l.vis_up_tau, 0.0);
+	l.tau_b_probes = 0u;
+	l.tau_top_tl = 0u;
+	l.bits = cl_set(l.bits, CL_LIGHT, 0);
 }
 
 // The sample's next density read: its point, and whether it takes the sample's own cover (r_own_ct). False once there
 // are none left. The phases run in order and each sums in its own order; their points do not depend on what the others
 // read.
-bool cloud_light_next(inout CloudLit l, vec3 rd, vec3 sun_dir, out vec3 r_q, out bool r_own_ct) {
-	r_q = l.p;
-	r_own_ct = false;
-	if (l.ph == 0) {
-		if (l.j < 2) {
-			r_q = l.p + sun_dir * (l.j == 0 ? 8.0 : 40.0);
-			r_own_ct = l.j == 0;
-			l.s = l.j == 0 ? 16.0 : 48.0;
+bool cloud_light_next(inout CloudLit l, vec3 p, vec3 sun_dir) {
+	if (cl_get(l.bits, CL_PHASE) == 0) {
+		if (cl_get(l.bits, CL_READ) < 2) {
+			l.s = cl_get(l.bits, CL_READ) == 0 ? 16.0 : 48.0;
 			return true;
 		}
 		l.tau = l.tau_near;
-		l.ph = 1;
-		l.j = 0;
+		l.bits = cl_set(l.bits, CL_PHASE, 1);
+		l.bits = cl_set(l.bits, CL_READ, 0);
 	}
-	if (l.ph == 1) {
-		if (l.j < l.coarse && !(l.grid && l.d >= l.grid_d - 1.0)) {
-			if (l.grid) {
+	if (cl_get(l.bits, CL_PHASE) == 1) {
+		if (cl_get(l.bits, CL_READ) < cl_get(l.bits, CL_COARSE) && !(cl_is(l.bits, CL_GRID) && l.d >= l.grid_d - 1.0)) {
+			if (cl_is(l.bits, CL_GRID)) {
 				l.step_l = min(l.step_l, l.grid_d - l.d);
 			}
 			l.s = l.step_l;
-			r_q = l.p + sun_dir * (l.d + 0.5 * l.step_l);
 			return true;
 		}
-		l.ph = 2;
-		l.j = 0;
+		l.bits = cl_set(l.bits, CL_PHASE, 2);
+		l.bits = cl_set(l.bits, CL_READ, 0);
 	}
-	if (l.ph == 2) {
-		if (l.grid && l.j == 0) {
+	if (cl_get(l.bits, CL_PHASE) == 2) {
+		if (cl_is(l.bits, CL_GRID) && cl_get(l.bits, CL_READ) == 0) {
 			// The grid's next level, a level's climb along the path (see tau_grid in cloud_light_shade()).
 			l.s = (cloud_light_grid_y.y - cloud_light_grid_y.x) / float(textureSize(cloud_light_grid, 0).z) / max(sun_dir.y, 0.02);
-			r_q = l.p + sun_dir * (l.grid_d + 0.5 * l.s);
 			return true;
 		}
-		l.ph = 3;
-		l.j = 0;
-		l.top_d = l.d;
-		l.top_step = l.grid ? max(l.step_l, 64.0) : l.step_l;
+		l.bits = cl_set(l.bits, CL_PHASE, 3);
+		l.bits = cl_set(l.bits, CL_READ, 0);
+		l.step_l = cl_is(l.bits, CL_GRID) ? max(l.step_l, 64.0) : l.step_l; // on from l.d
 	}
-	if (l.ph == 3) {
+	if (cl_get(l.bits, CL_PHASE) == 3) {
 		// Past the light grid's box, where the grid's column is not there to read: on from the coarse march to
 		// the top of the cumulus layer, steps doubling. The coarse march alone stopped some 2 km along the path,
 		// short of a big cloud's top behind its base, so far bases came out lighter than near ones, with a line
 		// where the box ended (a home-page loop, 3 Dec 2026).
-		float d_top = (cloud_top_max - l.p.y) / max(sun_dir.y, 0.02);
-		if ((l.grid ? l.far_w > 0.0 : cloud_light_grid_enabled) && l.j < (l.cheap ? 4 : 8) && l.top_d < d_top) {
-			l.s = min(l.top_step, d_top - l.top_d);
-			r_q = l.p + sun_dir * (l.top_d + 0.5 * l.s);
+		float d_top = (cloud_top_max - p.y) / max(sun_dir.y, 0.02);
+		if ((cl_is(l.bits, CL_GRID) ? cloud_light_far_share(l, p, sun_dir) > 0.0 : cloud_light_grid_enabled) && cl_get(l.bits, CL_READ) < (cl_is(l.bits, CL_CHEAP) ? 4 : 8) && l.d < d_top) {
+			l.s = min(l.step_l, d_top - l.d);
 			return true;
 		}
-		l.ph = 4;
-		l.j = 0;
+		l.bits = cl_set(l.bits, CL_PHASE, 4);
+		l.bits = cl_set(l.bits, CL_READ, 0);
 	}
-	if (l.ph == 4) {
-		if (l.do_up && l.j == 0) {
+	if (cl_get(l.bits, CL_PHASE) == 4) {
+		if (cl_is(l.bits, CL_READ_UP) && cl_get(l.bits, CL_READ) == 0) {
 			l.s = 100.0;
-			r_q = l.p + vec3(0.0, 100.0, 0.0);
-			r_own_ct = true;
 			return true;
 		}
-		l.ph = 5;
-		l.j = 0;
+		l.bits = cl_set(l.bits, CL_PHASE, 5);
+		l.bits = cl_set(l.bits, CL_READ, 0);
 	}
-	if (l.ph == 5) {
-		if (l.do_occ && l.j < 4) {
-			vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));
-			vec3 sv = vec3(-hv.z, 0.0, hv.x);
-			vec3 dir = l.j == 0 ? vec3(0.0, 1.0, 0.0) : normalize((l.j == 1 ? hv : (l.j == 2 ? sv : -sv)) + vec3(0.0, 0.7, 0.0));
+	if (cl_get(l.bits, CL_PHASE) == 5) {
+		if (cl_is(l.bits, CL_READ_SKY) && cl_get(l.bits, CL_READ) < 4) {
 			l.s = cloud_sky_occlusion_reach;
-			r_q = l.p + dir * cloud_sky_occlusion_reach;
-			r_own_ct = l.j == 0;
 			return true;
 		}
-		l.ph = 6;
-		l.j = 0;
+		l.bits = cl_set(l.bits, CL_PHASE, 6);
+		l.bits = cl_set(l.bits, CL_READ, 0);
 	}
 	// Point lights in the clouds (WeatherMap3D.add_cloud_light; Sunshine Clouds 2 lights its clouds with point
 	// lights the same way, Bonkahe 2025): fires, a town's glow, flares lighting the cloud from below. Each within
@@ -661,93 +685,121 @@ bool cloud_light_next(inout CloudLit l, vec3 rd, vec3 sun_dir, out vec3 r_q, out
 	// air beyond adds nothing), its light falling off as the inverse square times a smooth window to the reach
 	// (Karis 2013), forward-scattered through the thin part and diffused through the rest (two-stream, as the
 	// sun's).
-	[[dont_unroll]] for (; l.li < min(cloud_light_count, 8); l.li++) {
-		vec3 lv = cloud_lights[l.li].xyz - l.p;
+	[[dont_unroll]] for (; cl_get(l.bits, CL_LIGHT) < min(cloud_light_count, 8); l.bits = cl_set(l.bits, CL_LIGHT, cl_get(l.bits, CL_LIGHT) + 1)) {
+		vec3 lv = cloud_lights[cl_get(l.bits, CL_LIGHT)].xyz - p;
 		float ld2 = dot(lv, lv);
-		float reach = cloud_lights[l.li].w;
+		float reach = cloud_lights[cl_get(l.bits, CL_LIGHT)].w;
 		if (ld2 < reach * reach) {
 			float ld = sqrt(ld2);
 			l.s = min(ld, 600.0) / 3.0;
-			r_q = l.p + lv / max(ld, 0.001) * (l.s * (float(l.j) + 0.5));
 			return true;
 		}
 	}
 	return false;
 }
 
+// Where the read that cloud_light_next() chose is made: r_q comes as the sample and leaves as the read's place. True:
+// under the sample's own cover and type.
+bool cloud_light_read(CloudLit l, inout vec3 r_q, vec3 rd, vec3 sun_dir) {
+	if (cl_get(l.bits, CL_PHASE) == 0) {
+		r_q += sun_dir * (cl_get(l.bits, CL_READ) == 0 ? 8.0 : 40.0);
+		return cl_get(l.bits, CL_READ) == 0;
+	}
+	if (cl_get(l.bits, CL_PHASE) <= 3) {
+		r_q += sun_dir * ((cl_get(l.bits, CL_PHASE) == 2 ? l.grid_d : l.d) + 0.5 * l.s);
+		return false;
+	}
+	if (cl_get(l.bits, CL_PHASE) == 4) {
+		r_q.y += 100.0;
+		return true;
+	}
+	if (cl_get(l.bits, CL_PHASE) == 5) {
+		vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));
+		vec3 sv = vec3(-hv.z, 0.0, hv.x);
+		r_q += (cl_get(l.bits, CL_READ) == 0 ? vec3(0.0, 1.0, 0.0) : normalize((cl_get(l.bits, CL_READ) == 1 ? hv : (cl_get(l.bits, CL_READ) == 2 ? sv : -sv)) + vec3(0.0, 0.7, 0.0))) * cloud_sky_occlusion_reach;
+		return cl_get(l.bits, CL_READ) == 0;
+	}
+	vec3 lv = cloud_lights[cl_get(l.bits, CL_LIGHT)].xyz - r_q;
+	r_q += lv / max(length(lv), 0.001) * (l.s * (float(cl_get(l.bits, CL_READ)) + 0.5));
+	return false;
+}
+
 // Takes the extinction (1/m) at the point cloud_light_next() gave.
-void cloud_light_add(inout CloudLit l, vec3 rd, float p_sigma) {
+void cloud_light_add(inout CloudLit l, vec3 cam, vec3 rd, float p_sigma, inout vec3 r_own) {
 	float e = p_sigma * l.s;
-	if (l.ph == 0) {
+	if (cl_get(l.bits, CL_PHASE) == 0) {
 		l.tau_near += e;
-	} else if (l.ph == 1) {
+	} else if (cl_get(l.bits, CL_PHASE) == 1) {
 		l.tau += e;
 		// Behind the gate the first 75 m of the coarse march stand in for the near samples, so the shading
 		// does not jump between neighbouring pixels whose jittered steps fall either side of the gate.
-		if (!l.near_detailed && l.j < 2) {
+		if (!cl_is(l.bits, CL_NEAR_DETAILED) && cl_get(l.bits, CL_READ) < 2) {
 			l.tau_near += e;
 		}
 		l.d += l.step_l;
 		l.step_l *= 2.0;
-	} else if (l.ph == 2) {
-		l.tau_b = e;
-	} else if (l.ph == 3) {
-		l.tau_top += e;
-		l.top_d += l.s;
-		l.top_step *= 2.0;
-	} else if (l.ph == 4) {
-		l.up_tau = e;
-	} else if (l.ph == 5) {
-		l.probes += (l.j == 0 ? 0.4 : 0.2) * exp(-e);
+	} else if (cl_get(l.bits, CL_PHASE) == 2) {
+		l.tau_b_probes = half_set_a(l.tau_b_probes, e);
+	} else if (cl_get(l.bits, CL_PHASE) == 3) {
+		l.tau_top_tl = half_set_a(l.tau_top_tl, half_a(l.tau_top_tl) + e);
+		l.d += l.s;
+		l.step_l *= 2.0;
+	} else if (cl_get(l.bits, CL_PHASE) == 4) {
+		l.vis_up_tau = half_set_b(l.vis_up_tau, e);
+	} else if (cl_get(l.bits, CL_PHASE) == 5) {
+		l.tau_b_probes = half_set_b(l.tau_b_probes, half_b(l.tau_b_probes) + (cl_get(l.bits, CL_READ) == 0 ? 0.4 : 0.2) * exp(-e));
 	} else {
-		l.tl += e;
-		if (l.j == 2) {
-			vec3 lv = cloud_lights[l.li].xyz - l.p;
+		l.tau_top_tl = half_set_b(l.tau_top_tl, half_b(l.tau_top_tl) + e);
+		if (cl_get(l.bits, CL_READ) == 2) {
+			vec3 lv = cloud_lights[cl_get(l.bits, CL_LIGHT)].xyz - march_point(cam, rd, l.t);
 			float ld2 = dot(lv, lv);
-			float reach = cloud_lights[l.li].w;
+			float reach = cloud_lights[cl_get(l.bits, CL_LIGHT)].w;
 			float win = clamp(1.0 - ld2 * ld2 / (reach * reach * reach * reach), 0.0, 1.0);
-			vec3 e_l = cloud_light_colors[l.li] * (cloud_brightness * atmo_light_units) * (win * win / (ld2 + 100.0));
-			float through = exp(-l.tl);
-			l.point += e_l * (through * henyey_greenstein(dot(rd, lv / max(sqrt(ld2), 0.001)), 0.6) + max(1.0 / (1.0 + 0.75 * (1.0 - 0.85) * l.tl) - through, 0.0) * (2.0 / (4.0 * PI)));
-			l.tl = 0.0;
-			l.li++;
-			l.j = -1;
+			vec3 e_l = cloud_light_colors[cl_get(l.bits, CL_LIGHT)] * (cloud_brightness * atmo_light_units) * (win * win / (ld2 + 100.0));
+			float through = exp(-half_b(l.tau_top_tl));
+			r_own += half_b(l.profile_weight) * e_l * (through * henyey_greenstein(dot(rd, lv / max(sqrt(ld2), 0.001)), 0.6) + max(1.0 / (1.0 + 0.75 * (1.0 - 0.85) * half_b(l.tau_top_tl)) - through, 0.0) * (2.0 / (4.0 * PI)));
+			l.tau_top_tl = half_set_b(l.tau_top_tl, 0.0);
+			l.bits = cl_set(l.bits, CL_LIGHT, cl_get(l.bits, CL_LIGHT) + 1);
+			l.bits = cl_set(l.bits, CL_READ, 15); // 0 after the step below
 		}
 	}
-	l.j++;
+	l.bits = cl_set(l.bits, CL_READ, cl_get(l.bits, CL_READ) + 1);
 }
 
 // The sample's light toward the eye once its reads are in. r_occ_t, r_occ_v: the sky visibility kept for the next samples
 // (cloud_light_lod) and where along the ray it was taken. p_phase: the sun's phase per scattering octave.
-vec3 cloud_light_shade(CloudLit l, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, vec3 p_phase, float p_toward_sun, inout float r_occ_t, inout float r_occ_v) {
+vec3 cloud_light_shade(CloudLit l, vec3 p, vec3 rd, vec3 sun_dir, float cos_theta, inout float r_occ_t, inout float r_occ_v, inout vec3 r_own) {
 	float grid_dy = (cloud_light_grid_y.y - cloud_light_grid_y.x) / float(textureSize(cloud_light_grid, 0).z);
-	float grid_z = (ceil(l.grid_f) + 0.5) * grid_dy / (cloud_light_grid_y.y - cloud_light_grid_y.x);
+	float grid_f = cloud_light_grid_level(p, sun_dir, cl_is(l.bits, CL_CHEAP) ? 0.0 : cloud_light_grid_read, grid_dy);
+	float grid_z = (ceil(grid_f) + 0.5) * grid_dy / (cloud_light_grid_y.y - cloud_light_grid_y.x);
 	float tau = l.tau;
 	float tau_grid = 0.0;
-	if (l.grid) {
-		vec3 gp = l.p + sun_dir * l.grid_d;
+	if (cl_is(l.bits, CL_GRID)) {
+		vec3 gp = p + sun_dir * l.grid_d;
 		float k_l = grid_dy / max(sun_dir.y, 0.02);
 		// The read level steps up by one where the read height crosses a level, a jump in the shading that drew a
 		// sloping underside (an anvil's) in contour bands. So also read the next level up, a level's climb further
 		// along the path (one march sample across the gap), and blend by where the height falls between them: at each
 		// crossing both sides then read the same level at the same distance, and the shading is continuous.
-		float tau_b = tau + l.tau_b;
+		float tau_b = tau + half_a(l.tau_b_probes);
 		vec3 gp_b = gp + sun_dir * k_l;
 		float z_b = grid_z + grid_dy / (cloud_light_grid_y.y - cloud_light_grid_y.x);
 		if (z_b < 1.0) {
 			tau_b += light_grid_read(gp_b.xz, z_b).r;
 		}
 		float tau_a = tau + (grid_z < 1.0 ? light_grid_read(gp.xz, grid_z).r : 0.0);
-		tau_grid = mix(tau_b, tau_a, ceil(l.grid_f) - l.grid_f);
+		tau_grid = mix(tau_b, tau_a, ceil(grid_f) - grid_f);
 	}
-	if (l.grid) {
-		tau = l.far_w > 0.0 ? mix(tau_grid, tau + l.tau_top, l.far_w) : tau_grid;
+	if (cl_is(l.bits, CL_GRID)) {
+		float far_w = cloud_light_far_share(l, p, sun_dir);
+		tau = far_w > 0.0 ? mix(tau_grid, tau + half_a(l.tau_top_tl), far_w) : tau_grid;
 	} else if (cloud_light_grid_enabled) {
-		tau += l.tau_top;
+		tau += half_a(l.tau_top_tl);
 	}
 	// Multiple scattering by Wrenninge's octaves: scattering, extinction and phase eccentricity
 	// each halved per octave.
-	vec3 light = sun_radiance * (exp(-tau) * p_phase.x + 0.5 * exp(-0.5 * tau) * p_phase.y + 0.25 * exp(-0.25 * tau) * p_phase.z);
+	// The shares of the sun, of the sky's light from below and of that from above.
+	vec3 light = vec3(exp(-tau) * cloud_phase(cos_theta, 1.0) + 0.5 * exp(-0.5 * tau) * cloud_phase(cos_theta, 0.5) + 0.25 * exp(-0.25 * tau) * cloud_phase(cos_theta, 0.25), 0.0, 0.0);
 	// Light that has scattered many times: the diffuse field of a thick, non-absorbing layer in the
 	// two-stream approximation (Bohren 1987). The down stream at optical depth tau carries
 	// 1 / (1 + 3/4 (1 - g) tau) of the sun's flux, and the up stream about as much again near the lit
@@ -758,7 +810,7 @@ vec3 cloud_light_shade(CloudLit l, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec
 	// cloud was one flat tone, a cut-out; at twice it the shaded side darkens while an overcast deck (whose
 	// diffuse light this also is) keeps most of its brightness (four times darkened decks to a storm).
 	// Toward the sun deep inside, the field is absorbed more slowly (the inner glow).
-	float glow = p_toward_sun * l.profile;
+	float glow = smoothstep(0.0, 0.9, cos_theta) * half_a(l.profile_weight);
 	float diffuse = 1.0 / (1.0 + 0.75 * (1.0 - 0.85) * tau * mix(2.0, 1.4, glow));
 	// Nubis's multiple scattering as a probability field (Schneider 2022, 2023): light has had room to
 	// scatter many times only some way into a cloud, so the diffuse field fades toward its thin edge: dark
@@ -768,21 +820,27 @@ vec3 cloud_light_shade(CloudLit l, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec
 	// the crests and turrets darken more sharply than the soft flanks lower down; and the vertical term,
 	// pow(remap(h, 0.07, 0.14, 0.1, 1.0), 0.8), dims the bottom of each cloud, where less light has scattered in
 	// from below: the dark flat base under a sunlit body.
-	float hf = clamp((l.p.y - wc_base_at(l.p.xz)) / wc_top_height(l.ct.y), 0.0, 1.0);
-	float depth_probability = pow(smoothstep(0.0, 0.6, l.profile), mix(0.5, 2.0, smoothstep(0.3, 0.85, hf)));
+	float hf = clamp((p.y - wc_base_at(p.xz)) / wc_top_height(l.ct.y), 0.0, 1.0);
+	float depth_probability = pow(smoothstep(0.0, 0.6, half_a(l.profile_weight)), mix(0.5, 2.0, smoothstep(0.3, 0.85, hf)));
 	float vertical_probability = pow(mix(0.1, 1.0, clamp((hf - 0.07) / 0.07, 0.0, 1.0)), 0.8);
 	float ms_probability = mix(0.25, 1.0, depth_probability) * vertical_probability;
 	// The billows between this point and the sun (the detailed near samples) shade the scattered light too, as
 	// Nubis Cubed attenuates its scattering field by the summed density toward the sun: crests lit, creases dim.
-	light += sun_radiance * diffuse * ms_probability * exp(-cloud_surface_occlusion * l.tau_near) * (2.0 / (4.0 * PI));
+	light.x += diffuse * ms_probability * exp(-cloud_surface_occlusion * l.tau_near) * (2.0 / (4.0 * PI));
 	// Sky light enters a cloud's outer shell only (Nubis's ambient approximation, pow(1 - profile, 0.5)),
 	// with a floor for the light the cloud's own body passes on, so a deck's inside stays lit.
 	// Sky light from above is cut by the cloud over the point (Nubis Cubed scales its ambient by the summed
 	// density toward the sky; SunshineClouds2 reads the density one step up): one coarse read 100 m above,
 	// so undersides and the lee of towers darken while the tops stay open to the sky.
-	float up_tau = l.vis > 0.15 ? (l.sv_on && l.sv_edge <= 0.0 ? l.sv_up : l.up_tau) : 2.0 * (1.0 - hf);
-	if (l.sv_on && l.sv_edge > 0.0) {
-		up_tau = mix(l.sv_up, up_tau, l.sv_edge);
+	vec4 sv_probes = vec4(0.0);
+	float sv_up = 0.0;
+	float sv_edge = 1.0;
+	if (cl_is(l.bits, CL_BAKED_SKY)) {
+		sky_vis_read(p, sv_probes, sv_up, sv_edge); // as cloud_light_setup() did
+	}
+	float up_tau = half_a(l.vis_up_tau) > 0.15 ? (cl_is(l.bits, CL_BAKED_SKY) && sv_edge <= 0.0 ? sv_up : half_b(l.vis_up_tau)) : 2.0 * (1.0 - hf);
+	if (cl_is(l.bits, CL_BAKED_SKY) && sv_edge > 0.0) {
+		up_tau = mix(sv_up, up_tau, sv_edge);
 	}
 	float sky_vis = mix(0.5, 1.0, exp(-up_tau));
 	// Sky visibility over a turret's reach (cloud_sky_occlusion_reach, 250 m): the transmittance toward four points
@@ -791,48 +849,48 @@ vec3 cloud_light_shade(CloudLit l, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec
 	// from the summed density toward the sky). A crest sees open sky and stays bright, a crease between turrets sees
 	// cloud on every side and darkens: the turrets stand in relief on a face the sun does not reach, where one read
 	// straight up left a storm tower's shaded wall a single flat tone. The four probes are cloud_light_next()'s.
-	if (l.occ_reuse) {
+	if (cl_is(l.bits, CL_SKY_KEPT)) {
 		sky_vis = r_occ_v;
-	} else if (l.occ_new) {
+	} else if (cl_is(l.bits, CL_SKY_NEW)) {
 		// The baked field where it holds (up, and toward the camera and either side through its azimuth series);
 		// the four probes past it, blended over its outer tenth.
 		float v = 0.0;
-		if (l.sv_on) {
+		if (cl_is(l.bits, CL_BAKED_SKY)) {
 			float a = atan(-rd.z, -rd.x);
-			v = 0.4 * exp(-l.sv_probes.x);
-			v += 0.2 * exp(-sky_vis_azimuth(l.sv_probes, a));
-			v += 0.2 * exp(-sky_vis_azimuth(l.sv_probes, a + 0.5 * PI));
-			v += 0.2 * exp(-sky_vis_azimuth(l.sv_probes, a - 0.5 * PI));
+			v = 0.4 * exp(-sv_probes.x);
+			v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a));
+			v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a + 0.5 * PI));
+			v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a - 0.5 * PI));
 		}
-		if (l.do_occ) {
-			v = l.sv_on ? mix(v, l.probes, l.sv_edge) : l.probes;
+		if (cl_is(l.bits, CL_READ_SKY)) {
+			v = cl_is(l.bits, CL_BAKED_SKY) ? mix(v, half_b(l.tau_b_probes), sv_edge) : half_b(l.tau_b_probes);
 		}
 		sky_vis = mix(0.15, 1.0, v);
 		r_occ_t = l.t;
 		r_occ_v = sky_vis;
 	}
-	light += mix(ambient_bottom, ambient_top, mix(0.4, 1.0, hf)) * mix(0.5, 1.0, sqrt(1.0 - l.profile)) * sky_vis * 1.4;
+	float from_above = mix(0.4, 1.0, hf);
+	light.yz = vec2(1.0 - from_above, from_above) * (mix(0.5, 1.0, sqrt(1.0 - half_a(l.profile_weight))) * sky_vis * 1.4);
 	// Light bounced off the sunlit clouds round the point (cloud-to-cloud interreflection): the light grid's green
 	// is the sunlit share of the cloud within about 600 m (blurred on the CPU, as voxel cone tracing prefilters
 	// its voxels, Crassin 2011), reflected at a cumulus' albedo-weighted 0.7 and spread like the diffuse term. It
 	// lights the shaded side of a tower that faces a sunlit neighbour; it enters the shell as the sky's light does.
-	vec3 bp = l.p - vec3(cloud_light_grid_box.x, cloud_light_grid_y.x, cloud_light_grid_box.y);
+	vec3 bp = p - vec3(cloud_light_grid_box.x, cloud_light_grid_y.x, cloud_light_grid_box.y);
 	vec3 b_uvw = vec3(bp.x / cloud_light_grid_box.z, bp.z / cloud_light_grid_box.z, bp.y / (cloud_light_grid_y.y - cloud_light_grid_y.x));
 	if (cloud_bounce > 0.0 && cloud_light_grid_enabled && cloud_light_grid_box.w > 0.5 && all(greaterThanEqual(b_uvw, vec3(0.0))) && all(lessThanEqual(b_uvw, vec3(1.0)))) {
 		// Faded out over the box's outer tenth, as the sun's path hands over to the march there.
 		vec2 be = abs(b_uvw.xy * 2.0 - 1.0);
-		light += sun_radiance * (cloud_bounce * 0.7 * light_grid_read(l.p.xz, b_uvw.z).g * (2.0 / (4.0 * PI))) * mix(0.5, 1.0, sqrt(1.0 - l.profile)) * (1.0 - smoothstep(0.8, 1.0, max(be.x, be.y)));
+		light.x += (cloud_bounce * 0.7 * light_grid_read(p.xz, b_uvw.z).g * (2.0 / (4.0 * PI))) * mix(0.5, 1.0, sqrt(1.0 - half_a(l.profile_weight))) * (1.0 - smoothstep(0.8, 1.0, max(be.x, be.y)));
 	}
-	light += l.point;
 	// The towns' light from below (Kocifaj et al., PNAS 2025: the cloud base a diffuse reflector of the upward light
 	// that reaches it): a thick base sends back albedo E / pi, which the march's sum over the base's first optical
 	// depth returns as the light here; deeper in, the two-stream diffuse share of it that has come up through the
 	// cloud under the point (its optical depth from the base, at this point's density).
 	if (town_count > 0 && star_energy_per_lux > 0.0) {
 		vec3 t_dir;
-		vec3 e_town = town_light_at(l.p, t_dir);
-		float tau_up = l.sigma * max(l.p.y - wc_base_at(l.p.xz), 0.0);
-		light += e_town * (star_energy_per_lux * cloud_brightness * town_cloud_albedo / PI) / (1.0 + 0.75 * (1.0 - 0.85) * tau_up);
+		vec3 e_town = town_light_at(p, t_dir);
+		float tau_up = l.sigma * max(p.y - wc_base_at(p.xz), 0.0);
+		r_own += half_b(l.profile_weight) * e_town * (star_energy_per_lux * cloud_brightness * town_cloud_albedo / PI) / (1.0 + 0.75 * (1.0 - 0.85) * tau_up);
 	}
 	return light;
 }
@@ -840,7 +898,7 @@ vec3 cloud_light_shade(CloudLit l, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec
 // p_seg of p_segs: the stretch of the ray this invocation marches (the sky's segmented march, REPROJECTION_SEGMENT; one
 // segment marches it all).
 // p_range: the stretch of the ray (m from cam) marched, the near or the far side of the far panorama's split.
-vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, vec2 p_range, out float r_depth) {
+vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, int steps, float jitter, float p_pixel, int p_seg, int p_segs, vec2 p_range, out float r_depth, out vec3 r_own) {
 #ifdef ATMO_SCATTERING
 	// The air in front hazes far clouds into the horizon (aerial perspective), so the deck runs out to it.
 	const float far = 200000.0;
@@ -848,6 +906,8 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	float far = cloud_far;
 #endif
 	r_depth = 0.0;
+	vec3 own = vec3(0.0); // the point lights' and the towns' light
+	r_own = own;
 	vec3 ro = vec3(0.0, PLANET_RADIUS + cam.y, 0.0);
 	float r_base = PLANET_RADIUS + cloud_base_min;
 	float r_top = PLANET_RADIUS + cloud_top_max;
@@ -924,19 +984,14 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		r_depth = t1;
 		return vec4(0.0, 0.0, 0.0, 1.0);
 	}
-	float cos_theta = dot(rd, sun_dir);
 	// A low sun's light crosses the deck for kilometres: two more doubling steps (to 6.4 km) under 15 degrees,
 	// so a cloud stands in its neighbours' shadow at sunset rather than every cloud lit whole.
 	int light_steps = cloud_light_steps + (sun_dir.y < 0.26 ? 2 : 0);
 	vec3 radiance = vec3(0.0);
 	float transmittance = 1.0;
 	// The view direction is fixed along the ray, so the phase of each octave is too.
-	float phase0 = cloud_phase(cos_theta, 1.0);
-	float phase1 = cloud_phase(cos_theta, 0.5);
-	float phase2 = cloud_phase(cos_theta, 0.25);
 	// Toward the sun the light inside a cloud turns isotropic and is absorbed more slowly (Nubis Cubed's inner
 	// glow): the multiple scattering field's attenuation relaxes looking toward the sun.
-	float toward_sun = smoothstep(0.0, 0.9, cos_theta);
 	// Adaptive refinement (Schneider 2015; Hillaire 2016): long steps through clear air; on reaching cloud, one
 	// step back and short steps (cloud_refine of a long one) while inside, back to long steps after four empty
 	// short ones. Edges and the near shading are sampled metres apart instead of tens, so they come out crisp
@@ -996,13 +1051,12 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	int nb = 0;
 #endif
 	bool done = false;
-	vec3 phase = vec3(phase0, phase1, phase2);
 	// The merged march (CLOUD_MERGED_MARCH): a sample's lighting reads are made by the march's own loop, one a trip, so
 	// the density is in the loop once.
 	bool lighting = false;
 	CloudLit lit;
-	vec3 lit_q = vec3(0.0);
-	bool lit_own_ct = false;
+	lit.bits = 0u;
+	lit.vis_up_tau = 0u;
 	[[dont_unroll]] for (int i = 0; i <= max_iter; i++) {
 		if (clear_loop && !fine && !lighting && !done) {
 			// The long steps through clear air in a loop of their own, small enough for a phone's instruction cache; the
@@ -1038,16 +1092,16 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			// handful of samples, which no amount of jitter averaging settled into anything smoother than a grain.
 			bool over = cloud_sample_budget > 0.0 && float(n_lit) >= cloud_sample_budget;
 			float st = over ? st_grow : (fine ? min(min(ds_fine, max(40.0, 0.004 * t)) * mix(1.0, cloud_refine_relax, smoothstep(0.7, 0.15, vis)), ds) : ds);
-			vec3 pl = ro + rd * t;
-			vec3 p = vec3(cam.x + rd.x * t, length(pl) - PLANET_RADIUS, cam.z + rd.z * t);
 			// The trip's density read: the march's step, or the next of the sample's lighting.
-			vec3 q = p;
+			vec3 q = march_point(cam, rd, t);
 			bool detail = fine || refine >= 1.0;
 			float foot = min(st, t * p_pixel);
 #ifdef CLOUD_MERGED_MARCH
+			bool lit_own_ct = false;
 			if (lighting) {
-				q = lit_q;
-				detail = lit.ph == 0;
+				q = march_point(cam, rd, lit.t);
+				lit_own_ct = cloud_light_read(lit, q, rd, sun_dir);
+				detail = cl_get(lit.bits, CL_PHASE) == 0;
 				foot = detail ? lit.fp : lit.s;
 			}
 			vec2 ct = lighting && lit_own_ct ? lit.ct : wc_cover_type(q.xz);
@@ -1063,7 +1117,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			float sigma = wc_extinction_p(q, ct, detail, foot, profile);
 			dbg_eval++;
 			if (lighting) {
-				cloud_light_add(lit, rd, sigma);
+				cloud_light_add(lit, cam, rd, sigma, own);
 				i--; // not a step of the march
 			} else {
 				dbg_iter++;
@@ -1076,6 +1130,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 							t_back = t + st;
 						}
 					} else if (skip_on && !clear_loop) {
+						vec3 p = march_point(cam, rd, t);
 						// Clear air: jump the empty-space grid's distance where it is longer than a step (Nubis Cubed's
 						// max(sdf, step); Hart 1995), the nearest voxel's value (a Chebyshev bound, so any direction is safe).
 						vec3 su = vec3((p.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (p.y - cloud_light_grid_y.x) / (cloud_light_grid_y.y - cloud_light_grid_y.x), (p.z - cloud_light_grid_box.y) / cloud_light_grid_box.z);
@@ -1123,18 +1178,17 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 				if (p_segs > 1 && !lanes) {
 					st = min(st, seg_t1 - t);
 				}
+				vec3 p = q;
 				// Energy-conserving step (Hillaire 2016): albedo 1, so the scattering is the extinction.
 				float tr = exp(-sigma * st);
 #ifdef CLOUD_MERGED_MARCH
-				lit.p = p;
 				lit.t = t;
 				lit.ct = ct;
 				lit.sigma = sigma;
-				lit.profile = profile;
-				lit.weight = transmittance * (1.0 - tr);
-				lit.cheap = cloud_light_budget > 0.0 && float(n_lit) > cloud_light_budget;
-				lit.vis = lit.cheap ? 0.0 : vis;
-				cloud_light_setup(lit, sun_dir, light_steps, st_l, p_pixel, occ_t, near_reuse, near_tau);
+				lit.profile_weight = packHalf2x16(vec2(profile, transmittance * (1.0 - tr)));
+				lit.bits = cl_flag(lit.bits, CL_CHEAP, cloud_light_budget > 0.0 && float(n_lit) > cloud_light_budget);
+				lit.vis_up_tau = half_set_a(lit.vis_up_tau, cl_is(lit.bits, CL_CHEAP) ? 0.0 : vis);
+				cloud_light_setup(lit, p, sun_dir, light_steps, st_l, p_pixel, occ_t, near_reuse, near_tau);
 #else
 				if (owned) {
 					vec4 sa = vec4(p, t);
@@ -1171,10 +1225,10 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			}
 		}
 #ifdef CLOUD_MERGED_MARCH
-		lighting = cloud_light_next(lit, rd, sun_dir, lit_q, lit_own_ct);
+		lighting = cloud_light_next(lit, march_point(cam, rd, lit.t), sun_dir);
 		if (!lighting) {
 			near_tau = lit.tau_near;
-			radiance += lit.weight * cloud_light_shade(lit, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, phase, toward_sun, occ_t, occ_v);
+			radiance += half_b(lit.profile_weight) * cloud_light_shade(lit, march_point(cam, rd, lit.t), rd, sun_dir, dot(rd, sun_dir), occ_t, occ_v, own);
 		}
 #else
 		if (nb > 0 && (done || !lanes || n_samp % (4 * p_segs) == 0)) {
@@ -1182,30 +1236,28 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 				vec4 sa = k == 0 ? lb_a0 : (k == 1 ? lb_a1 : (k == 2 ? lb_a2 : lb_a3));
 				vec4 sb = k == 0 ? lb_b0 : (k == 1 ? lb_b1 : (k == 2 ? lb_b2 : lb_b3));
 				vec4 sc = k == 0 ? lb_c0 : (k == 1 ? lb_c1 : (k == 2 ? lb_c2 : lb_c3));
-				lit.p = sa.xyz;
 				lit.t = sa.w;
 				lit.ct = sb.xy;
 				lit.sigma = sc.x;
-				lit.profile = sc.y;
-				lit.weight = sc.z;
+				lit.profile_weight = packHalf2x16(vec2(sc.y, sc.z));
 				// Past the lighting budget: lit as a sample behind most of the pixel's cover (the gates read vis).
-				lit.cheap = cloud_light_budget > 0.0 && sc.w > cloud_light_budget;
-				lit.vis = lit.cheap ? 0.0 : sb.w;
-				cloud_light_setup(lit, sun_dir, light_steps, sb.z, p_pixel, occ_t, near_reuse, near_tau);
+				lit.bits = cl_flag(lit.bits, CL_CHEAP, cloud_light_budget > 0.0 && sc.w > cloud_light_budget);
+				lit.vis_up_tau = half_set_a(lit.vis_up_tau, cl_is(lit.bits, CL_CHEAP) ? 0.0 : sb.w);
+				cloud_light_setup(lit, sa.xyz, sun_dir, light_steps, sb.z, p_pixel, occ_t, near_reuse, near_tau);
 				// Every read of the lighting from one loop and one call site: each call site is a whole copy of the density in
 				// the code (docs/ideas/clouds.md, compile time).
 				[[dont_unroll]] for (int it = 0; it < 64; it++) {
-					vec3 q;
-					bool own_ct;
-					if (!cloud_light_next(lit, rd, sun_dir, q, own_ct)) {
+					if (!cloud_light_next(lit, sa.xyz, sun_dir)) {
 						break;
 					}
-					bool near = lit.ph == 0;
-					cloud_light_add(lit, rd, wc_extinction(q, own_ct ? lit.ct : wc_cover_type(q.xz), near, near ? lit.fp : lit.s));
+					vec3 q = sa.xyz;
+					bool own_ct = cloud_light_read(lit, q, rd, sun_dir);
+					bool near = cl_get(lit.bits, CL_PHASE) == 0;
+					cloud_light_add(lit, cam, rd, wc_extinction(q, own_ct ? lit.ct : wc_cover_type(q.xz), near, near ? lit.fp : lit.s), own);
 					dbg_eval++;
 				}
 				near_tau = lit.tau_near;
-				radiance += lit.weight * cloud_light_shade(lit, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, phase, toward_sun, occ_t, occ_v);
+				radiance += half_b(lit.profile_weight) * cloud_light_shade(lit, march_point(cam, rd, lit.t), rd, sun_dir, dot(rd, sun_dir), occ_t, occ_v, own);
 			}
 			nb = 0;
 		}
@@ -1226,6 +1278,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	// Far clouds fade into the air.
 	r_depth = transmittance < 1.0 ? depth_sum / (1.0 - transmittance) : t1;
 	float fade = 1.0 - smoothstep(0.5 * far, far, t0);
+	r_own = own * fade;
 	return vec4(radiance * fade, mix(1.0, transmittance, fade));
 }
 
@@ -2234,7 +2287,6 @@ vec4 march_lake_snow(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 am
 	return vec4(col, tr);
 }
 
-
 // Haboob dust walls (docs/ideas/clouds.md, "Haboob dust wall in the cloud march"): the mineral dust layer
 // WeatherMap3D publishes (weather_dust_map over weather_map_rect: R the column in g/m2, G the top above the ground
 // in m with the density current's raised nose, B the head share 0..1), marched as a participating medium from the
@@ -2490,10 +2542,10 @@ vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3
 	vec3 sun_mid = sun_radiance;
 	vec3 sun_high = sun_radiance;
 #ifdef ATMO_SCATTERING
-	vec3 t_base = max(atmo_light_transmittance(atmo_radii.x + cloud_base_height, sun_dir.y), vec3(1e-4));
-	sun_mid = sun_radiance * min(atmo_light_transmittance(atmo_radii.x + cloud_mid_height, sun_dir.y) / t_base, vec3(20.0));
-	sun_high = sun_radiance * min(atmo_light_transmittance(atmo_radii.x + cloud_high_height, sun_dir.y) / t_base, vec3(20.0));
 #endif
+	float d_low;
+	vec3 own;
+	vec4 low = march_cumulus(cam, rd, sun_dir, steps, jitter, p_pixel, p_seg, p_segs, p_range, d_low, own);
 	if (cloud_mid_cover > 0.001 || cloud_storm_count > 0) {
 		float y_mid_low = cloud_base_height + 0.5 * cloud_thickness;
 		float t_l = rd.y > 0.01 ? (y_mid_low - cam.y) / rd.y : 30000.0;
@@ -2504,8 +2556,11 @@ vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3
 		float tau_m = wc_mid_cover(pm) * cloud_mid_tau / max(sun_dir.y, 0.1);
 		sun_low *= 1.0 / (1.0 + 0.75 * 0.15 * tau_m);
 	}
-	float d_low;
-	vec4 low = march_cumulus(cam, rd, sun_dir, sun_low, ambient_top, ambient_bottom, steps, jitter, p_pixel, p_seg, p_segs, p_range, d_low);
+	if (cloud_debug_cost > 0.5) {
+		r_depth = d_low;
+		return low;
+	}
+	low.rgb = low.r * sun_low + low.g * ambient_bottom + low.b * ambient_top + own;
 	if (p_far.a < 0.999) {
 		low = cloud_over(low, d_low, p_far, p_far_depth, d_low);
 	}
@@ -2513,6 +2568,11 @@ vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3
 		r_depth = d_low;
 		return low;
 	}
+#ifdef ATMO_SCATTERING
+	vec3 t_base = max(atmo_light_transmittance(atmo_radii.x + cloud_base_height, sun_dir.y), vec3(1e-4));
+	sun_mid = sun_radiance * min(atmo_light_transmittance(atmo_radii.x + cloud_mid_height, sun_dir.y) / t_base, vec3(20.0));
+	sun_high = sun_radiance * min(atmo_light_transmittance(atmo_radii.x + cloud_high_height, sun_dir.y) / t_base, vec3(20.0));
+#endif
 	// Split lighting (cloud_segment_split): the other layers' light goes in the last invocation alone; the others keep
 	// their opacity, so each invocation returns its cumulus share as seen through them (the layers composite linearly).
 	float side = (p_segs > 1 && cloud_segment_split == 1 && p_seg != p_segs - 1) ? 0.0 : 1.0;
@@ -2947,10 +3007,6 @@ void sky() {
 		}
 	} else if (AT_HALF_RES_PASS) {
 		// The clouds over the air.
-		vec4 air = vec4(QUARTER_RES_COLOR.rgb, 1.0);
-		if (QUARTER_RES_TABLE.x > 0.0) {
-			air.rgb = quarter_res_table(atmo_view_table_uv(EYEDIR, cam_h, QUARTER_RES_TABLE.y)).rgb;
-		}
 		float r_c = atmo_radii.x + cloud_base_height;
 		vec3 sun_radiance = e0 * atmo_light_transmittance(r_c, l0.y) * cloud_brightness;
 		vec3 ambient_top;
@@ -3024,6 +3080,10 @@ void sky() {
 		} else {
 		if (dot(e0, vec3(1.0)) > 0.0 || cloud_light_count > 0 || town_count > 0) {
 			clouds = march_clouds(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, seg, segs, cu_range, far_c, far_d, cloud_depth);
+		}
+		vec4 air = vec4(QUARTER_RES_COLOR.rgb, 1.0);
+		if (QUARTER_RES_TABLE.x > 0.0) {
+			air.rgb = quarter_res_table(atmo_view_table_uv(EYEDIR, cam_h, QUARTER_RES_TABLE.y)).rgb;
 		}
 		if (clouds.a < 0.999) {
 			// Aerial perspective (Hillaire 2020): the clouds seen through the air in front of them, which

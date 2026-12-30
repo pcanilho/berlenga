@@ -2701,3 +2701,32 @@ Not timed on a phone yet, and on the CPU no faster.
 
 The picture with the loop against without, settled, two launches: 54.8 dB at cover 0.45, 56.2 at 0.2, 48.4 at 0.7, 45.4 at 0.9.
 Two launches of the old march differ as much (48.6 and 45.7 at 0.7 and 0.9): the maps bake on worker threads.
+
+
+### What the clouds' loop holds (30 Dec)
+
+A Galaxy S25 (Adreno 830) draws some versions of this sky wrong: smooth clouds without their erosion, right only in the first
+pixels of each 8 x 8 group, and no haze in front of them. A Galaxy A35 and lavapipe draw every version right. The S25's driver
+reports 48 of 48 registers and values parked in memory for every version, right and wrong ones alike, and in the wrong ones what
+crosses the march's loop comes back changed. Rewriting single expressions moved the fault about and never cured it.
+
+So the loop has to hold less. Mesa's compiler for the same chip, asked for the fullest point of the half resolution program
+(half registers; the chip has 384):
+
+| | before | after | spill writes before / after |
+| --- | --- | --- | --- |
+| the usual fair sky | 455 | 372 | 25 / 25 |
+| every kind of cloud | 511 | 386 | 226 / 88 |
+
+The fullest point is a noise loop inside the density read, where the march's state, a sample's lighting state and the sky's own
+values are all alive. What went:
+
+- the sun's and the sky's colours: the march sums the three shares (sun, sky from below, sky from above) and the colours are
+  read after it, as are the air behind the clouds and the higher layers' sun;
+- a sample's point, the next read's point, the light grid's level and the baked sky's values, each worked out again from the
+  distance along the ray;
+- twelve switches and small numbers, now bits of one word, and eight shares and optical depths, now half floats in pairs.
+
+Moving statements alone changes nothing: a compiler already does that. The picture stays: 43 to 45 dB against the old loop at
+320 x 148, as much as two launches of the old one differ, and 37 dB (two launches 38) under a storm, a town and two lights in the
+clouds at night. Not proven on the S25 yet.
