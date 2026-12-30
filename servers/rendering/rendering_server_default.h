@@ -70,6 +70,7 @@ class RenderingServerDefault : public RenderingServer {
 	static void _changes_changed() {}
 
 	uint64_t frame_profile_frame = 0;
+	uint64_t frame_gpu_end_before = 0; // When the GPU finished the frame before (see OS::add_frame_gpu_time()).
 	Vector<RenderingServerTypes::FrameProfileArea> frame_profile;
 
 	double frame_setup_time = 0;
