@@ -204,12 +204,28 @@ between glslang and the driver, on lavapipe. 960x540, dB against twice the size:
 With the fix, `times.gd` in 16 bits gives 28.5 early, 30.1 settled and 26.6 panning, against 26.9, 29.2 and 26.7 in 32 bits.
 `times.gd` says WRONG PICTURE now, and saves the pictures with `save_to`.
 
-GPU ms on those phones, 2340x1080 from 60%, in the light scene (the passes do their work whatever they write):
+Both phones draw it right with the fix (30 December 2026, dB against twice the size):
 
-| | full size | FSR 1 | GSR 2 | motion vectors | convert | upscale |
-| --- | --- | --- | --- | --- | --- | --- |
-| S25 | 4.78 | 6.23 | 8.78 | 0.48 | 1.07 | 4.69 |
-| A35 | 14.90 | 17.59 | 19.45 | 0.80 | 1.79 | 12.86 |
+| | early | settled | panning |
+| --- | --- | --- | --- |
+| A35, GSR 2 | 27.1 | 29.2 | 26.6 |
+| S25, GSR 2 | 27.2 | 29.2 | 26.6 |
+| both, full size | 29.4 | 29.4 | 27.0 to 27.2 |
+| both, FSR 1 | 25.2 to 25.3 | 25.2 to 25.3 | 24.7 to 24.8 |
+| both, GSR 1 | 24.9 | 24.9 | 24.5 |
 
-Open: GSR 2's picture on Android phones with the fix, those 3.5 ms, the heavy scene at full size against 60%, and the moving
-picture on a phone (`times.gd` now compares a pan too).
+GPU ms and fps, 2340x1080 from 60%, the light scene and the heavy one (`times.gd`, `heavy`), once there and back:
+
+| | full size | FSR 1 | GSR 1 | GSR 2 | GSR 2's passes: motion, convert, upscale |
+| --- | --- | --- | --- | --- | --- |
+| A35, heavy | 40.2, 22 fps | 29.7, 27 fps | 25.9, 30 fps | 26.5, 30 fps | 0.43, 0.92, 7.72 |
+| A35, light | 18.1, 35 fps | 18.6, 36 fps | 16.0, 40 fps | 19.9, 40 fps | 0.68, 1.40, 13.10 |
+| S25, heavy | 6.9, 119 fps | 6.3, 120 fps | 6.1, 120 fps | 6.1, 120 fps | 0.13, 0.28, 1.30 |
+| S25, light | 4.7, 120 fps | 5.2, 120 fps | 3.8, 120 fps | 4.5, 120 fps | 0.24, 0.50, 2.28 |
+
+- On the A35 GSR 2 pays in a scene that is limited by its pixels, a third off the frame, and costs as much as GSR 1 there for 4 dB
+  more in a still view and 2 in a pan. In the light scene it takes longer than full size there.
+- The same passes take 1.5 to 1.8 times as long in the light scene on both phones, on the same number of pixels. A lower GPU
+  clock would do that; it was not read. So the rows compare within a scene only, and the S25's, held at 120 fps, hardly at all.
+
+Open: MetalFX's cost with its fast version, and those 3.5 ms, on an iPhone (the harbour's upscaler check).
