@@ -1,0 +1,6 @@
+# The downloaded buggy and what is cut from it.
+buggy/scan/*.zip
+buggy/scan/*.res
+buggy/scan/scan.tscn
+.godot/
+export/
