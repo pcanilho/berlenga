@@ -212,6 +212,7 @@ Both phones draw it right with the fix (30 December 2026, dB against twice the s
 | S25, GSR 2 | 27.2 | 29.2 | 26.6 |
 | both, full size | 29.4 | 29.4 | 27.0 to 27.2 |
 | both, FSR 1 | 25.2 to 25.3 | 25.2 to 25.3 | 24.7 to 24.8 |
+| both, GSR 1 | 24.9 | 24.9 | 24.5 |
 
 GPU ms and fps, 2340x1080 from 60%, the light scene and the heavy one (`times.gd`, `heavy`), once there and back:
 
@@ -223,7 +224,7 @@ GPU ms and fps, 2340x1080 from 60%, the light scene and the heavy one (`times.gd
 | S25, light | 4.7, 120 fps | 5.2, 120 fps | 3.8, 120 fps | 4.5, 120 fps | 0.24, 0.50, 2.28 |
 
 - On the A35 GSR 2 pays in a scene that is limited by its pixels, a third off the frame, and costs as much as GSR 1 there for 4 dB
-  more in a still view and 2 in a pan. In a light scene it takes longer than full size.
+  more in a still view and 2 in a pan. In the light scene it takes longer than full size there.
 - The same passes take 1.5 to 1.8 times as long in the light scene on both phones, on the same number of pixels. A lower GPU
   clock would do that; it was not read. So the rows compare within a scene only, and the S25's, held at 120 fps, hardly at all.
 
