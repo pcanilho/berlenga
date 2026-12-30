@@ -205,6 +205,7 @@ to 1.5 s on four threads, the list takes 0.1 to 0.2 s of that; the longest frame
 (it was 5 s with the embers' shader). The first frame with gas, driver cache filled: 2.1 to 0.7 s, where the gas's usual
 frame is 0.6 s. With an empty driver cache it stays at 3 to 8 s here, because the software driver compiles a shader when
 it first runs, not when the pipeline is made; GPU drivers compile when it is made. Test: `docs/bench/flow_pipelines`.
+On phones (30 Dec) all 45 were ready after 2.0 s on a Galaxy S25 and 6.5 s on a Galaxy A35.
 
 Not done: per-format shader variants (would let GPUs without typeless storage reads run Flow; Flow picks image
 formats at run time, so each shader would need several),
