@@ -2676,3 +2676,28 @@ are now sent as zero where no wave cloud can form, which over most terrain is mo
 one small version, and a sky over terrain would lose it whenever a wave cloud can form.
 
 Contrails stay in the code: their traffic is not zero by default.
+
+### Clear air in a small loop (29 Dec)
+
+With clouds in view the half resolution march takes 43 ms of a Galaxy S25's GPU a frame. Halving the long steps takes it to 26,
+while leaving out about half of the shader's instructions, few of them in the march's loop, takes it from 46 to 41 only. So the time goes
+with the turns of the loop, and each turn runs the whole density: far more code than the 16 KB cache holds, fetched again each
+turn, for every pixel of a group as long as one of them needs it. Most turns are long steps through clear air.
+
+On Mobile those now have a loop of their own (`wc_clear_air()`): the empty-space grid first, then the cells' own outlines from
+the cell table, and nothing else. It ends at the first point that may hold cloud, and the density's loop goes on from there. A
+group's pixels also reach their clouds before the long code runs, where they used to run it for each other's clear air; Aila and
+Laine's while-while traversal (HPG 2009) does the same for rays.
+
+It passes only points where the density returns zero before its noise, on the same steps, so the picture stays. It rests with
+storms, lake bands, fractus and effectors, whose clouds reach out of their cells. `cloud_clear_loop` false goes back.
+
+| lavapipe, 640 x 296, cover 0.45, mean over the sky | before | after |
+| --- | --- | --- |
+| turns of the density's loop a pixel | 45.7 | 19.4 |
+| density reads a pixel, lighting included | 57.6 | 31.1 |
+
+Not timed on a phone yet, and on the CPU no faster.
+
+The picture with the loop against without, settled, two launches: 54.8 dB at cover 0.45, 56.2 at 0.2, 48.4 at 0.7, 45.4 at 0.9.
+Two launches of the old march differ as much (48.6 and 45.7 at 0.7 and 0.9): the maps bake on worker threads.

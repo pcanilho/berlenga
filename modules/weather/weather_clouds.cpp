@@ -2180,18 +2180,23 @@ float wc_lake_effect(vec2 xz) {
 	return grow * smoothstep(0.4, 0.8, pattern);
 }
 
-vec2 wc_cover_type(vec2 xz) {
-	vec2 nm;
-	bool mapped = wc_cover_map(xz, nm);
-	float cover = cloud_cover;
-	float t = cloud_type;
-	if (cloud_variation > 0.0) {
-		cover = clamp(cover + ((mapped ? nm.x : wc_cover_noise(xz)) - 0.5) * 2.0 * cloud_variation * min(1.0, 2.5 * cover), 0.0, 1.0);
-	}
+// The cover from its two noises (the wide one, the clusters'), without the storms' and the lakes' shares.
+float wc_cover_of(vec2 p_n) {
+	float cover = clamp(cloud_cover + (p_n.x - 0.5) * 2.0 * cloud_variation * min(1.0, 2.5 * cloud_cover), 0.0, 1.0);
 	// Clusters (cover_type_at() on the CPU): the threshold wanders by cloud-sized patches, so neighbouring
 	// clouds come out large and merged or small and few. One threshold over the whole sky cut the shape noise
 	// into a field of puffs all one size. Overcast decks keep theirs.
-	cover = clamp(cover * mix(clamp(1.0 + 4.0 * ((mapped ? nm.y : wc_cover_noise_at(xz + vec2(5311.0, 2719.0), cloud_shape_scale * 1.3)) - 0.5), 0.15, 1.9), 1.0, smoothstep(0.5, 0.85, cover)), 0.0, 1.0);
+	return clamp(cover * mix(clamp(1.0 + 4.0 * (p_n.y - 0.5), 0.15, 1.9), 1.0, smoothstep(0.5, 0.85, cover)), 0.0, 1.0);
+}
+
+vec2 wc_cover_type(vec2 xz) {
+	vec2 nm;
+	if (!wc_cover_map(xz, nm)) {
+		nm.x = cloud_variation > 0.0 ? wc_cover_noise(xz) : 0.5;
+		nm.y = wc_cover_noise_at(xz + vec2(5311.0, 2719.0), cloud_shape_scale * 1.3);
+	}
+	float cover = wc_cover_of(nm);
+	float t = cloud_type;
 	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		vec4 s = cloud_storms[i];
 		vec2 d = xz - s.xy;
@@ -2742,6 +2747,66 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 		}
 	}
 	return best;
+}
+
+// Where wc_clear_air() can answer: single clouds and decks only, with their cells from the mask and the table.
+bool wc_clear_air_known() {
+	return cloud_storm_count == 0 && cloud_lake.x <= 0.0 && cloud_scud <= 0.0 && cloud_effector_count == 0 && cloud_cell_mask_info.w >= 0.5 && cloud_cell_table_on && cloud_cell_table_info.z >= 0.5 && cloud_cell_table_info.w == cloud_evolve;
+}
+
+// True only where wc_extinction_p() returns zero before its noise: p is over or under the layer, or outside the outline of
+// every cell's cloud (wc_cells()'s own tests, in its order) where the cover has no deck. A fraction of the density's code, for
+// the march's steps through clear air. False says nothing.
+bool wc_clear_air(vec3 p) {
+	vec2 nm;
+	if (!wc_cover_map(p.xz, nm)) {
+		return false;
+	}
+	vec2 ct = vec2(wc_cover_of(nm), cloud_type);
+	if (ct.x <= 0.001) {
+		return true;
+	}
+	float top = wc_top_height(ct.y);
+	if (p.y <= cloud_base_height - 40.0 || p.y >= cloud_base_height + top) {
+		return true;
+	}
+	if (ct.x > mix(0.55, 0.15, 1.0 - smoothstep(0.22, 0.36, ct.y))) {
+		return false;
+	}
+	float zs = max(p.y - cloud_base_height, 0.0) / max(cloud_thickness, 1.0);
+	p.xz -= cloud_shear * min(zs * zs, 9.0);
+	vec2 q = (wc_stretch(p.xz) - cloud_drift) / cloud_cell_size;
+	ivec2 g = ivec2(floor(q));
+	int reach = wc_cell_mask(q);
+	float present = ct.x * (cloud_evolve >= 0.0 ? 2.9 : 2.2);
+	float grow = mix(1.0, 1.3, smoothstep(0.3, 0.7, ct.x));
+	float lowc = 1.0 - smoothstep(0.2, 0.3, ct.x);
+	[[dont_unroll]] for (int k = 0; k < 9 && reach >> k != 0; k++) {
+		if ((reach & (1 << k)) == 0) {
+			continue;
+		}
+		ivec2 c = g + ivec2(k % 3 - 1, k / 3 - 1);
+		ivec2 tt;
+		if (!wc_cell_table_at(c.x, c.y, tt)) {
+			return false;
+		}
+		vec4 ca = texelFetch(cloud_cell_table, tt, 0);
+		vec3 cb = texelFetch(cloud_cell_table, tt + ivec2(1, 0), 0).xyz;
+		float r = min((0.2 + 0.55 * ca.z) * grow, 0.95) * mix(0.7, 1.0, smoothstep(0.0, 0.2, cb.x));
+		float dq = length(q - vec2(c) - ca.xy);
+		if (dq >= r) {
+			continue;
+		}
+		float pres = lowc > 0.0 ? max(present, mix(present, texelFetch(cloud_cell_table, tt + ivec2(2, 0), 0).z * (cloud_evolve >= 0.0 ? 2.9 : 2.2), lowc)) : present;
+		float keep = clamp((pres - ca.w) * 4.0, 0.0, 1.0);
+		r *= mix(0.6, 1.0, keep);
+		// A little wider and higher than wc_cells()'s, so that rounding never makes clear air of a cloud's edge.
+		float hgt = min(top, mix(0.3, 1.0, smoothstep(0.0, 0.3, cb.x)) * 2.0 * r * cloud_cell_size * mix(0.3, 1.1, smoothstep(0.2, 0.9, ct.y)) * mix(0.75, 1.25, cb.y));
+		if (keep > 0.0 && dq < r * 1.001 && p.y - cloud_base_height < hgt * 1.001) {
+			return false;
+		}
+	}
+	return true;
 }
 
 // Cumulus fractus at p under the base p_b0 (scud_at() on the CPU). The rags' own noise is read first: where it leaves
