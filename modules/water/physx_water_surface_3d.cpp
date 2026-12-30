@@ -11794,6 +11794,10 @@ void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
 	}
 }
 
+bool PhysXWaterSurface3D::_lab_wants_old_mirror() const {
+	return bool(ProjectSettings::get_singleton()->get_setting("rendering/shading/lab_old_mirror", false));
+}
+
 bool PhysXWaterSurface3D::_settled_wanted() const {
 	return GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/settled_uniforms") && ShaderReplacement::is_wanted() && !Engine::get_singleton()->is_editor_hint();
 }
@@ -11869,7 +11873,7 @@ void PhysXWaterSurface3D::_settled_replace(const Ref<Shader> &p_general, const C
 	settled_replacement_general = p_general.is_valid();
 	settled_replacement_defines.clear();
 	for (const VariantMaterial &m : materials) {
-		const String code = m.defines + source;
+		const String code = m.defines + (lab_old_mirror ? "#define LAB_OLD_MIRROR\n" : "") + source;
 		Ref<Shader> shader = water_shared_shader_find(code);
 		const bool compiled = shader.is_valid();
 		if (!compiled) {
@@ -11966,6 +11970,11 @@ void PhysXWaterSurface3D::_update_settled(double p_delta) {
 		return; // being made
 	}
 	if (settled_shader.is_valid() && !settled_dirty && !settled_draft) {
+		if (lab_old_mirror != _lab_wants_old_mirror()) { // Phone lab: the same constants, the other march.
+			lab_old_mirror = !lab_old_mirror;
+			print_line(vformat("LAB_MIRROR %s", lab_old_mirror ? "old" : "new"));
+			_settled_start(false);
+		}
 		return; // drawn
 	}
 	settled_wait -= p_delta;
@@ -11991,7 +12000,7 @@ bool PhysXWaterSurface3D::is_shader_ready() const {
 	if (!_settled_wanted() || !_water_shader_is_own() || settled_returns > MAX_SETTLED_RETURNS) {
 		return true;
 	}
-	return settled_shader.is_valid() && water_material->get_shader() == settled_shader && !settled_draft && !settled_dirty;
+	return settled_shader.is_valid() && water_material->get_shader() == settled_shader && !settled_draft && !settled_dirty && lab_old_mirror == _lab_wants_old_mirror();
 }
 
 void PhysXWaterSurface3D::_settled_ready() {

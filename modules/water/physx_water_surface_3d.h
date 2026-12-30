@@ -1145,6 +1145,8 @@ private:
 	bool settled_dirty = false; // a constant changed: a shader without it is due
 	double settled_wait = 0.0; // seconds still to watch before the next one is made
 	int settled_wait_frames = 0;
+	bool lab_old_mirror = false; // Phone lab only.
+	bool _lab_wants_old_mirror() const;
 	int settled_returns = 0; // how often a constant changed after all
 	static constexpr int MAX_SETTLED_RETURNS = 8; // then the scene keeps changing its water: the general shader stays
 	void _update_settled(double p_delta);
